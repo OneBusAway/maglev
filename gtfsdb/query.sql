@@ -1739,9 +1739,6 @@ WHERE stop_id IN (sqlc.slice('stop_ids'))
 GROUP BY stop_id
 ORDER BY stop_id ASC;
 
--- name: ListOnDemandStopServices :many
-SELECT stop_id, service_id FROM ondemand_stop_services ORDER BY stop_id ASC, service_id ASC;
-
 -- name: ListOnDemandServiceStopPoints :many
 SELECT oss.service_id, oss.stop_id, s.lat, s.lon
 FROM ondemand_stop_services oss
