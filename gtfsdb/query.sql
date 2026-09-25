@@ -476,11 +476,11 @@ FROM
 WHERE
     trips.route_id = ?;
 
--- min_arrival_time IS NULL exactly for trips with no timed stop_times (flex-only trips), which have no fixed-route schedule to show.
 -- name: GetAllTripsForRoute :many
 SELECT DISTINCT *
 FROM trips t
 WHERE t.route_id = @route_id
+  -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
   AND t.min_arrival_time IS NOT NULL
 ORDER BY t.direction_id, t.trip_headsign;
 
@@ -528,12 +528,12 @@ WHERE c.start_date <= ?1
 UNION
 SELECT service_id FROM calendar_dates WHERE date = ?1 AND exception_type = 1;
 
--- min_arrival_time IS NULL exactly for trips with no timed stop_times (flex-only trips), which have no fixed-route schedule to show.
 -- name: GetTripsForRouteInActiveServiceIDs :many
 SELECT DISTINCT *
 FROM trips t
 WHERE t.route_id = @route_id
   AND t.service_id IN (sqlc.slice(('service_ids')))
+  -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
   AND t.min_arrival_time IS NOT NULL
 ORDER BY t.direction_id, t.trip_headsign;
 
@@ -1416,6 +1416,8 @@ SELECT
 FROM trips t
 WHERE t.block_id IN (sqlc.slice('block_ids'))
   AND t.service_id IN (sqlc.slice('service_ids'))
+  -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+  AND t.min_arrival_time IS NOT NULL
 ORDER BY t.block_id, t.min_arrival_time, t.id;
 
 -- Problem Report Queries
@@ -1515,6 +1517,8 @@ WITH NavTrips AS (
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
 )
 SELECT prev_trip_id, next_trip_id
 FROM NavTrips
@@ -1530,6 +1534,8 @@ WHERE st.trip_id = (
         FROM trips
         WHERE block_id = @block_id
           AND service_id IN (sqlc.slice('service_ids'))
+          -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+          AND min_arrival_time IS NOT NULL
     ) WHERE id = @trip_id
 )
 ORDER BY st.stop_sequence ASC
