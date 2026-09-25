@@ -130,6 +130,11 @@ type feedRows struct {
 	// tripEnds holds the ends of every stored trip once stopTimes has been
 	// read to the end.
 	tripEnds []tripEnds
+	// flexTrips holds a copy of every stored trip with a flex record, its
+	// stop times included, once stopTimes has been read to the end. The flex
+	// import needs a trip's windowed and timed records together, and a flex
+	// feed has few such trips.
+	flexTrips []gtfs.ScheduledTrip
 	// err holds the first error reading from the stream.
 	err error
 }
@@ -155,7 +160,9 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 			if !r.storedTrips[trip.ID] {
 				return nil
 			}
-			timed := timedStopTimes(storedStopTimes(stopTimes))
+			stopTimes = storedStopTimes(stopTimes)
+			r.keepFlexTrip(trip, stopTimes)
+			timed := timedStopTimes(stopTimes)
 			if len(timed) == 0 {
 				return nil
 			}
@@ -169,6 +176,26 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 		})
 		r.recordError(err)
 	}
+}
+
+// keepFlexTrip keeps a copy of trip, with its stop times, when it has a flex
+// record.
+func (r *feedRows) keepFlexTrip(trip *gtfs.ScheduledTrip, stopTimes []gtfs.ScheduledStopTime) {
+	if !slices.ContainsFunc(stopTimes, gtfs.ScheduledStopTime.IsFlex) {
+		return
+	}
+	flexTrip := *trip
+	flexTrip.StopTimes = slices.Clone(stopTimes)
+	r.flexTrips = append(r.flexTrips, flexTrip)
+}
+
+// flexStatic returns static with only the flex trips, each with its stop
+// times, for the flex import. Call it after stopTimes has been read to the
+// end.
+func (r *feedRows) flexStatic(static *gtfs.Static) *gtfs.Static {
+	flex := *static
+	flex.Trips = r.flexTrips
+	return &flex
 }
 
 // shapes yields the points of every shape, one shape at a time.
