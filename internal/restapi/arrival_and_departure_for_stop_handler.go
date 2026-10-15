@@ -623,7 +623,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	situationRefs := api.situationReferences(ctx, mergedSituations)
 	references.Situations = append(references.Situations, situationRefs...)
 
-	api.attachOnDemandPointersToReferences(references)
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)
 }
