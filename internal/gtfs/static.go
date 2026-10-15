@@ -105,17 +105,27 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
-// publishStaticSnapshot swaps in the region bounds, first agency and on-demand
-// index of a reload.
-// The static lock covers only the swap and the cache replacement, so readers are
-// not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, flexIndex *FlexIndex) {
+// staticSnapshot is the in-memory state a reload derives from the database.
+type staticSnapshot struct {
+	regionBounds  map[string]*RegionBounds
+	firstAgencyID string
+	flexIndex     *FlexIndex
+	systemETag    string
+}
+
+// publishStaticSnapshot swaps in the snapshot of a reload. The static lock
+// covers only the swap and the cache replacement, so readers are not held up
+// by the logging that follows the reload. The ETag and the on-demand index
+// change in the same swap, so an ETag always names the index it was served
+// with.
+func (manager *Manager) publishStaticSnapshot(changed bool, snapshot staticSnapshot) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
-	manager.regionBounds = regionBounds
-	manager.firstAgencyID = firstAgencyID
-	manager.flexIndex = flexIndex
+	manager.regionBounds = snapshot.regionBounds
+	manager.firstAgencyID = snapshot.firstAgencyID
+	manager.flexIndex = snapshot.flexIndex
+	manager.systemETag = snapshot.systemETag
 
 	// Replace direction and trip-distance caches together for the new feed.
 	// In-flight calculations retain the retired cache generation.
@@ -191,10 +201,15 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
 
-	newFlexIndex := manager.nextFlexIndex(ctx, changed, logger)
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, newFlexIndex)
+	snapshot := staticSnapshot{
+		regionBounds:  newRegionBounds,
+		firstAgencyID: newFirstAgencyID,
+		flexIndex:     manager.nextFlexIndex(ctx, changed, logger),
+		systemETag:    readSystemETag(ctx, manager.GtfsDB),
+	}
+	manager.publishStaticSnapshot(changed, snapshot)
 
-	if eTag := manager.GetSystemETag(ctx); eTag != "" {
+	if eTag := snapshot.systemETag; eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
 	}
 

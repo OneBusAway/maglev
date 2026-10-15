@@ -23,7 +23,7 @@ func etagSchedule(api *RestAPI, handler func(http.ResponseWriter, *http.Request)
 // resolves to today's service day in the agency's timezone, so that day is part
 // of the validator.
 func (api *RestAPI) scheduleETag(r *http.Request) string {
-	staticETag := api.GtfsManager.GetSystemETag(r.Context())
+	staticETag := api.GtfsManager.GetSystemETag()
 	if staticETag == "" || r.URL.Query().Get("date") != "" {
 		return staticETag
 	}
