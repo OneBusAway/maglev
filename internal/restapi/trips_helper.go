@@ -153,9 +153,12 @@ func (api *RestAPI) buildTripStatusForVehicle(
 		return status, extras, nil
 	}
 
-	scheduleDeviation := api.applyBlockDeviation(ctx, status, extras, input)
+	stopTimes, stopTimesErr := api.statusStopTimes(ctx, input.dbTripID)
+	if stopTimesErr == nil && len(stopTimes) == 0 {
+		return flexOnlyTripStatus(status, vehicle, currentTime), extras, nil
+	}
 
-	stopTimes := api.statusStopTimes(ctx, input.dbTripID)
+	scheduleDeviation := api.applyBlockDeviation(ctx, status, extras, input)
 	api.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
 
 	shapeRows := api.statusShapeRows(ctx, input.dbTripID)
@@ -310,16 +313,30 @@ func (api *RestAPI) statusRecordUpdates(ctx context.Context, input tripStatusInp
 	return updates
 }
 
+// flexOnlyTripStatus finishes the status of a trip with no timed stop_times.
+// With no timed stops there is no schedule to measure against, so the status
+// carries only what the vehicle reports (identity, position, orientation,
+// occupancy) and no stop or deviation fields. Without a vehicle there is
+// nothing to report, and the result is nil.
+func flexOnlyTripStatus(status *models.TripStatus, vehicle *gtfs.Vehicle, currentTime time.Time) *models.TripStatus {
+	if vehicle == nil {
+		return nil
+	}
+	status.SetPredicted(!defaultStaleDetector.Check(vehicle, currentTime))
+	return status
+}
+
 // statusStopTimes returns the trip's stop times. A failed query logs and returns
-// none, so the status falls back to what it can report without them.
-func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) []gtfsdb.StopTime {
+// the error with no stop times, so the status falls back to what it can report
+// without them.
+func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) ([]gtfsdb.StopTime, error) {
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get stop times",
 			slog.String("trip_id", dbTripID),
 			slog.String("error", err.Error()))
 	}
-	return stopTimes
+	return stopTimes, err
 }
 
 // statusShapeRows returns the trip's shape points. A failed query logs and
