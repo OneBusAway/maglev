@@ -614,7 +614,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		references = models.NewEmptyReferences()
 	}
 
-	api.attachOnDemandPointersToReferences(references)
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)
 }
