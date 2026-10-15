@@ -287,10 +287,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	var statusExtras *tripStatusExtras
 	statusFreqMap := map[string][]gtfsdb.Frequency{trip.ID: freqRows}
 
-	// Status describes a vehicle moving along timed stops; a trip with no timed
-	// stop_times (min_arrival_time NULL) has nothing to track and omits the key.
-	hasTimedStopTimes := trip.MinArrivalTime.Valid
-	if params.IncludeStatus && hasTimedStopTimes {
+	if params.IncludeStatus {
 		if vehicle == nil {
 			vehicle = api.vehicleForTrip(ctx, trip.ID, serviceDate)
 		}
