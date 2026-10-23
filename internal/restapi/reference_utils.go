@@ -236,6 +236,21 @@ func (api *RestAPI) routeReferenceForTrip(ctx context.Context, routeID string, s
 	return api.routeReferenceByID(ctx, routeID)
 }
 
+func tripReferenceFromRow(agencyID string, trip gtfsdb.Trip) models.Trip {
+	tripReference := models.NewTripReference(
+		utils.FormCombinedID(agencyID, trip.ID),
+		utils.FormCombinedID(agencyID, trip.RouteID),
+		utils.FormCombinedID(agencyID, trip.ServiceID),
+		nulls.StringOrEmpty(trip.TripHeadsign),
+		nulls.StringOrEmpty(trip.TripShortName),
+		nulls.DirectionIDString(trip.DirectionID),
+		utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
+		utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
+	)
+	tripReference.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+	return *tripReference
+}
+
 // scheduleLinkedTripIDs returns the combined IDs of the trips a schedule block
 // links to, skipping the ones it leaves empty.
 func scheduleLinkedTripIDs(schedule *models.Schedule) []string {

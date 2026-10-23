@@ -132,7 +132,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 	// Maps to build references
 	routeRefs := make(map[string]models.Route)
-	tripRefs := make(map[string]models.Trip)
+	tripIDsForRefs := make(map[string]string)
 	situations := newSituationCollector()
 
 	// Stops named by each entry's closestStop and nextStop. #1195 requires them in
@@ -194,7 +194,11 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				continue
 			}
 
-			vehicleStatus.TripID = utils.FormCombinedID(id, vehicle.Trip.ID.ID)
+			tripAgencyID := id
+			if route, ok := routeByID[vehicle.Trip.ID.RouteID]; ok && route.AgencyID != "" {
+				tripAgencyID = route.AgencyID
+			}
+			vehicleStatus.TripID = utils.FormCombinedID(tripAgencyID, vehicle.Trip.ID.ID)
 			tripStatus := models.NewTripStatus()
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
@@ -244,11 +248,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			vehicleStatus.TripStatus = tripStatus
 
-			// Add trip to references (basic trip reference)
-			tripRefs[vehicle.Trip.ID.ID] = models.Trip{
-				ID:      utils.FormCombinedID(id, vehicle.Trip.ID.ID),
-				RouteID: utils.FormCombinedID(id, vehicle.Trip.ID.RouteID),
-			}
+			tripIDsForRefs[vehicle.Trip.ID.ID] = vehicle.Trip.ID.RouteID
 
 			// Add the nominal trip's route to references (from batch-fetched map).
 			if route, ok := routeByID[vehicle.Trip.ID.RouteID]; ok {
@@ -265,10 +265,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 					activeRouteID = activeTrip.RouteID
 					activeAgencyID := api.activeTripAgencyID(ctx, activeTripID, id)
 					tripStatus.ActiveTripID = utils.FormCombinedID(activeAgencyID, activeTripID)
-					tripRefs[activeTripID] = models.Trip{
-						ID:      tripStatus.ActiveTripID,
-						RouteID: utils.FormCombinedID(activeAgencyID, activeTrip.RouteID),
-					}
+					tripIDsForRefs[activeTripID] = activeTrip.RouteID
 					activeRoute, ok := routeByID[activeTrip.RouteID]
 					if !ok {
 						if fetched, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, activeTrip.RouteID); err == nil {
@@ -310,12 +307,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		vehiclesList = append(vehiclesList, vehicleStatus)
 	}
 
-	// Convert maps to slices for references
-	tripRefList := make([]models.Trip, 0, len(tripRefs))
-	for _, tripRef := range tripRefs {
-		tripRefList = append(tripRefList, tripRef)
-	}
-
 	// Omit references entirely when includeReferences=false.
 	references := models.NewEmptyReferences()
 	if includeReferences {
@@ -347,6 +338,11 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		}
 
 		references.Routes = routeRefList
+		tripRefList, err := api.buildVehiclesForAgencyTripReferences(ctx, id, tripIDsForRefs, routeByID)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 		references.Trips = tripRefList
 		references.Situations = api.situationReferences(ctx, situations.refs)
 	}
@@ -426,6 +422,48 @@ func (api *RestAPI) fillTripStatusFromSharedBuilder(
 			status.Orientation = built.Orientation
 		}
 	}
+}
+
+func (api *RestAPI) buildVehiclesForAgencyTripReferences(
+	ctx context.Context,
+	agencyID string,
+	tripIDs map[string]string,
+	routesByID map[string]gtfsdb.Route,
+) ([]models.Trip, error) {
+	if len(tripIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(tripIDs))
+	for tripID := range tripIDs {
+		ids = append(ids, tripID)
+	}
+	trips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	tripRefList := make([]models.Trip, 0, len(trips)+len(tripIDs))
+	found := make(map[string]struct{}, len(trips))
+	for _, trip := range trips {
+		found[trip.ID] = struct{}{}
+		tripAgencyID := agencyID
+		if route, ok := routesByID[trip.RouteID]; ok && route.AgencyID != "" {
+			tripAgencyID = route.AgencyID
+		}
+		tripRefList = append(tripRefList, tripReferenceFromRow(tripAgencyID, trip))
+	}
+	for tripID, routeID := range tripIDs {
+		if _, ok := found[tripID]; !ok {
+			stubAgencyID := agencyID
+			if route, ok := routesByID[routeID]; ok && route.AgencyID != "" {
+				stubAgencyID = route.AgencyID
+			}
+			tripRefList = append(tripRefList, models.Trip{
+				ID:      utils.FormCombinedID(stubAgencyID, tripID),
+				RouteID: utils.FormCombinedID(stubAgencyID, routeID),
+			})
+		}
+	}
+	return tripRefList, nil
 }
 
 // addRouteReference inserts a route reference keyed by its combined agencyID_routeID.
