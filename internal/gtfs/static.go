@@ -158,6 +158,12 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	}
 
 	newRegionBounds := computeRegionBounds(ctx, manager.GtfsDB)
+	consolidatedStops, err := loadConsolidatedStopIDs(ctx, manager.GtfsDB)
+	if err != nil {
+		return false, err
+	}
+	manager.consolidatedStops.Store(&consolidatedStops)
+
 	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
 	if agencyErr != nil {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
