@@ -512,14 +512,6 @@ func ParseBoolParam(params url.Values, key string, fallback bool, fieldErrors ma
 	}
 }
 
-// ClampRadius restricts a radius value to MaxSearchRadiusInMeters
-func ClampRadius(radius float64) float64 {
-	if radius > models.MaxSearchRadiusInMeters {
-		return models.MaxSearchRadiusInMeters
-	}
-	return radius
-}
-
 // MaxRouteTypeTokens bounds how many routeType values one request may supply.
 const MaxRouteTypeTokens = 100
 
