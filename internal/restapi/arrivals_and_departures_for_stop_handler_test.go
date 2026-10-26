@@ -2798,3 +2798,17 @@ func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
 		assert.Equal(t, "", foundStop.OccupancyStatus)
 	})
 }
+
+func TestArrivalsAndDeparturesForStopHandler_MultiDayWindow(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+
+	endpoint := arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+		"minutesBefore": {"60"},
+		"minutesAfter":  {"2000"},
+	})
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, model.Code)
+	assert.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures, "multi-day window should return scheduled arrivals")
+}
