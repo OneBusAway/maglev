@@ -219,6 +219,12 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		flexIndex:     manager.nextFlexIndex(ctx, changed, logger),
 		systemETag:    readSystemETag(ctx, manager.GtfsDB),
 	}
+	if snapshot.flexIndex == nil {
+		// A failed build serves empty /ondemand payloads. Leave them untagged,
+		// so a client that revalidates after the next good build gets the full
+		// body instead of a 304 for the same feed hash.
+		snapshot.systemETag = ""
+	}
 	manager.publishStaticSnapshot(changed, snapshot)
 
 	if eTag := snapshot.systemETag; eTag != "" {
