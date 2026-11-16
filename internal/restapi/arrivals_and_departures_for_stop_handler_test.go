@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -766,15 +767,20 @@ func TestArrivalsAndDeparturesForStopHandlerNoActiveServices(t *testing.T) {
 	assert.NotNil(t, model.Data.Entry.NearbyStopIDs)
 	assert.NotNil(t, model.Data.Entry.SituationIDs)
 	assert.ElementsMatch(t, []models.AgencyReference{testdata.Raba}, model.Data.References.Agencies)
-	// Routes serving the stop are referenced whether or not any service runs (Java does the same).
-	assert.NotEmpty(t, model.Data.References.Routes)
 	assert.Empty(t, model.Data.References.Trips)
 	// Nearby stops are referenced too, so look the queried stop up by ID.
-	referencedStopIDs := make([]string, 0, len(model.Data.References.Stops))
-	for _, stop := range model.Data.References.Stops {
-		referencedStopIDs = append(referencedStopIDs, stop.ID)
+	stopIndex := slices.IndexFunc(model.Data.References.Stops, func(stop models.Stop) bool {
+		return stop.ID == arrivalsTestStopID
+	})
+	require.GreaterOrEqual(t, stopIndex, 0, "the queried stop is referenced")
+	stopRef := model.Data.References.Stops[stopIndex]
+
+	require.NotEmpty(t, stopRef.RouteIDs)
+	referencedRouteIDs := make([]string, 0, len(model.Data.References.Routes))
+	for _, route := range model.Data.References.Routes {
+		referencedRouteIDs = append(referencedRouteIDs, route.ID)
 	}
-	assert.Contains(t, referencedStopIDs, arrivalsTestStopID)
+	assert.Subset(t, referencedRouteIDs, stopRef.RouteIDs, "every routeId on the stop reference resolves to a route reference")
 }
 
 // TestArrivalsAndDeparturesForStopHandler_FlexOnlyStopEmptyWindow covers a
