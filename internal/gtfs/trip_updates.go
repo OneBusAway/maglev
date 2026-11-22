@@ -18,7 +18,7 @@ type AgencyTripUpdates struct {
 	// TripUpdates have a trip_id, one per entity ID, sorted by entity ID.
 	TripUpdates []TripUpdate
 	// Timestamp is the newest data time of the feeds that contributed a trip
-	// update, or the snapshot's build time when none did.
+	// update, or the first snapshot time when no feed has a data time.
 	Timestamp time.Time
 	encoded   *encodedRealtimeFeed
 }
@@ -36,15 +36,19 @@ type TripUpdate struct {
 // be modified.
 func (manager *Manager) TripUpdatesForAgency(agencyID string) AgencyTripUpdates {
 	merged := manager.mergedRealtime()
+	fallback := manager.realtimeFallbackTimestamp(merged)
+	updates := AgencyTripUpdates{Timestamp: fallback}
 	if updates, ok := merged.tripUpdatesByAgency[agencyID]; ok {
+		if updates.Timestamp.IsZero() {
+			updates.Timestamp = fallback
+		}
+		updates.Timestamp = manager.stabilizeAgencyFeedTimestamp(
+			agencyID, updates.Timestamp, len(updates.TripUpdates) == 0, merged, tripUpdateTimestamp)
 		return updates
 	}
-	builtAt := merged.builtAt
-	// No snapshot is built on a server without realtime feeds.
-	if builtAt.IsZero() {
-		builtAt = time.Now()
-	}
-	return AgencyTripUpdates{Timestamp: builtAt}
+	updates.Timestamp = manager.stabilizeAgencyFeedTimestamp(
+		agencyID, updates.Timestamp, true, merged, tripUpdateTimestamp)
+	return updates
 }
 
 // Encoded returns encode's serialization of these trip updates. Copies read
@@ -100,7 +104,7 @@ func FormatServiceTime(sinceServiceDayStart time.Duration) string {
 // configuration order, so when two feeds publish the same trip identity for an
 // agency the one listed first wins, as does the first copy within one feed.
 // feedIDs must be sorted. Caller must hold realTimeMutex.
-func (manager *Manager) buildTripUpdatesByAgency(feedIDs []string, builtAt time.Time) map[string]AgencyTripUpdates {
+func (manager *Manager) buildTripUpdatesByAgency(feedIDs []string) map[string]AgencyTripUpdates {
 	collector := tripUpdateCollector{
 		updatesByAgency: make(map[string][]TripUpdate),
 		seen:            make(map[agencyTripUpdateKey]bool),
@@ -115,7 +119,7 @@ func (manager *Manager) buildTripUpdatesByAgency(feedIDs []string, builtAt time.
 
 	updatesByAgency := make(map[string]AgencyTripUpdates, len(collector.updatesByAgency))
 	for agencyID, updates := range collector.updatesByAgency {
-		updatesByAgency[agencyID] = assembleAgencyTripUpdates(updates, builtAt)
+		updatesByAgency[agencyID] = assembleAgencyTripUpdates(updates)
 	}
 	return updatesByAgency
 }
@@ -151,7 +155,7 @@ func (collector *tripUpdateCollector) add(trip gtfs.Trip, agencyID string, dataT
 	})
 }
 
-func assembleAgencyTripUpdates(updates []TripUpdate, builtAt time.Time) AgencyTripUpdates {
+func assembleAgencyTripUpdates(updates []TripUpdate) AgencyTripUpdates {
 	slices.SortFunc(updates, func(a, b TripUpdate) int {
 		return strings.Compare(a.EntityID, b.EntityID)
 	})
@@ -160,9 +164,6 @@ func assembleAgencyTripUpdates(updates []TripUpdate, builtAt time.Time) AgencyTr
 		if update.Timestamp.After(agencyUpdates.Timestamp) {
 			agencyUpdates.Timestamp = update.Timestamp
 		}
-	}
-	if agencyUpdates.Timestamp.IsZero() {
-		agencyUpdates.Timestamp = builtAt
 	}
 	return agencyUpdates
 }

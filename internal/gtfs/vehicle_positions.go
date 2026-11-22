@@ -19,7 +19,7 @@ type AgencyVehiclePositions struct {
 	// vehiclePositionsMaxAge of the snapshot, one per vehicle ID, sorted by ID.
 	Vehicles []gtfs.Vehicle
 	// Timestamp is the newest data time of the feeds that contributed a
-	// vehicle, or the snapshot's build time when none did.
+	// vehicle, or the first snapshot time when no feed has a data time.
 	Timestamp time.Time
 	encoded   *encodedRealtimeFeed
 }
@@ -29,15 +29,19 @@ type AgencyVehiclePositions struct {
 // not be modified.
 func (manager *Manager) VehiclePositionsForAgency(agencyID string) AgencyVehiclePositions {
 	merged := manager.mergedRealtime()
+	fallback := manager.realtimeFallbackTimestamp(merged)
+	positions := AgencyVehiclePositions{Timestamp: fallback}
 	if positions, ok := merged.vehiclePositionsByAgency[agencyID]; ok {
+		if positions.Timestamp.IsZero() {
+			positions.Timestamp = fallback
+		}
+		positions.Timestamp = manager.stabilizeAgencyFeedTimestamp(
+			agencyID, positions.Timestamp, len(positions.Vehicles) == 0, merged, vehiclePositionTimestamp)
 		return positions
 	}
-	builtAt := merged.builtAt
-	// No snapshot is built on a server without realtime feeds.
-	if builtAt.IsZero() {
-		builtAt = time.Now()
-	}
-	return AgencyVehiclePositions{Timestamp: builtAt}
+	positions.Timestamp = manager.stabilizeAgencyFeedTimestamp(
+		agencyID, positions.Timestamp, true, merged, vehiclePositionTimestamp)
+	return positions
 }
 
 // Encoded returns the protobuf bytes shared by readers of this agency and
@@ -86,7 +90,7 @@ func (manager *Manager) buildVehiclePositionsByAgency(feedIDs []string, builtAt 
 
 	positionsByAgency := make(map[string]AgencyVehiclePositions, len(newestByAgency))
 	for agencyID, candidates := range newestByAgency {
-		positionsByAgency[agencyID] = assembleAgencyVehiclePositions(candidates, builtAt)
+		positionsByAgency[agencyID] = assembleAgencyVehiclePositions(candidates)
 	}
 	return positionsByAgency
 }
@@ -158,7 +162,7 @@ func keepNewestCandidate(newestByAgency map[string]map[string]exportCandidate, a
 	}
 }
 
-func assembleAgencyVehiclePositions(candidates map[string]exportCandidate, builtAt time.Time) AgencyVehiclePositions {
+func assembleAgencyVehiclePositions(candidates map[string]exportCandidate) AgencyVehiclePositions {
 	positions := AgencyVehiclePositions{
 		Vehicles: make([]gtfs.Vehicle, 0, len(candidates)),
 		encoded:  &encodedRealtimeFeed{},
@@ -172,8 +176,5 @@ func assembleAgencyVehiclePositions(candidates map[string]exportCandidate, built
 	slices.SortFunc(positions.Vehicles, func(a, b gtfs.Vehicle) int {
 		return strings.Compare(a.ID.ID, b.ID.ID)
 	})
-	if positions.Timestamp.IsZero() {
-		positions.Timestamp = builtAt
-	}
 	return positions
 }

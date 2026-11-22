@@ -44,6 +44,11 @@ type RegionBounds struct {
 type Manager struct {
 	GtfsDB        *gtfsdb.Client
 	realTimeMutex sync.RWMutex
+	// feedTimestampMutex protects the last headers returned by the agency
+	// vehicle-positions and trip-updates exports.
+	feedTimestampMutex       sync.Mutex
+	vehiclePositionFeedTimes map[string]agencyFeedTimestampState
+	tripUpdateFeedTimes      map[string]agencyFeedTimestampState
 	// merged holds the published view of all realtime feeds. Writers rebuild it
 	// under realTimeMutex, which still guards the per-feed maps below; readers
 	// load it without any lock. See mergedRealtime in realtime.go.
@@ -55,6 +60,8 @@ type Manager struct {
 	wg                sync.WaitGroup
 	shutdownOnce      sync.Once
 	shutdownErr       error
+	startedAt         time.Time
+	startedAtOnce     sync.Once
 	isReady           atomic.Bool // Tracks whether initial data loading is complete
 
 	staticMutex  sync.RWMutex
@@ -244,6 +251,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	manager := &Manager{
 		GtfsDB:               gtfsDB,
 		config:               config,
+		startedAt:            time.Now(),
 		shutdownChan:         make(chan struct{}),
 		feedTrips:            make(map[string][]gtfs.Trip),
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
