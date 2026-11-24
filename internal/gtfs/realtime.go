@@ -174,6 +174,13 @@ const staleVehicleTimeout = 15 * time.Minute
 // staleFeedThreshold is the duration after which feed data is cleared if fetches keep failing
 const staleFeedThreshold = 5 * time.Minute
 
+// staleAlertsThreshold is how long the service-alerts sub-feed may keep
+// failing before its stored alerts are dropped. It is deliberately much
+// longer than staleFeedThreshold: a short outage keeps serving the last
+// good alerts, and only a full day of failed alerts fetches ages them out
+// (#1982). This differs from Java on purpose.
+const staleAlertsThreshold = 24 * time.Hour
+
 // maxFeedFutureSkew is how far a feed header (vehicle or trip-updates) may sit
 // ahead of local time and still be stored as the freshness watermark. A larger jump
 // is still applied, so a millisecond header or a clock written as local epoch
@@ -932,6 +939,15 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 			manager.feedVehicleLastSuccess = make(map[string]time.Time)
 		}
 		manager.feedVehicleLastSuccess[feedID] = time.Now()
+	}
+
+	// Stamp service-alerts success on its own clock, within the same lock.
+	// This is the timestamp clearStaleAlerts ages when the sub-feed fails.
+	if alertsUpdated {
+		if manager.feedAlertLastSuccess == nil {
+			manager.feedAlertLastSuccess = make(map[string]time.Time)
+		}
+		manager.feedAlertLastSuccess[feedID] = time.Now()
 	}
 
 	return hasNewData
@@ -1864,6 +1880,9 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 	if hasNewData && manager.clearStaleTripUpdates(feedCfg.ID) {
 		logger.Warn("trip updates stale beyond threshold while sibling sub-feeds succeed, clearing trip data",
 			slog.String("feed", feedCfg.ID))
+	}
+	if hasNewData && manager.clearStaleAlerts(feedCfg.ID) {
+		logger.Warn("service alerts stale beyond 24h threshold while sibling sub-feeds succeed, clearing alert data", slog.String("feed", feedCfg.ID))
 	}
 	// Unguarded: when every sub-feed fails, the feed-wide clear can
 	// trail the vehicles' own clock by up to staleFeedThreshold.

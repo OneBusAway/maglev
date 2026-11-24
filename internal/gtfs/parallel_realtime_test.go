@@ -204,6 +204,8 @@ func newTestManager() *Manager {
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
 		feedAlerts:           make(map[string][]gtfs.Alert),
 		feedAlertCreatedAt:   make(map[string]map[string]time.Time),
+		feedTripLastSuccess:  make(map[string]time.Time),
+		feedAlertLastSuccess: make(map[string]time.Time),
 		feedAgencyFilter:     make(map[string]map[string]bool),
 		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
 		feedVehicleTimestamp: make(map[string]uint64),
