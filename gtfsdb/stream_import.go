@@ -23,7 +23,7 @@ func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, e
 		return nil, fmt.Errorf("error parsing GTFS data: %w", err)
 	}
 
-	stopTimesProblem, err := flexAwareStopTimesProblem(stream, logger)
+	stopTimesProblem, err := storedStopTimesProblem(stream, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -35,34 +35,24 @@ func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, e
 	return &GtfsData{Static: stream.Static, Hash: feed.Hash, Source: feed.Source, stream: stream}, nil
 }
 
-// flexAwareStopTimesProblem returns the stop-times problem function for a
-// streamed feed. For plain feeds it checks the total stop-time count; for
-// feeds with Flex locations or coordinate-less stops it pre-counts stop times
-// that serve a storable stop and uses those counts instead, because stop times
-// without a storable stop are dropped.
-func flexAwareStopTimesProblem(stream *gtfs.StaticStream, logger *slog.Logger) (func(int) string, error) {
-	if !hasFlexLocations(stream.Static) && !hasCoordinatelessStops(stream.Static) {
+// storedStopTimesProblem returns the stop-times problem function for a
+// streamed feed. For most feeds it checks the total stop-time count; for
+// feeds with coordinate-less stops it pre-counts the stop times that will be
+// stored and uses those counts instead, because StoreGtfsData skips those
+// stops and so drops the stop times that reference them.
+func storedStopTimesProblem(stream *gtfs.StaticStream, logger *slog.Logger) (func(int) string, error) {
+	if !hasCoordinatelessStops(stream.Static) {
 		return streamedStopTimesProblem(stream), nil
 	}
-	counts, flexSkipped, coordinatelessSkipped, err := stopTimeCountsAtStops(stream)
+	counts, skipped, err := storedStopTimeCounts(stream)
 	if err != nil {
 		return nil, fmt.Errorf("error reading stop times: %w", err)
 	}
-	if flexSkipped > 0 {
-		logger.Warn("skipping GTFS-Flex stop times that serve no stop; Flex import is not supported yet",
-			slog.Int("stop_times", flexSkipped))
-	}
-	if coordinatelessSkipped > 0 {
+	if skipped > 0 {
 		logger.Warn("skipping stop times referencing stops without coordinates",
-			slog.Int("stop_times", coordinatelessSkipped))
+			slog.Int("stop_times", skipped))
 	}
-	return stopTimesAtStopsProblem(counts), nil
-}
-
-// hasFlexLocations reports whether the feed has GTFS-Flex locations or
-// location groups, the only things a stop time can serve instead of a stop.
-func hasFlexLocations(static *gtfs.Static) bool {
-	return static.Locations != nil || static.LocationGroups != nil
+	return storedStopTimesCountProblem(counts), nil
 }
 
 // hasCoordinatelessStops reports whether the feed contains any stop missing
@@ -76,54 +66,57 @@ func hasCoordinatelessStops(static *gtfs.Static) bool {
 	return false
 }
 
-// stopTimeCountsAtStops counts each trip's stop times that serve a storable
-// stop, by index in Static.Trips, along with how many Flex and
-// coordinate-less stop times are skipped.
-func stopTimeCountsAtStops(stream *gtfs.StaticStream) (counts []int, flexSkipped, coordinatelessSkipped int, err error) {
+// storedStopTimeCounts counts each trip's stop times that will be stored, by
+// index in Static.Trips, along with how many reference a stop without
+// coordinates and so are skipped.
+func storedStopTimeCounts(stream *gtfs.StaticStream) (counts []int, skipped int, err error) {
 	counts = make([]int, len(stream.Static.Trips))
 	err = stream.EachTripStopTimes(func(tripIndex int, stopTimes []gtfs.ScheduledStopTime) error {
 		for _, stopTime := range stopTimes {
-			switch {
-			case stopTime.Stop == nil:
-				flexSkipped++
-			case !stopHasCoordinates(stopTime.Stop):
-				coordinatelessSkipped++
-			default:
+			if isStoredStopTime(stopTime) {
 				counts[tripIndex]++
+			} else {
+				skipped++
 			}
 		}
 		return nil
 	})
-	return counts, flexSkipped, coordinatelessSkipped, err
+	return counts, skipped, err
 }
 
-// stopTimesAtStopsProblem is streamedStopTimesProblem for a feed with Flex
-// locations or coordinate-less stops: a trip needs minStopTimesPerTrip stop
-// times at storable stops, because others aren't stored.
-func stopTimesAtStopsProblem(counts []int) func(tripIndex int) string {
+// storedStopTimesCountProblem is streamedStopTimesProblem for a feed with
+// coordinate-less stops: a trip needs minStopTimesPerTrip stop times that
+// will be stored.
+func storedStopTimesCountProblem(counts []int) func(tripIndex int) string {
 	return func(tripIndex int) string {
 		if counts[tripIndex] < minStopTimesPerTrip {
-			return tooFewStopTimesAtStopsProblem
+			return tooFewStoredStopTimesProblem
 		}
 		return ""
 	}
 }
 
-// stopTimesAtStops returns the stop times that serve a storable stop, dropping
-// GTFS-Flex rows without a stop and rows referencing stops without coordinates.
-// It returns stopTimes itself when every row is kept.
-func stopTimesAtStops(stopTimes []gtfs.ScheduledStopTime) []gtfs.ScheduledStopTime {
+// isStoredStopTime reports whether a stop time will be stored: one that
+// serves a location or location group (no stop), or a stop with coordinates.
+func isStoredStopTime(stopTime gtfs.ScheduledStopTime) bool {
+	return stopTime.Stop == nil || stopHasCoordinates(stopTime.Stop)
+}
+
+// storedStopTimes returns the stop times that will be stored, dropping those
+// that reference a stop without coordinates. It returns stopTimes itself when
+// every row is kept.
+func storedStopTimes(stopTimes []gtfs.ScheduledStopTime) []gtfs.ScheduledStopTime {
 	for i := range stopTimes {
-		if stopHasCoordinates(stopTimes[i].Stop) {
+		if isStoredStopTime(stopTimes[i]) {
 			continue
 		}
-		atStops := slices.Clone(stopTimes[:i])
+		stored := slices.Clone(stopTimes[:i])
 		for _, stopTime := range stopTimes[i+1:] {
-			if stopHasCoordinates(stopTime.Stop) {
-				atStops = append(atStops, stopTime)
+			if isStoredStopTime(stopTime) {
+				stored = append(stored, stopTime)
 			}
 		}
-		return atStops
+		return stored
 	}
 	return stopTimes
 }
@@ -152,8 +145,9 @@ func (data *GtfsData) rows() *feedRows {
 // errStopped ends a stream early when the rows' consumer stops reading.
 var errStopped = errors.New("stopped reading")
 
-// stopTimes yields the stop times of the stored trips, one trip at a time,
-// and records each trip's ends.
+// stopTimes yields the timed stop times of the stored trips, one trip at a
+// time, and records each trip's ends. A trip with only windowed (flex)
+// records has no ends, so the block indexes skip it.
 func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 	return func(yield func(CreateStopTimeParams) bool) {
 		err := r.stream.EachTripStopTimes(func(tripIndex int, stopTimes []gtfs.ScheduledStopTime) error {
@@ -161,10 +155,12 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 			if !r.storedTrips[trip.ID] {
 				return nil
 			}
-			// Validation already removed trips left with too few.
-			stopTimes = stopTimesAtStops(stopTimes)
-			r.tripEnds = append(r.tripEnds, newTripEnds(trip, stopTimes[0], stopTimes[len(stopTimes)-1]))
-			for _, stopTime := range stopTimes {
+			timed := timedStopTimes(storedStopTimes(stopTimes))
+			if len(timed) == 0 {
+				return nil
+			}
+			r.tripEnds = append(r.tripEnds, newTripEnds(trip, timed[0], timed[len(timed)-1]))
+			for _, stopTime := range timed {
 				if !yield(stopTimeParams(trip.ID, stopTime)) {
 					return errStopped
 				}

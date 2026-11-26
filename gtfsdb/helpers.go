@@ -1291,10 +1291,10 @@ const minStopTimesPerTrip = 2
 // minStopTimesPerTrip.
 const tooFewStopTimesProblem = "trip has fewer than two stop times"
 
-// tooFewStopTimesAtStopsProblem describes a Flex trip whose stop times at
-// stops (excluding location/location-group rows) are fewer than
+// tooFewStoredStopTimesProblem describes a trip in a feed with
+// coordinate-less stops whose stop times that will be stored are fewer than
 // minStopTimesPerTrip.
-const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
+const tooFewStoredStopTimesProblem = "trip has fewer than two stop times at stored stops or locations"
 
 // stopHasCoordinates reports whether s is non-nil and has both Latitude and
 // Longitude set. StoreGtfsData skips stops without coordinates, so references
@@ -1304,18 +1304,19 @@ func stopHasCoordinates(s *gtfs.Stop) bool {
 }
 
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,
-// which may have been built by hand. A streamed feed's GTFS-Flex stop times
-// without a stop and stop times referencing stops without coordinates are
-// dropped by stopTimesAtStops instead.
+// which may have been built by hand. A parsed feed always passes the
+// reference check: go-gtfs drops the rows that break the stop/location/
+// location group rules. A streamed feed's stop times referencing stops
+// without coordinates are dropped by storedStopTimes instead.
 func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	if len(stopTimes) < minStopTimesPerTrip {
 		return tooFewStopTimesProblem
 	}
 	for _, stopTime := range stopTimes {
-		if stopTime.Stop == nil || stopTime.Stop.Id == "" {
-			return "stop time for trip references missing stop"
+		if reason := stopTimeReferenceError(stopTime); reason != "" {
+			return "stop time for trip " + reason
 		}
-		if !stopHasCoordinates(stopTime.Stop) {
+		if !isStoredStopTime(stopTime) {
 			return "stop time for trip references stop without coordinates"
 		}
 	}
@@ -1353,8 +1354,8 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	if len(data.Routes) == 0 {
 		return fmt.Errorf("validation failed: no routes found in feed (missing or empty routes.txt)")
 	}
-	if len(data.Stops) == 0 {
-		return fmt.Errorf("validation failed: no stops found in feed (missing or empty stops.txt)")
+	if len(data.Stops) == 0 && len(data.Locations) == 0 {
+		return fmt.Errorf("validation failed: no stops found in feed (missing or empty stops.txt) and no locations.geojson")
 	}
 	if len(data.Trips) == 0 {
 		return fmt.Errorf("validation failed: no trips found in feed (missing or empty trips.txt)")
@@ -1455,4 +1456,44 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	}
 
 	return nil
+}
+
+// stopTimeReferenceError reports why a stop_time fails the exactly-one-of
+// stop/location/location-group rule, or "" when it passes. A timed record
+// (one without pickup/drop-off windows) must reference a stop, because it is
+// the only kind that lands in stop_times.
+func stopTimeReferenceError(st gtfs.ScheduledStopTime) string {
+	hasStop := st.Stop != nil && st.Stop.Id != ""
+	references := 0
+	if hasStop {
+		references++
+	}
+	if st.Location() != nil {
+		references++
+	}
+	if st.LocationGroup() != nil {
+		references++
+	}
+	switch {
+	case references == 0:
+		return "references no stop, location or location group"
+	case references > 1:
+		return "references more than one of stop, location and location group"
+	case !st.IsWindowed() && !hasStop:
+		return "timed record does not reference a stop"
+	}
+	return ""
+}
+
+// timedStopTimes returns the records that carry arrival/departure
+// times, in stop_sequence order. Windowed (flex) records are excluded: they
+// have no times and, for zone and group records, no stop.
+func timedStopTimes(stopTimes []gtfs.ScheduledStopTime) []gtfs.ScheduledStopTime {
+	timed := make([]gtfs.ScheduledStopTime, 0, len(stopTimes))
+	for _, st := range stopTimes {
+		if !st.IsWindowed() {
+			timed = append(timed, st)
+		}
+	}
+	return timed
 }
