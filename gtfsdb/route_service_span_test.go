@@ -37,6 +37,7 @@ func TestGetRouteServiceSpan_CalendarBounds(t *testing.T) {
 		ID: "trip-1", RouteID: "route-1", ServiceID: "cal-1",
 	})
 	require.NoError(t, err)
+	markTripTimed(t, client, "trip-1")
 
 	span, err := client.Queries.GetRouteServiceSpan(ctx, "route-1")
 	require.NoError(t, err)
@@ -66,6 +67,7 @@ func TestGetRouteServiceSpan_Type1ExtendsAllZeroExcluded(t *testing.T) {
 		ID: "trip-1", RouteID: "route-1", ServiceID: "cal-zero",
 	})
 	require.NoError(t, err)
+	markTripTimed(t, client, "trip-1")
 	_, err = client.Queries.CreateCalendarDate(ctx, CreateCalendarDateParams{
 		ServiceID: "cal-zero", Date: "20240615", ExceptionType: 1,
 	})
@@ -98,6 +100,7 @@ func TestGetRouteServiceSpan_Type1ExtendsPastCalendarEnd(t *testing.T) {
 		ID: "trip-1", RouteID: "route-1", ServiceID: "cal-1",
 	})
 	require.NoError(t, err)
+	markTripTimed(t, client, "trip-1")
 	_, err = client.Queries.CreateCalendarDate(ctx, CreateCalendarDateParams{
 		ServiceID: "cal-1", Date: "20241225", ExceptionType: 1,
 	})
@@ -131,6 +134,7 @@ func TestGetRouteServiceSpan_Type2DoesNotShrinkSpan(t *testing.T) {
 		ID: "trip-1", RouteID: "route-1", ServiceID: "cal-1",
 	})
 	require.NoError(t, err)
+	markTripTimed(t, client, "trip-1")
 	// Removals across the whole span must not shrink planned [first,last].
 	_, err = client.Queries.CreateCalendarDate(ctx, CreateCalendarDateParams{
 		ServiceID: "cal-1", Date: "20240101", ExceptionType: 2,
@@ -164,4 +168,13 @@ func TestGetRouteServiceSpan_EmptyRoute(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, spanYYYYMMDD(t, span.FirstDate))
 	assert.Empty(t, spanYYYYMMDD(t, span.LastDate))
+}
+
+// markTripTimed gives a hand-built trip the time bounds the importer caches
+// for any trip with timed stop_times, so it counts as fixed-route service
+// rather than a flex-only trip.
+func markTripTimed(t *testing.T, client *Client, tripID string) {
+	t.Helper()
+	_, err := client.DB.Exec("UPDATE trips SET min_arrival_time = 0, max_departure_time = 0 WHERE id = ?", tripID)
+	require.NoError(t, err)
 }

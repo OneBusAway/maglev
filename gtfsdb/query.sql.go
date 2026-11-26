@@ -3761,6 +3761,8 @@ WITH svc AS (
     SELECT DISTINCT service_id
     FROM trips
     WHERE route_id = ?1
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
 )
 SELECT
     COALESCE(CAST(MIN(first_date) AS TEXT), '') AS first_date,
@@ -4585,6 +4587,8 @@ FROM shapes s
     WHERE route_id = ?1
       AND trip_headsign = ?2
       AND shape_id IS NOT NULL
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
     ORDER BY id
     LIMIT 1
 ) t ON s.shape_id = t.shape_id
@@ -5812,6 +5816,8 @@ FROM
     trips
 WHERE
     block_id = ?
+    -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+    AND min_arrival_time IS NOT NULL
 `
 
 type GetTripsByBlockIDRow struct {
