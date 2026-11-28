@@ -439,7 +439,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Timezone:           nulls.String(s.Timezone),
 			WheelchairBoarding: toNullInt64(int64(s.WheelchairBoarding)),
 			PlatformCode:       nulls.String(s.PlatformCode),
-			Direction:          sql.NullString{}, // Will be computed later
+			Direction:          nulls.NonEmptyString(s.Direction), // stops.txt direction (OneBusAway extension); NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
 		}
 
