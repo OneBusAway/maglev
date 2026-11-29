@@ -36,6 +36,18 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
 	}
+
+	// Format errors do not need the agency timezone. Catch them before FindAgency so
+	// an unknown ID still returns a field error instead of 404. Localized parse
+	// stays after the lookup, where loc is available.
+	if timeParam := r.URL.Query().Get("time"); timeParam != "" {
+		_, _, fieldErrors, ok := utils.ParseTimeParameterOrNow(timeParam, time.UTC, api.Clock)
+		if !ok {
+			api.validationErrorResponse(w, r, fieldErrors)
+			return
+		}
+	}
+
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 	id, ok := api.extractAndValidateID(w, r)
 	if !ok {
