@@ -197,6 +197,13 @@ func (adc *AdvancedDirectionCalculator) translateGtfsDirection(direction string)
 
 	// Try numeric directions (degrees)
 	if degrees, err := strconv.ParseFloat(direction, 64); err == nil {
+		// stops.txt values arrive as written. ParseFloat accepts "Inf" and
+		// "NaN", and huge bearings never shrink under the ±2π steps below.
+		if math.IsNaN(degrees) || math.IsInf(degrees, 0) {
+			return ""
+		}
+		degrees = math.Mod(degrees, 360)
+
 		// GTFS uses geographic bearings: 0°=North, 90°=East, 180°=South, 270°=West
 		// Convert to mathematical angle: 0=East, π/2=North, π=West, -π/2=South
 		// Formula: math_angle = (90 - bearing) * π/180
