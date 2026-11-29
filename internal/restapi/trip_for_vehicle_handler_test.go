@@ -634,6 +634,74 @@ func TestTripForVehicleHandlerWithInvalidParams(t *testing.T) {
 	}
 }
 
+// TestTripForVehicleHandlerParamValidationPrecedesLookup verifies that format
+// errors are caught before the vehicle lookup, so an unknown vehicle with invalid
+// params returns a field error (400) instead of 404.
+func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	agency := mustGetAgencies(t, api)[0]
+	knownVehicleID := utils.FormCombinedID(agency.ID, "MOCK_VEHICLE_1")
+	unknownVehicleID := utils.FormCombinedID(agency.ID, "nonesuch")
+
+	tests := []struct {
+		name           string
+		vehicleID      string
+		query          string
+		expectedStatus int
+		expectFieldKey string
+	}{
+		{
+			name:           "unknown agency with an invalid serviceDate",
+			vehicleID:      "99_nonesuch",
+			query:          "serviceDate=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "serviceDate",
+		},
+		{
+			name:           "unknown agency with an invalid time",
+			vehicleID:      "99_nonesuch",
+			query:          "time=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "time",
+		},
+		{
+			name:           "known vehicle with an invalid serviceDate",
+			vehicleID:      knownVehicleID,
+			query:          "serviceDate=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "serviceDate",
+		},
+		{
+			name:           "unknown vehicle with a valid serviceDate",
+			vehicleID:      unknownVehicleID,
+			query:          "serviceDate=2025-06-12",
+			expectedStatus: http.StatusNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := "/api/where/trip-for-vehicle/" + tt.vehicleID + ".json?key=TEST"
+			if tt.query != "" {
+				u += "&" + tt.query
+			}
+			resp, model := callAPIHandler[TripDetailsResponse](t, api, u)
+
+			assert.Equal(t, tt.expectedStatus, resp.StatusCode)
+			assert.Equal(t, tt.expectedStatus, model.Code)
+
+			if tt.expectFieldKey == "" {
+				return
+			}
+
+			assert.Contains(t, model.Data.FieldErrors, tt.expectFieldKey)
+			assert.NotEmpty(t, model.Data.FieldErrors[tt.expectFieldKey])
+		})
+	}
+}
+
 func TestParseTripForVehicleParams_Unit(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()

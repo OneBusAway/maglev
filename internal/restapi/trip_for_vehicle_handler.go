@@ -27,6 +27,15 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Format errors do not need the agency timezone. Catch them before getVehicleTripIDOr404 so
+	// an unknown ID still returns a field error instead of 404. Localized parse
+	// stays after the lookup, where loc is available.
+	_, fieldErrors := api.parseTripParams(r, TripParamDefaults{})
+	if len(fieldErrors) > 0 {
+		api.validationErrorResponse(w, r, fieldErrors)
+		return
+	}
+
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 	agencyID, vehicleID, ok := api.extractAndValidateAgencyCodeID(w, r)
 	if !ok {
