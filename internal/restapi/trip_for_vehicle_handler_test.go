@@ -638,7 +638,7 @@ func TestTripForVehicleHandlerWithInvalidParams(t *testing.T) {
 // errors are caught before the vehicle lookup, so an unknown vehicle with invalid
 // params returns a field error (400) instead of 404.
 func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
-	api := createTestApi(t)
+	api := createTestApiForValidationTests(t)
 	defer api.Shutdown()
 
 	agency := mustGetAgencies(t, api)[0]
@@ -678,6 +678,27 @@ func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
 			vehicleID:      unknownVehicleID,
 			query:          "serviceDate=2025-06-12",
 			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name:           "unknown agency with invalid includeStatus",
+			vehicleID:      "99_nope",
+			query:          "includeStatus=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeStatus",
+		},
+		{
+			name:           "unknown agency with invalid includeSchedule",
+			vehicleID:      "99_nope",
+			query:          "includeSchedule=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeSchedule",
+		},
+		{
+			name:           "unknown agency with invalid includeTrip",
+			vehicleID:      "99_nope",
+			query:          "includeTrip=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeTrip",
 		},
 	}
 
