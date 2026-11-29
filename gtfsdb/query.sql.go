@@ -4321,13 +4321,16 @@ SELECT
 FROM
     stops
 WHERE
-    code = ?
+    code = ?1
+    OR (COALESCE(code, '') = '' AND id = ?1)
 ORDER BY
     id
 LIMIT
     10
 `
 
+// A stop without a code is shown with its id as the code, so match the id
+// for those stops too, as Java's stop search index does.
 func (q *Queries) GetStopsByCode(ctx context.Context, code sql.NullString) ([]Stop, error) {
 	rows, err := q.query(ctx, q.getStopsByCodeStmt, getStopsByCode, code)
 	if err != nil {
