@@ -294,24 +294,8 @@ func (matcher *stopProjectionMatcher) separateRepeatedStopVisits() {
 			i++
 			continue
 		}
-		end := i + 1
-		for end < len(stops) && stops[end].repeatsPrevious && positions[stops[end].index] == position {
-			end++
-		}
-		limit := matcher.cumulative[len(matcher.cumulative)-1]
-		if end < len(stops) {
-			limit = positions[stops[end].index]
-			if stops[end].repeatsPrevious {
-				limit -= stopProjectionTolerance
-			}
-		}
-		start := matcher.cumulative[0]
-		if i >= 2 {
-			start = positions[stops[i-2].index]
-			if stops[i-1].repeatsPrevious {
-				start += stopProjectionTolerance
-			}
-		}
+		end := matcher.repeatGroupEnd(i, position)
+		start, limit := matcher.repeatGroupBounds(i, end)
 		maxCost := matcher.projectionCostAtPosition(stops[i], position) + stopProjectionTolerance
 		if earlier, ok := matcher.firstMatchingProjection(stops[i].geometry, start, position-stopProjectionTolerance, maxCost); ok {
 			position = earlier
@@ -320,6 +304,40 @@ func (matcher *stopProjectionMatcher) separateRepeatedStopVisits() {
 		matcher.spreadRepeatedStopVisits(stops[i:end], position, limit, maxCost)
 		i = end
 	}
+}
+
+// repeatGroupEnd returns the index just past the run of repeated visits,
+// starting at first, that share position.
+func (matcher *stopProjectionMatcher) repeatGroupEnd(first int, position float64) int {
+	stops, positions := matcher.stops, matcher.positions
+	end := first + 1
+	for end < len(stops) && stops[end].repeatsPrevious && positions[stops[end].index] == position {
+		end++
+	}
+	return end
+}
+
+// repeatGroupBounds returns the shape distances a repeat group spanning
+// stops[first-1:end] may be spread across: after the stop before the group
+// and before the stop after it, kept a tolerance apart from neighbouring
+// repeated visits.
+func (matcher *stopProjectionMatcher) repeatGroupBounds(first, end int) (start, limit float64) {
+	stops, positions := matcher.stops, matcher.positions
+	start = matcher.cumulative[0]
+	if first >= 2 {
+		start = positions[stops[first-2].index]
+		if stops[first-1].repeatsPrevious {
+			start += stopProjectionTolerance
+		}
+	}
+	limit = matcher.cumulative[len(matcher.cumulative)-1]
+	if end < len(stops) {
+		limit = positions[stops[end].index]
+		if stops[end].repeatsPrevious {
+			limit -= stopProjectionTolerance
+		}
+	}
+	return start, limit
 }
 
 func (matcher *stopProjectionMatcher) spreadRepeatedStopVisits(repeats []orderedStop, position, limit, maxCost float64) {
