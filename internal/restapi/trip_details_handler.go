@@ -231,7 +231,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate, positionOnBlockInstance)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -521,7 +521,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			TripShortName:  nulls.StringOrEmpty(refTrip.TripShortName),
 			DirectionID:    strconv.FormatInt(refTrip.DirectionID.Int64, 10),
 			BlockID:        blockID,
-			RouteShortName: nulls.StringOrEmpty(refRoute.ShortName),
+			RouteShortName: "",
 			TimeZone:       "",
 			PeakOffPeak:    0,
 		}
