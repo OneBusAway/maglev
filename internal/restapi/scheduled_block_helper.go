@@ -506,17 +506,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 	// snapshot; the helper logs the cause.
 	stopByID, _ := api.fetchStopCoords(ctx, unionStopIDs)
 
-	type projectionEntry struct {
-		stopIDs   []string
-		distances []float64
-	}
-	// loadBlockShapes shares immutable slices for a block's trips. Include the
-	// slice length so a prefix of the same backing array remains distinct.
-	type shapeKey struct {
-		first  *gtfs.ShapePoint
-		length int
-	}
-	projectionsByShape := make(map[shapeKey][]projectionEntry)
+	projections := newBlockProjectionCache(stopByID)
 	var cumulativeBlockDist float64
 	var blockSeq int
 	for i, t := range trips {
@@ -524,18 +514,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 		var tripStopDistances []float64
 		var tripLength float64
 		if len(t.shapePoints) >= 2 {
-			key := shapeKey{first: &t.shapePoints[0], length: len(t.shapePoints)}
-			stopIDs := stopIDsByTrip[i]
-			for _, entry := range projectionsByShape[key] {
-				if slices.Equal(entry.stopIDs, stopIDs) {
-					tripStopDistances = entry.distances
-					break
-				}
-			}
-			if tripStopDistances == nil {
-				tripStopDistances = projectStopsInSequence(stopIDs, stopByID, t.shapePoints, t.cumDistances)
-				projectionsByShape[key] = append(projectionsByShape[key], projectionEntry{stopIDs: stopIDs, distances: tripStopDistances})
-			}
+			tripStopDistances = projections.distances(t, stopIDsByTrip[i])
 			tripLength = t.totalDist
 		} else {
 			// Shapeless trip (missing shape_id, unresolvable shape, or shape
@@ -570,6 +549,45 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 		cumulativeBlockDist += tripLength
 	}
 	return stops, tripOffsets
+}
+
+// blockProjectionCache reuses stop projections within one block snapshot for
+// trips that share a shape and an ordered stop pattern.
+type blockProjectionCache struct {
+	stopByID map[string]gtfsdb.Stop
+	byShape  map[blockShapeKey][]blockProjection
+}
+
+// blockShapeKey identifies a trip's shape. loadBlockShapes shares immutable
+// slices for a block's trips. Include the slice length so a prefix of the
+// same backing array remains distinct.
+type blockShapeKey struct {
+	first  *gtfs.ShapePoint
+	length int
+}
+
+type blockProjection struct {
+	stopIDs   []string
+	distances []float64
+}
+
+func newBlockProjectionCache(stopByID map[string]gtfsdb.Stop) *blockProjectionCache {
+	return &blockProjectionCache{stopByID: stopByID, byShape: make(map[blockShapeKey][]blockProjection)}
+}
+
+// distances returns each stop's distance along the trip's shape, projecting
+// only the first trip with this shape and stop pattern. The trip must have at
+// least two shape points.
+func (cache *blockProjectionCache) distances(trip blockTripData, stopIDs []string) []float64 {
+	key := blockShapeKey{first: &trip.shapePoints[0], length: len(trip.shapePoints)}
+	for _, projection := range cache.byShape[key] {
+		if slices.Equal(projection.stopIDs, stopIDs) {
+			return projection.distances
+		}
+	}
+	distances := projectStopsInSequence(stopIDs, cache.stopByID, trip.shapePoints, trip.cumDistances)
+	cache.byShape[key] = append(cache.byShape[key], blockProjection{stopIDs: stopIDs, distances: distances})
+	return distances
 }
 
 // accumulateBlockSlack sets each stop's AccumulatedSlack the way Java's
