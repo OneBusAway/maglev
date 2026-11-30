@@ -397,6 +397,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 	situationIDs, situationRefs := api.situationsFromRefs(ctx, statusExtras.situations)
 
+	var occupancyStatus string
+	if tripStatus != nil {
+		occupancyStatus = tripStatus.OccupancyStatus
+	}
+
 	arrival := models.NewArrivalAndDeparture(
 		utils.FormCombinedID(route.AgencyID, route.ID), // routeID
 		nulls.StringOrEmpty(route.ShortName),           // routeShortName
@@ -420,7 +425,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		blockTripSequence,                              // blockTripSequence
 		distanceFromStop,                               // distanceFromStop
 		"default",                                      // status
-		"",                                             // occupancyStatus
+		occupancyStatus,                                // occupancyStatus
 		"",                                             // predictedOccupancy
 		"",                                             // historicalOccupancy
 		tripStatus,                                     // tripStatus
