@@ -236,10 +236,15 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			for _, st := range stopTimes {
 				arrivalDur := time.Duration(st.ArrivalTime)
 				departureDur := time.Duration(st.DepartureTime)
+				// Passengers may alight unless drop_off_type is 1, and may
+				// board unless pickup_type is 1. An absent type is stored as
+				// NULL, which is the GTFS default of 0. Types 0, 2, and 3
+				// allow service. Java compares the clock time with > 0, so a
+				// midnight stop looks unavailable and these columns are ignored.
 				stopTimesList = append(stopTimesList, models.RouteStopTime{
-					ArrivalEnabled:   arrivalDur > 0,
+					ArrivalEnabled:   st.DropOffType.Int64 != 1,
 					ArrivalTime:      models.NewModelDuration(arrivalDur),
-					DepartureEnabled: departureDur > 0,
+					DepartureEnabled: st.PickupType.Int64 != 1,
 					DepartureTime:    models.NewModelDuration(departureDur),
 					ServiceID:        utils.FormCombinedID(agencyID, trip.ServiceID),
 					StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),
