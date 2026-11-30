@@ -272,8 +272,7 @@ func retainedAccumulator(
 // trip status points at. recordTripStatusReferences resolved these into acc
 // while the arrival was built, so nothing here needs a query.
 func retainTripStatusEntities(
-	refAcc *arrivalsAccumulator,
-	acc *arrivalsAccumulator,
+	refAcc, acc *arrivalsAccumulator,
 	status *models.TripStatus,
 	tripIndex map[string]*gtfsdb.Trip,
 ) {
@@ -299,7 +298,7 @@ func retainStop(refAcc *arrivalsAccumulator, combinedStopID string, stopIndex ma
 // retainTrip carries a combined trip ID's entity over from acc, which already
 // resolved it. It also retains the trip's route so appendTripReferences does
 // not repeat the database lookup.
-func retainTrip(refAcc *arrivalsAccumulator, acc *arrivalsAccumulator, combinedTripID string, tripIndex map[string]*gtfsdb.Trip) {
+func retainTrip(refAcc, acc *arrivalsAccumulator, combinedTripID string, tripIndex map[string]*gtfsdb.Trip) {
 	if tripIndex == nil {
 		return
 	}
