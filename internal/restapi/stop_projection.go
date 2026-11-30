@@ -137,14 +137,6 @@ func (stop stopProjectionGeometry) segment(from, to gtfs.ShapePoint) segmentStop
 	}
 }
 
-// wrapLongitude normalizes a longitude or longitude offset to [-180, 180].
-func wrapLongitude(degrees float64) float64 {
-	if degrees < -180 || degrees > 180 {
-		return math.Remainder(degrees, 360)
-	}
-	return degrees
-}
-
 func (d segmentStopDistance) cost(ratio float64) float64 {
 	along := (ratio - d.centre) * d.length
 	return math.Sqrt(along*along + d.crossTrack*d.crossTrack)
