@@ -110,6 +110,10 @@ func parseTimeField(query url.Values, key, layout, errMsg string, loc *time.Loca
 	return parsed
 }
 
+func parseServiceDateField(query url.Values, loc *time.Location, fieldErrors map[string][]string) *time.Time {
+	return parseTimeField(query, "serviceDate", serviceDateLayout, errInvalidServiceDate, loc, fieldErrors)
+}
+
 // parseTripParams parses and validates the common trip query params, applying
 // the caller's per-endpoint defaults to any include* param the request omits.
 func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults, loc ...*time.Location) (TripParams, map[string][]string) {
@@ -128,7 +132,7 @@ func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults,
 
 	fieldErrors := make(map[string][]string)
 
-	params.ServiceDate = parseTimeField(query, "serviceDate", serviceDateLayout, errInvalidServiceDate, parseLoc, fieldErrors)
+	params.ServiceDate = parseServiceDateField(query, parseLoc, fieldErrors)
 	params.Time = parseTimeField(query, "time", tripTimeLayout, errInvalidTime, parseLoc, fieldErrors)
 
 	params.IncludeTrip, fieldErrors = utils.ParseBoolParam(query, "includeTrip", params.IncludeTrip, fieldErrors)

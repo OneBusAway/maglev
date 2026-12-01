@@ -755,7 +755,7 @@ func TestParseArrivalAndDepartureParams_MillisecondPrecision(t *testing.T) {
 }
 
 func TestParseArrivalAndDepartureParams_InvalidValues(t *testing.T) {
-	req := httptest.NewRequest("GET", "/test?minutesAfter=invalid&minutesBefore=invalid&time=invalid&serviceDate=invalid&stopSequence=invalid", nil)
+	req := httptest.NewRequest("GET", "/test?minutesAfter=invalid&minutesBefore=invalid&time=invalid&serviceDate=2025-02-30&stopSequence=invalid", nil)
 
 	_, errs := parseArrivalAndDepartureParams(req)
 
@@ -767,7 +767,7 @@ func TestParseArrivalAndDepartureParams_InvalidValues(t *testing.T) {
 
 	assert.Equal(t, "must be a valid integer", errs["minutesAfter"][0])
 	assert.Equal(t, `Invalid field value for field "time".`, errs["time"][0])
-	assert.Equal(t, "must be a valid Unix timestamp in milliseconds", errs["serviceDate"][0])
+	assert.Equal(t, errInvalidServiceDate, errs["serviceDate"][0])
 }
 
 func TestParseArrivalAndDepartureParams_NegativeValues(t *testing.T) {
@@ -2053,6 +2053,25 @@ func TestGetPredictedTimes_SequenceMustAgreeWithStopID(t *testing.T) {
 	}
 }
 
+func TestArrivalAndDepartureForStopHandler_ServiceDateFormats(t *testing.T) {
+	api := createTestApiWithFrequencyData(t)
+	stopID := utils.FormCombinedID(freqAgencyID, freqStopBID)
+	tripID := utils.FormCombinedID(freqAgencyID, freqNormalTripD)
+	endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&time=%d&serviceDate=",
+		stopID, tripID, frequencyFixtureClock.UnixMilli())
+
+	for _, value := range []string{"2025-06-12", "1749686400000"} {
+		t.Run(value, func(t *testing.T) {
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint+value)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			entry := model.Data.Entry
+			assert.Equal(t, tripID, entry.TripID)
+			assert.Equal(t, int64(1749686400000), entry.ServiceDate.UnixMilli())
+			assert.Equal(t, int64(1749716100000), entry.ScheduledArrivalTime.UnixMilli())
+		})
+	}
+}
+
 // TestArrivalAndDepartureForStopHandler_CrossAgencyTimezone covers the singular
 // endpoint for issue #1459: the trip belongs to an agency in another timezone
 // than the stop prefix agency. The handler must localize the service date to
@@ -2125,22 +2144,26 @@ func TestArrivalAndDepartureForStopHandler_CrossAgencyTimezone(t *testing.T) {
 	// Query through the UTC agency's stop prefix for the LA agency's trip.
 	stopID := utils.FormCombinedID(agencyUTC, sharedStop)
 	tripID := utils.FormCombinedID(agencyLA, tripLA)
-	endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
-		stopID, tripID, queryTimeUTC.UnixMilli())
-	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+	for _, value := range []string{fmt.Sprint(queryTimeUTC.UnixMilli()), "2026-01-15"} {
+		t.Run(value, func(t *testing.T) {
+			endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%s",
+				stopID, tripID, value)
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
 
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, http.StatusOK, model.Code)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, http.StatusOK, model.Code)
 
-	entry := model.Data.Entry
-	assert.Equal(t, stopID, entry.StopID)
-	assert.Equal(t, tripID, entry.TripID)
-	expectedArrivalUTC := time.Date(2026, 1, 15, 15, 10, 0, 0, time.UTC)
-	assert.True(t, entry.ScheduledArrivalTime.Equal(expectedArrivalUTC),
-		"singular endpoint must use the trip agency timezone, got %v", entry.ScheduledArrivalTime)
-	expectedMidnightLA := time.Date(2026, 1, 15, 0, 0, 0, 0, locLA)
-	assert.True(t, entry.ServiceDate.In(locLA).Equal(expectedMidnightLA),
-		"service date must be midnight in the trip agency timezone, got %v", entry.ServiceDate)
+			entry := model.Data.Entry
+			assert.Equal(t, stopID, entry.StopID)
+			assert.Equal(t, tripID, entry.TripID)
+			expectedArrivalUTC := time.Date(2026, 1, 15, 15, 10, 0, 0, time.UTC)
+			assert.True(t, entry.ScheduledArrivalTime.Equal(expectedArrivalUTC),
+				"singular endpoint must use the trip agency timezone, got %v", entry.ScheduledArrivalTime)
+			expectedMidnightLA := time.Date(2026, 1, 15, 0, 0, 0, 0, locLA)
+			assert.True(t, entry.ServiceDate.In(locLA).Equal(expectedMidnightLA),
+				"service date must be midnight in the trip agency timezone, got %v", entry.ServiceDate)
+		})
+	}
 }
 
 func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(t *testing.T) {
