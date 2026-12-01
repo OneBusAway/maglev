@@ -11,41 +11,19 @@ import (
 	"strings"
 )
 
-const blockHasTripForAgency = `-- name: BlockHasTripForAgency :one
-SELECT CAST(EXISTS (
-    SELECT 1
-    FROM trips t
-    JOIN routes r ON r.id = t.route_id
-    WHERE t.block_id = ?1
-      AND r.agency_id = ?2
-) AS INTEGER) AS has_trip
-`
-
-type BlockHasTripForAgencyParams struct {
-	BlockID  sql.NullString
-	AgencyID string
-}
-
-// Returns 1 if a trip on one of the agency's routes is in the block, 0 otherwise.
-func (q *Queries) BlockHasTripForAgency(ctx context.Context, arg BlockHasTripForAgencyParams) (int64, error) {
-	row := q.queryRow(ctx, q.blockHasTripForAgencyStmt, blockHasTripForAgency, arg.BlockID, arg.AgencyID)
-	var has_trip int64
-	err := row.Scan(&has_trip)
-	return has_trip, err
-}
-
 const buildStopAgencies = `-- name: BuildStopAgencies :exec
 INSERT INTO
     stop_agencies (stop_id, agency_id)
 SELECT DISTINCT
-    stop_times.stop_id,
+    stop_routes.stop_id,
     routes.agency_id
 FROM
-    stop_times
-    JOIN trips ON stop_times.trip_id = trips.id
-    JOIN routes ON trips.route_id = routes.id
+    stop_routes
+    JOIN routes ON stop_routes.route_id = routes.id
 `
 
+// Reads stop_routes, so build that first; it already holds every (stop, route) pair a
+// trip produces, which saves a second walk over stop_times.
 func (q *Queries) BuildStopAgencies(ctx context.Context) error {
 	_, err := q.exec(ctx, q.buildStopAgenciesStmt, buildStopAgencies)
 	return err
@@ -1122,6 +1100,8 @@ const getActiveRouteIDsForStopsOnDate = `-- name: GetActiveRouteIDsForStopsOnDat
 SELECT DISTINCT
     routes.id AS route_id,
     routes.agency_id,
+    routes.short_name,
+    routes.long_name,
     stop_times.stop_id
 FROM
     stop_times
@@ -1138,9 +1118,11 @@ type GetActiveRouteIDsForStopsOnDateParams struct {
 }
 
 type GetActiveRouteIDsForStopsOnDateRow struct {
-	RouteID  string
-	AgencyID string
-	StopID   string
+	RouteID   string
+	AgencyID  string
+	ShortName sql.NullString
+	LongName  sql.NullString
+	StopID    string
 }
 
 func (q *Queries) GetActiveRouteIDsForStopsOnDate(ctx context.Context, arg GetActiveRouteIDsForStopsOnDateParams) ([]GetActiveRouteIDsForStopsOnDateRow, error) {
@@ -1170,7 +1152,13 @@ func (q *Queries) GetActiveRouteIDsForStopsOnDate(ctx context.Context, arg GetAc
 	var items []GetActiveRouteIDsForStopsOnDateRow
 	for rows.Next() {
 		var i GetActiveRouteIDsForStopsOnDateRow
-		if err := rows.Scan(&i.RouteID, &i.AgencyID, &i.StopID); err != nil {
+		if err := rows.Scan(
+			&i.RouteID,
+			&i.AgencyID,
+			&i.ShortName,
+			&i.LongName,
+			&i.StopID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1772,14 +1760,22 @@ SELECT
 FROM
     trips t
         JOIN
+    routes r ON r.id = t.route_id
+        JOIN
     stop_times st ON t.id = st.trip_id
         JOIN
     stops s ON st.stop_id = s.id
 WHERE
-    t.block_id = ?
+    t.block_id = ?1
+    AND r.agency_id = ?2
 ORDER BY
     t.id, st.stop_sequence
 `
+
+type GetBlockDetailsParams struct {
+	BlockID  sql.NullString
+	AgencyID string
+}
 
 type GetBlockDetailsRow struct {
 	ServiceID     string
@@ -1795,8 +1791,10 @@ type GetBlockDetailsRow struct {
 	Lon           float64
 }
 
-func (q *Queries) GetBlockDetails(ctx context.Context, blockID sql.NullString) ([]GetBlockDetailsRow, error) {
-	rows, err := q.query(ctx, q.getBlockDetailsStmt, getBlockDetails, blockID)
+// A block is keyed by agency and block_id, as in Java, so trips on another
+// agency's routes that share the block_id belong to that agency's block.
+func (q *Queries) GetBlockDetails(ctx context.Context, arg GetBlockDetailsParams) ([]GetBlockDetailsRow, error) {
+	rows, err := q.query(ctx, q.getBlockDetailsStmt, getBlockDetails, arg.BlockID, arg.AgencyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1965,6 +1963,59 @@ func (q *Queries) GetBlockIDsForStops(ctx context.Context, arg GetBlockIDsForSto
 			return nil, err
 		}
 		items = append(items, block_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getBlockStopTimesForTripIDs = `-- name: GetBlockStopTimesForTripIDs :many
+SELECT trip_id, stop_id, stop_sequence, arrival_time, departure_time FROM stop_times
+WHERE trip_id IN (/*SLICE:trip_ids*/?)
+ORDER BY trip_id ASC, stop_sequence ASC
+`
+
+type GetBlockStopTimesForTripIDsRow struct {
+	TripID        string
+	StopID        string
+	StopSequence  int64
+	ArrivalTime   int64
+	DepartureTime int64
+}
+
+func (q *Queries) GetBlockStopTimesForTripIDs(ctx context.Context, tripIds []string) ([]GetBlockStopTimesForTripIDsRow, error) {
+	query := getBlockStopTimesForTripIDs
+	var queryParams []interface{}
+	if len(tripIds) > 0 {
+		for _, v := range tripIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", strings.Repeat(",?", len(tripIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetBlockStopTimesForTripIDsRow
+	for rows.Next() {
+		var i GetBlockStopTimesForTripIDsRow
+		if err := rows.Scan(
+			&i.TripID,
+			&i.StopID,
+			&i.StopSequence,
+			&i.ArrivalTime,
+			&i.DepartureTime,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -2815,6 +2866,46 @@ func (q *Queries) GetRouteIDsForStops(ctx context.Context, stopIds []string) ([]
 	return items, nil
 }
 
+const getRouteServiceSpan = `-- name: GetRouteServiceSpan :one
+WITH svc AS (
+    SELECT DISTINCT service_id
+    FROM trips
+    WHERE route_id = ?1
+)
+SELECT
+    COALESCE(CAST(MIN(first_date) AS TEXT), '') AS first_date,
+    COALESCE(CAST(MAX(last_date) AS TEXT), '') AS last_date
+FROM (
+    SELECT start_date AS first_date, end_date AS last_date
+    FROM calendar
+    WHERE id IN (SELECT service_id FROM svc)
+      AND (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
+    UNION ALL
+    SELECT date, date
+    FROM calendar_dates
+    WHERE exception_type = 1
+      AND service_id IN (SELECT service_id FROM svc)
+)
+`
+
+type GetRouteServiceSpanRow struct {
+	FirstDate interface{}
+	LastDate  interface{}
+}
+
+// Planned [first,last] YYYYMMDD service dates for a route. Used by
+// schedule-for-route to distinguish ServiceDateOutOfRange (outside the
+// span) from NoServiceThatDay (inside the span, no trips that day).
+// Weekday-all-zero calendars are excluded (they plan no regular days);
+// type-1 calendar_dates still expand the span. Type-2 removals do not
+// shrink it. Empty first/last means the route has no planned span.
+func (q *Queries) GetRouteServiceSpan(ctx context.Context, routeID string) (GetRouteServiceSpanRow, error) {
+	row := q.queryRow(ctx, q.getRouteServiceSpanStmt, getRouteServiceSpan, routeID)
+	var i GetRouteServiceSpanRow
+	err := row.Scan(&i.FirstDate, &i.LastDate)
+	return i, err
+}
+
 const getRoutesByIDs = `-- name: GetRoutesByIDs :many
 SELECT
     id, agency_id, short_name, long_name, "desc", type, url, color, text_color, continuous_pickup, continuous_drop_off
@@ -3477,12 +3568,8 @@ func (q *Queries) GetShapePointsByIDs(ctx context.Context, shapeIds []string) ([
 
 const getShapePointsByTripID = `-- name: GetShapePointsByTripID :many
 SELECT
-    s.id,
-    s.shape_id,
     s.lat,
-    s.lon,
-    s.shape_pt_sequence,
-    s.shape_dist_traveled
+    s.lon
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
@@ -3492,23 +3579,21 @@ ORDER BY
     s.shape_pt_sequence ASC
 `
 
-func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]Shape, error) {
+type GetShapePointsByTripIDRow struct {
+	Lat float64
+	Lon float64
+}
+
+func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
 	rows, err := q.query(ctx, q.getShapePointsByTripIDStmt, getShapePointsByTripID, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Shape
+	var items []GetShapePointsByTripIDRow
 	for rows.Next() {
-		var i Shape
-		if err := rows.Scan(
-			&i.ID,
-			&i.ShapeID,
-			&i.Lat,
-			&i.Lon,
-			&i.ShapePtSequence,
-			&i.ShapeDistTraveled,
-		); err != nil {
+		var i GetShapePointsByTripIDRow
+		if err := rows.Scan(&i.Lat, &i.Lon); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5525,94 +5610,6 @@ func (q *Queries) ListTripsWithLimit(ctx context.Context, limit int64) ([]Trip, 
 		return nil, err
 	}
 	return items, nil
-}
-
-const routeHasFutureService = `-- name: RouteHasFutureService :one
-WITH
-    -- Parse ref_date once; horizon = 2 years past MAX(ref_date, today).
-    -- CAST(... AS TEXT) once so sqlc infers RefDate as string, not
-    -- interface{}. YYYYMMDD strings sort lexicographically, so string
-    -- comparisons below are correct without any date() round-trip.
-    ref(ref_ymd, horizon_ymd) AS (
-        SELECT
-            ymd,
-            strftime('%Y%m%d', date(MAX(iso, date('now')), '+2 years'))
-        FROM (
-            SELECT
-                CAST(?2 AS TEXT) AS ymd,
-                substr(CAST(?2 AS TEXT), 1, 4) || '-' ||
-                substr(CAST(?2 AS TEXT), 5, 2) || '-' ||
-                substr(CAST(?2 AS TEXT), 7, 2) AS iso
-        )
-    )
-SELECT CAST((
-    -- Part 1: an exception-added service day strictly after ref_date,
-    -- within the horizon. Indexed via idx_calendar_dates_service_id.
-    EXISTS (
-        SELECT 1
-        FROM trips t
-        JOIN calendar_dates cd ON cd.service_id = t.service_id
-        WHERE t.route_id = ?1
-          AND cd.exception_type = 1
-          AND cd.date > (SELECT ref_ymd FROM ref)
-          AND cd.date <= (SELECT horizon_ymd FROM ref)
-    )
-    OR
-    -- Part 2: a calendar row for this route overlaps (ref_date, horizon]
-    -- with at least one enabled weekday. Indexed via
-    -- idx_trips_route_service; cal.end_date > ref_ymd preserves strict
-    -- ref_date exclusivity, cal.start_date <= horizon_ymd preserves the
-    -- upper bound.
-    EXISTS (
-        SELECT 1
-        FROM trips t
-        JOIN calendar cal ON cal.id = t.service_id
-        WHERE t.route_id = ?1
-          AND cal.end_date > (SELECT ref_ymd FROM ref)
-          AND cal.start_date <= (SELECT horizon_ymd FROM ref)
-          AND (cal.sunday + cal.monday + cal.tuesday + cal.wednesday
-             + cal.thursday + cal.friday + cal.saturday) > 0
-    )
-) AS INTEGER) AS has_future_service
-`
-
-type RouteHasFutureServiceParams struct {
-	RouteID string
-	RefDate string
-}
-
-// Returns 1 if the given route has at least one EFFECTIVE service date strictly
-// after the given date (YYYYMMDD), 0 otherwise. "Effective" means: the date
-// falls within a calendar row's [start_date, end_date] on an enabled weekday
-// and is not removed by a calendar_dates exception (type=2), OR the date has
-// a calendar_dates addition (type=1) for one of this route's services.
-//
-// Used to distinguish ServiceDateOutOfRange from NoServiceThatDay in the
-// schedule-for-route error path. Bounded to 2 years past the LATER of
-// ref_date and today (anchoring to today matters for historical ref_date
-// queries -- e.g. ref_date=1970 against a feed whose service starts in
-// 2024 -- so the check still reaches "today's" feed span).
-//
-// Implementation: two indexed range checks against calendar and
-// calendar_dates -- no day-by-day enumeration. Part 1 asks "is there any
-// exception_type=1 addition in the window?", Part 2 asks "does any
-// calendar row overlap the window on an enabled weekday?".
-//
-// Part 2 is a mild over-approximation: it does not verify that the
-// calendar row's intersection with the window actually contains an
-// enabled weekday, nor that every regular day in that intersection is
-// cancelled by an exception_type=2 row. Given the 2-year horizon, the
-// intersection is almost always >=7 days so every weekday appears; the
-// rare edge cases where this over-reports would only flip the caller's
-// error message from ServiceDateOutOfRange to NoServiceThatDay -- both
-// surface an empty schedule, so the miscategorization is benign.
-// CAST(... AS INTEGER) so sqlc infers int64 for has_future_service
-// instead of interface{}; callers rely on `== 0` / `== 1` comparisons.
-func (q *Queries) RouteHasFutureService(ctx context.Context, arg RouteHasFutureServiceParams) (int64, error) {
-	row := q.queryRow(ctx, q.routeHasFutureServiceStmt, routeHasFutureService, arg.RouteID, arg.RefDate)
-	var has_future_service int64
-	err := row.Scan(&has_future_service)
-	return has_future_service, err
 }
 
 const shapeHasTripForAgency = `-- name: ShapeHasTripForAgency :one

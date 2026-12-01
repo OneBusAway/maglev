@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 )
 
 // readMemo holds rows already read during one request, keyed by query
@@ -15,8 +16,15 @@ type readMemo struct {
 	activeServiceIDs  map[string][]string
 	tripsByBlockID    map[sql.NullString][]GetTripsByBlockIDRow
 	stopTimesByTripID map[string][]StopTime
-	shapePointsByTrip map[string][]Shape
+	shapePointsByTrip map[string][]GetShapePointsByTripIDRow
 	frequenciesByTrip map[string][]Frequency
+	blockTripSequence map[blockTripSequenceKey]int64
+}
+
+type blockTripSequenceKey struct {
+	tripID     string
+	blockID    sql.NullString
+	serviceIDs string
 }
 
 type readMemoKey struct{}
@@ -34,8 +42,9 @@ func WithReadMemo(ctx context.Context) context.Context {
 		activeServiceIDs:  make(map[string][]string),
 		tripsByBlockID:    make(map[sql.NullString][]GetTripsByBlockIDRow),
 		stopTimesByTripID: make(map[string][]StopTime),
-		shapePointsByTrip: make(map[string][]Shape),
+		shapePointsByTrip: make(map[string][]GetShapePointsByTripIDRow),
 		frequenciesByTrip: make(map[string][]Frequency),
+		blockTripSequence: make(map[blockTripSequenceKey]int64),
 	})
 }
 
@@ -116,15 +125,41 @@ func (r MemoReader) GetStopTimesForTrip(ctx context.Context, tripID string) ([]S
 }
 
 // GetShapePointsByTripID is Queries.GetShapePointsByTripID, memoized.
-func (r MemoReader) GetShapePointsByTripID(ctx context.Context, id string) ([]Shape, error) {
-	return memoized(r.memo, func(m *readMemo) map[string][]Shape { return m.shapePointsByTrip }, id,
-		func() ([]Shape, error) { return clipped(r.queries.GetShapePointsByTripID(ctx, id)) })
+func (r MemoReader) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
+	return memoized(r.memo, func(m *readMemo) map[string][]GetShapePointsByTripIDRow { return m.shapePointsByTrip }, id,
+		func() ([]GetShapePointsByTripIDRow, error) { return clipped(r.queries.GetShapePointsByTripID(ctx, id)) })
 }
 
 // GetFrequenciesForTrip is Queries.GetFrequenciesForTrip, memoized.
 func (r MemoReader) GetFrequenciesForTrip(ctx context.Context, tripID string) ([]Frequency, error) {
 	return memoized(r.memo, func(m *readMemo) map[string][]Frequency { return m.frequenciesByTrip }, tripID,
 		func() ([]Frequency, error) { return clipped(r.queries.GetFrequenciesForTrip(ctx, tripID)) })
+}
+
+// GetBlockTripSequence is Queries.GetBlockTripSequence, memoized by trip ID,
+// block ID, and canonicalized active service ID set.
+func (r MemoReader) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSequenceParams) (int64, error) {
+	key := makeBlockTripSequenceKey(arg)
+	return memoized(r.memo, func(m *readMemo) map[blockTripSequenceKey]int64 { return m.blockTripSequence }, key,
+		func() (int64, error) { return r.queries.GetBlockTripSequence(ctx, arg) })
+}
+
+func makeBlockTripSequenceKey(arg GetBlockTripSequenceParams) blockTripSequenceKey {
+	if len(arg.ServiceIds) <= 1 {
+		return blockTripSequenceKey{
+			tripID:     arg.TripID,
+			blockID:    arg.BlockID,
+			serviceIDs: strings.Join(arg.ServiceIds, "\x00"),
+		}
+	}
+	sorted := slices.Clone(arg.ServiceIds)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	return blockTripSequenceKey{
+		tripID:     arg.TripID,
+		blockID:    arg.BlockID,
+		serviceIDs: strings.Join(sorted, "\x00"),
+	}
 }
 
 // clipped drops a query result's spare capacity, so a caller appending to a
