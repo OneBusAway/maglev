@@ -287,7 +287,9 @@ func multiTimezoneTripsForLocationFiles() map[string]string {
 			"chicago-route,shared-service,chicago-trip,Chicago,shared-block\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			"la-trip,05:00:00,05:00:00,la-stop,1\n" +
-			"chicago-trip,07:00:00,07:00:00,chicago-stop,1\n",
+			"la-trip,05:05:00,05:05:00,la-stop,2\n" +
+			"chicago-trip,07:00:00,07:00:00,chicago-stop,1\n" +
+			"chicago-trip,07:05:00,07:05:00,chicago-stop,2\n",
 	}
 }
 
@@ -634,6 +636,24 @@ func TestTripsForLocationHandler_TimeParameter(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 		assert.Equal(t, http.StatusBadRequest, model.Code)
 	})
+
+	t.Run("Zero Time Means Now", func(t *testing.T) {
+		loc, err := time.LoadLocation("America/Los_Angeles")
+		require.NoError(t, err)
+		// Pin the clock to a date with service so the comparison cannot pass on two empty lists.
+		mockAPI, cleanupMock := createTestApiWithRealTimeData(t, clock.NewMockClock(time.Date(2025, 6, 15, 14, 30, 0, 0, loc)))
+		defer cleanupMock()
+
+		_, omittedModel := callAPIHandler[TripsForLocationResponse](t, mockAPI, tripsForLocationURL(1.0, 1.0, "includeStatus=true"))
+		require.NotEmpty(t, omittedModel.Data.List, "the fixture date must have trips in range")
+		resp, zeroModel := callAPIHandler[TripsForLocationResponse](t, mockAPI, tripsForLocationURL(1.0, 1.0, "includeStatus=true&time=0"))
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, zeroModel.Data.List, len(omittedModel.Data.List), "time=0 must return the same entries as an omitted time")
+		for i, entry := range zeroModel.Data.List {
+			assert.Equal(t, omittedModel.Data.List[i].ServiceDate, entry.ServiceDate, "entry %d ServiceDate must match the omitted-time request", i)
+		}
+	})
 }
 
 func TestTripsForLocationHandler_RadiusAndPrecedence(t *testing.T) {
@@ -713,12 +733,12 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 
 	time.Sleep(500 * time.Millisecond)
 
-	t.Run("Date String YYYY-MM-DD", func(t *testing.T) {
+	t.Run("Date String YYYY-MM-DD_HH-mm-ss", func(t *testing.T) {
 		loc, err := time.LoadLocation("America/Los_Angeles")
 		require.NoError(t, err)
 
-		dateStr := "2025-06-15"
-		parsedDate, err := time.ParseInLocation("2006-01-02", dateStr, loc)
+		dateStr := "2025-06-15_00-00-00"
+		parsedDate, err := time.ParseInLocation("2006-01-02_15-04-05", dateStr, loc)
 		require.NoError(t, err)
 		targetMidnight := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 0, 0, 0, 0, loc)
 
@@ -733,6 +753,15 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 				assert.Equal(t, targetMidnight.UnixMilli(), entry.Status.ServiceDate.UnixMilli())
 			}
 		}
+	})
+
+	t.Run("Date String YYYY-MM-DD Rejected", func(t *testing.T) {
+		url := tripsForLocationURL(1.0, 1.0, "time=2025-06-15")
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
+
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		assert.Equal(t, http.StatusBadRequest, model.Code)
+		assert.Equal(t, `Invalid field value for field "time".`, model.Text)
 	})
 
 	t.Run("Query Time Far Outside Service Window", func(t *testing.T) {
@@ -1646,4 +1675,29 @@ func TestTripsForLocationHandler_ResolvesCandidatesPerAgencyZone(t *testing.T) {
 	}
 	assert.True(t, found,
 		"a trip near midnight in its own agency's zone must be discovered even though another agency's zone reads mid-morning")
+}
+
+// A trip with no shape is placed on the straight line between the stops it
+// is scheduled between, by time, as Java's ScheduledBlockLocationServiceImpl
+// does, so trips-for-location finds it without a vehicle.
+func TestTripsForLocation_PlacesShapelessScheduledTrips(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "agency-prefix.zip", agencyPrefixFiles())
+
+	_, model := serveApiAndRetrieveEndpoint(t, api,
+		"/api/where/trips-for-location.json?key=TEST&lat=37.78&lon=-122.414&latSpan=0.05&lonSpan=0.05&includeStatus=true")
+	require.Equal(t, http.StatusOK, model.Code)
+
+	var found map[string]any
+	for _, entry := range model.Data.(map[string]any)["list"].([]any) {
+		if entry.(map[string]any)["tripId"] == "other_other-trip" {
+			found = entry.(map[string]any)
+		}
+	}
+	require.NotNil(t, found, "the shapeless trip running at 10:10 is listed")
+
+	// A third of the way from stop-1 (37.7749,-122.4194) to stop-2 (37.7849,-122.4094).
+	position := found["status"].(map[string]any)["position"].(map[string]any)
+	assert.InDelta(t, 37.7749+0.01/3, position["lat"], 1e-6)
+	assert.InDelta(t, -122.4194+0.01/3, position["lon"], 1e-6)
 }

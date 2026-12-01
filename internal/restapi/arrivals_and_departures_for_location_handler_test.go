@@ -2,10 +2,8 @@ package restapi
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
@@ -79,7 +77,14 @@ func TestArrivalsAndDeparturesForLocationValidation(t *testing.T) {
 		{"date-only time", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "time": {"2025-06-13"}}, []string{"time"}},
 		{"zero maxCount", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "maxCount": {"0"}}, []string{"maxCount"}},
 		{"negative minutesBefore", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "minutesBefore": {"-5"}}, []string{"minutesBefore"}},
+		{"invalid frequencyMinutesBefore", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "frequencyMinutesBefore": {"invalid"}}, []string{"frequencyMinutesBefore"}},
+		{"invalid frequencyMinutesAfter", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "frequencyMinutesAfter": {"invalid"}}, []string{"frequencyMinutesAfter"}},
+		{"negative frequencyMinutesBefore", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "frequencyMinutesBefore": {"-1"}}, []string{"frequencyMinutesBefore"}},
+		{"negative frequencyMinutesAfter", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "frequencyMinutesAfter": {"-1"}}, []string{"frequencyMinutesAfter"}},
 		{"non-numeric routeType", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "routeType": {"bus"}}, []string{"routeType"}},
+		{"overflow routeType positive", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "routeType": {"99999999999"}}, []string{"routeType"}},
+		{"overflow routeType int32 max plus one", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "routeType": {"2147483648"}}, []string{"routeType"}},
+		{"overflow routeType int32 min minus one", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "routeType": {"-2147483649"}}, []string{"routeType"}},
 		{"non-boolean emptyReturnsNotFound", url.Values{"lat": {"40.539367"}, "lon": {"-122.34952"}, "emptyReturnsNotFound": {"maybe"}}, []string{"emptyReturnsNotFound"}},
 	}
 
@@ -128,6 +133,38 @@ func TestArrivalsAndDeparturesForLocationAcceptsDateTimeFormat(t *testing.T) {
 		scheduled := a.ScheduledArrivalTime.UnixMilli()
 		assert.GreaterOrEqual(t, scheduled, windowStart, "arrival scheduled before the requested window")
 		assert.LessOrEqual(t, scheduled, windowEnd, "arrival scheduled after the requested window")
+	}
+}
+
+// Java treats time=0 as "not supplied" (SystemTime.currentTimeMillis). With a
+// mock clock pinned to a fixture service day, omitted time and time=0 must
+// return the same non-empty results — not the empty set for 1970-01-01.
+func TestArrivalsAndDeparturesForLocationTimeZeroMatchesOmitted(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+
+	respOmit, omit := callArrivalsForLocation(t, api)
+	respZero, zero := callArrivalsForLocation(t, api, url.Values{"time": {"0"}})
+
+	require.Equal(t, http.StatusOK, respOmit.StatusCode)
+	require.Equal(t, http.StatusOK, respZero.StatusCode)
+	assert.Empty(t, omit.Data.FieldErrors)
+	assert.Empty(t, zero.Data.FieldErrors)
+
+	omitEntry := omit.Data.Entry
+	zeroEntry := zero.Data.Entry
+	require.NotEmpty(t, omitEntry.ArrivalsAndDepartures, "fixture date must have arrivals when time is omitted")
+	require.NotEmpty(t, zeroEntry.ArrivalsAndDepartures, "time=0 must use now, not 1970-01-01")
+
+	assert.Equal(t, omitEntry.StopIDs, zeroEntry.StopIDs)
+	assert.Equal(t, omitEntry.NearbyStopIDs, zeroEntry.NearbyStopIDs)
+	require.Equal(t, len(omitEntry.ArrivalsAndDepartures), len(zeroEntry.ArrivalsAndDepartures))
+	for i := range omitEntry.ArrivalsAndDepartures {
+		a, b := omitEntry.ArrivalsAndDepartures[i], zeroEntry.ArrivalsAndDepartures[i]
+		assert.Equal(t, a.TripID, b.TripID, "arrival[%d].TripID", i)
+		assert.Equal(t, a.StopID, b.StopID, "arrival[%d].StopID", i)
+		assert.Equal(t, a.ServiceDate, b.ServiceDate, "arrival[%d].ServiceDate", i)
+		assert.Equal(t, a.ScheduledArrivalTime, b.ScheduledArrivalTime, "arrival[%d].ScheduledArrivalTime", i)
 	}
 }
 
@@ -210,6 +247,38 @@ func TestArrivalsAndDeparturesForLocationIncludesStopAlertsWithoutArrivals(t *te
 		return situation.ID == wantSituationID
 	})
 	assert.True(t, referenced, "the stop alert must resolve in references.situations")
+}
+
+func TestArrivalsAndDeparturesForLocationIncludesAgencyAlertsWithoutArrivals(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	agencyID := testdata.Raba.ID
+	const alertID = "location-no-arrivals-agency-alert"
+	api.GtfsManager.AddAlertForTest(gtfs.Alert{
+		ID:               alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &agencyID}},
+		Header:           []gtfs.AlertText{{Text: "Agency alert without arrivals", Language: "en"}},
+	})
+
+	quietTime := time.Date(2025, 6, 13, 3, 0, 0, 0, arrivalsTestClock.Location())
+	resp, model := callArrivalsForLocation(t, api, url.Values{
+		"time":          {strconv.FormatInt(quietTime.UnixMilli(), 10)},
+		"minutesBefore": {"0"},
+		"minutesAfter":  {"0"},
+	})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Empty(t, model.Data.Entry.ArrivalsAndDepartures,
+		"the quiet-time query must have no arrivals")
+
+	wantSituationID := utils.FormCombinedID(agencyID, alertID)
+	assert.Contains(t, model.Data.Entry.SituationIDs, wantSituationID)
+	referenced := slices.ContainsFunc(model.Data.References.Situations, func(situation models.Situation) bool {
+		return situation.ID == wantSituationID
+	})
+	assert.True(t, referenced, "the agency alert must resolve in references.situations")
 }
 
 // stopIds come nearest first so maxCount truncation drops the farthest
@@ -361,10 +430,10 @@ func TestArrivalsAndDeparturesForLocationMaxCount(t *testing.T) {
 	assert.Equal(t, first.SituationIDs, kept.SituationIDs)
 }
 
-// A trip alert on an arrival that maxCount drops must still appear in the
-// entry situationIds. The retained arrival does not serve that trip, so the
-// id can only have been collected before the trim.
-func TestArrivalsAndDeparturesForLocationKeepsTrimmedTripAlerts(t *testing.T) {
+// Java puts only stop alerts and route alerts on the entry's situationIds. An
+// arrival's own alerts ride on that arrival and in the references, and an
+// arrival maxCount drops contributes nothing at all.
+func TestArrivalsAndDeparturesForLocationKeepsTripAlertsOffTheEntry(t *testing.T) {
 	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
 	defer cleanup()
 	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
@@ -386,22 +455,46 @@ func TestArrivalsAndDeparturesForLocationKeepsTrimmedTripAlerts(t *testing.T) {
 	}
 	require.True(t, found, "nearest stop needs a second arrival so maxCount can drop it")
 
-	agencyID, tripID, err := utils.ExtractAgencyIDAndCodeID(dropped.TripID)
+	keptAgencyID, keptTripID, err := utils.ExtractAgencyIDAndCodeID(keptTrip)
+	require.NoError(t, err)
+	droppedAgencyID, droppedTripID, err := utils.ExtractAgencyIDAndCodeID(dropped.TripID)
 	require.NoError(t, err)
 
-	const alertID = "trimmed-trip-alert"
 	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
-		ID:               alertID,
-		InformedEntities: []gtfs.AlertInformedEntity{{TripID: &gtfs.TripID{ID: tripID}}},
+		ID:               "kept-trip-alert",
+		InformedEntities: []gtfs.AlertInformedEntity{{TripID: &gtfs.TripID{ID: keptTripID}}},
+		Header:           []gtfs.AlertText{{Text: "Kept trip alert", Language: "en"}},
+	})
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID:               "trimmed-trip-alert",
+		InformedEntities: []gtfs.AlertInformedEntity{{TripID: &gtfs.TripID{ID: droppedTripID}}},
 		Header:           []gtfs.AlertText{{Text: "Trimmed trip alert", Language: "en"}},
 	})
-	wantSituationID := utils.FormCombinedID(agencyID, alertID)
+	keptSituationID := utils.FormCombinedID(keptAgencyID, "kept-trip-alert")
+	trimmedSituationID := utils.FormCombinedID(droppedAgencyID, "trimmed-trip-alert")
 
 	_, limited := callArrivalsForLocation(t, api, url.Values{"maxCount": {"1"}})
 	require.Len(t, limited.Data.Entry.ArrivalsAndDepartures, 1)
 	assert.Equal(t, full.Data.Entry.ArrivalsAndDepartures[0].TripID, limited.Data.Entry.ArrivalsAndDepartures[0].TripID)
-	assert.NotContains(t, limited.Data.Entry.ArrivalsAndDepartures[0].SituationIDs, wantSituationID)
-	assert.Contains(t, limited.Data.Entry.SituationIDs, wantSituationID)
+
+	// The retained arrival's own alert rides on the arrival and in the
+	// references, never on the entry.
+	assert.Contains(t, limited.Data.Entry.ArrivalsAndDepartures[0].SituationIDs, keptSituationID)
+	assert.NotContains(t, limited.Data.Entry.SituationIDs, keptSituationID)
+	assert.Contains(t, situationIDsFromReferences(limited.Data.References.Situations), keptSituationID)
+
+	// The trimmed arrival is not in the response, so nothing it referenced is.
+	assert.NotContains(t, limited.Data.Entry.SituationIDs, trimmedSituationID)
+	assert.NotContains(t, situationIDsFromReferences(limited.Data.References.Situations), trimmedSituationID)
+}
+
+// situationIDsFromReferences returns the IDs of the situation references.
+func situationIDsFromReferences(situations []models.Situation) []string {
+	ids := make([]string, 0, len(situations))
+	for _, s := range situations {
+		ids = append(ids, s.ID)
+	}
+	return ids
 }
 
 // arrivalStopIDs returns every stop ID one arrival names: its own stop plus the
@@ -641,19 +734,23 @@ func TestTruncateLocationListsCapsAtEndpointCeiling(t *testing.T) {
 	const candidates = models.MaxCountForArrivalsForLocation + 5
 
 	arrivals := make([]models.ArrivalAndDeparture, candidates)
+	stops := make([]gtfsdb.Stop, candidates)
 	stopIDs := make([]string, candidates)
 	nearby := make([]models.StopWithDistance, candidates)
 	for i := range candidates {
 		stopIDs[i] = "25_" + strconv.Itoa(i)
+		stops[i] = gtfsdb.Stop{ID: strconv.Itoa(i)}
 		nearby[i] = models.StopWithDistance{StopID: "25_" + strconv.Itoa(i)}
 	}
 
 	lists := truncateLocationLists(locationLists{
+		stops:    stops,
 		stopIDs:  stopIDs,
 		arrivals: arrivals,
 		nearby:   nearby,
 	}, models.MaxCountForArrivalsForLocation)
 
+	assert.Len(t, lists.stops, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.stopIDs, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.arrivals, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.nearby, models.MaxCountForArrivalsForLocation)
@@ -794,72 +891,23 @@ func TestArrivalsAndDeparturesForLocationKeepsAlertsWithoutArrivals(t *testing.T
 	assert.True(t, sawStop, "references must include the stop alert")
 }
 
-func TestRetainedStopCodes(t *testing.T) {
-	assert.Equal(t, []string{"4062", "4063"}, retainedStopCodes([]string{
-		"25_4062",
-		"not-a-combined-id",
-		"25_4062",
-		"25_",
-		"40_4063",
-		"",
-	}))
-	assert.Empty(t, retainedStopCodes(nil))
-}
-
-func TestAddRouteAlertsForRetainedStopsSkipsBadIDs(t *testing.T) {
-	api := createTestApi(t)
-	require.NoError(t, api.addRouteAlertsForRetainedStops(context.Background(), []string{"not-combined"}, newSituationCollector()))
-}
-
-func TestAddRouteAlertsForRetainedStopsQueryError(t *testing.T) {
+// With no stops there is nothing to look up, so the helper returns before
+// querying. A cancelled context would make any query fail.
+func TestAddRouteAlertsForStopsSkipsEmptyInput(t *testing.T) {
 	api := createTestApi(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := api.addRouteAlertsForRetainedStops(ctx, []string{arrivalsTestStopID}, newSituationCollector())
-	require.Error(t, err)
+	require.NoError(t, api.addRouteAlertsForStops(ctx, nil, newSituationCollector()))
 }
 
-// A cancelled request must not be reported as a server failure: client
-// cancellation writes nothing, an expired deadline writes 504.
-func TestSendArrivalsForLocationErrorDistinguishesCancellation(t *testing.T) {
+func TestAddRouteAlertsForStopsQueryError(t *testing.T) {
 	api := createTestApi(t)
-	defer api.Shutdown()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
-	newRequest := func(ctx context.Context) (*httptest.ResponseRecorder, *http.Request) {
-		req := httptest.NewRequest(http.MethodGet, "/api/where/arrivals-and-departures-for-location.json", nil).WithContext(ctx)
-		return httptest.NewRecorder(), req
-	}
-
-	t.Run("client cancellation writes nothing", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		rec, req := newRequest(ctx)
-
-		api.sendArrivalsForLocationError(rec, req, ctx, errors.New("boom"))
-
-		assert.Empty(t, rec.Body.String(), "no body should be written when the client cancels")
-	})
-
-	t.Run("expired deadline writes gateway timeout", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 0)
-		defer cancel()
-		rec, req := newRequest(ctx)
-
-		api.sendArrivalsForLocationError(rec, req, ctx, errors.New("boom"))
-
-		assert.Equal(t, http.StatusGatewayTimeout, rec.Code)
-		assert.Contains(t, rec.Body.String(), "gateway timeout")
-	})
-
-	t.Run("genuine failure writes server error", func(t *testing.T) {
-		ctx := context.Background()
-		rec, req := newRequest(ctx)
-
-		api.sendArrivalsForLocationError(rec, req, ctx, errors.New("boom"))
-
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
-	})
+	err := api.addRouteAlertsForStops(ctx, []string{testdata.Stop4062.Code}, newSituationCollector())
+	require.Error(t, err)
 }
 
 // Nearby stops served only by routes with no service on the query date are
@@ -881,7 +929,7 @@ func TestBuildNearbyResultsDropsStopsInactiveOnDate(t *testing.T) {
 // An agency id that contains an underscore must stay intact. Splitting the
 // combined agency_code route id would treat the first segment as the agency
 // and look up alerts under the wrong route.
-func TestAddRouteAlertsForRetainedStopsKeepsAgencyUnderscore(t *testing.T) {
+func TestAddRouteAlertsForStopsKeepsAgencyUnderscore(t *testing.T) {
 	api := createTestApi(t)
 	db := api.GtfsManager.GtfsDB.DB
 
@@ -892,17 +940,23 @@ func TestAddRouteAlertsForRetainedStopsKeepsAgencyUnderscore(t *testing.T) {
 		service  = "svc_under"
 		alertID  = "under-alert"
 	)
+	_, stopID, err := utils.ExtractAgencyIDAndCodeID(testdata.Stop4062.ID)
+	require.NoError(t, err)
 	// The package shares one GTFS database. These rows have to come back out
 	// before the next test reads stop 4062 or the agency list.
 	t.Cleanup(func() {
 		api.GtfsManager.MockResetRealTimeData()
+		_, _ = db.Exec(`DELETE FROM stop_routes WHERE route_id = ?`, routeID)
+		_, _ = db.Exec(`DELETE FROM stop_agencies WHERE agency_id = ?`, agencyID)
+		// createTestApi shares one manager across tests, so clear the agency-ids this test set.
+		api.GtfsManager.MockSetFeedAgencyIDs("feed-0")
 		_, _ = db.Exec(`DELETE FROM stop_times WHERE trip_id = ?`, tripID)
 		_, _ = db.Exec(`DELETE FROM trips WHERE id = ?`, tripID)
 		_, _ = db.Exec(`DELETE FROM routes WHERE id = ?`, routeID)
 		_, _ = db.Exec(`DELETE FROM calendar WHERE id = ?`, service)
 		_, _ = db.Exec(`DELETE FROM agencies WHERE id = ?`, agencyID)
 	})
-	_, err := db.Exec(`INSERT INTO agencies (id, name, url, timezone) VALUES (?, 'Underscore Agency', 'http://example.com', 'America/Los_Angeles')`, agencyID)
+	_, err = db.Exec(`INSERT INTO agencies (id, name, url, timezone) VALUES (?, 'Underscore Agency', 'http://example.com', 'America/Los_Angeles')`, agencyID)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO routes (id, agency_id, short_name, type) VALUES (?, ?, 'Under', 3)`, routeID, agencyID)
 	require.NoError(t, err)
@@ -911,10 +965,13 @@ func TestAddRouteAlertsForRetainedStopsKeepsAgencyUnderscore(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO trips (id, route_id, service_id) VALUES (?, ?, ?)`, tripID, routeID, service)
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES (?, 0, 0, ?, 1)`, tripID, testdata.Stop4062.Code)
+	_, err = db.Exec(`INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES (?, 0, 0, ?, 1)`, tripID, stopID)
 	require.NoError(t, err)
+	rebuildStopIndexes(t, api)
 
 	bareRoute := routeID
+	// The feed names the underscore agency, so the alert's prefix must keep it whole.
+	api.GtfsManager.MockSetFeedAgencyIDs("feed-0", agencyID)
 	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
 		ID: alertID,
 		InformedEntities: []gtfs.AlertInformedEntity{{
@@ -924,9 +981,116 @@ func TestAddRouteAlertsForRetainedStopsKeepsAgencyUnderscore(t *testing.T) {
 	})
 
 	situations := newSituationCollector()
-	require.NoError(t, api.addRouteAlertsForRetainedStops(context.Background(), []string{arrivalsTestStopID}, situations))
+	require.NoError(t, api.addRouteAlertsForStops(context.Background(), []string{testdata.Stop4062.Code}, situations))
 
 	ids := situationIDsFromRefs(situations.refs)
 	assert.Contains(t, ids, utils.FormCombinedID(agencyID, alertID))
 	assert.NotContains(t, ids, utils.FormCombinedID("a", alertID))
+}
+
+func TestRetainRoute_AgencyWithUnderscore(t *testing.T) {
+	acc := newArrivalsAccumulator()
+	refAcc := newArrivalsAccumulator()
+
+	route := gtfsdb.Route{
+		ID:       "ROUTE_100",
+		AgencyID: "AGENCY_ONE",
+	}
+	acc.routes[route.ID] = &route
+
+	// Combined ID with underscore in agency ID
+	combinedRouteID := "AGENCY_ONE_ROUTE_100"
+	retainRoute(refAcc, acc, combinedRouteID)
+
+	assert.Contains(t, refAcc.routes, "ROUTE_100", "retainRoute must retain the route even when agency ID contains an underscore")
+}
+
+func TestRetainRoute_RejectsOtherAgency(t *testing.T) {
+	acc := newArrivalsAccumulator()
+	acc.routes["ROUTE_100"] = &gtfsdb.Route{ID: "ROUTE_100", AgencyID: "OTHER"}
+
+	for _, combinedID := range []string{"AGENCY_ONE_ROUTE_100", "AGENCY_ROUTE_100"} {
+		t.Run(combinedID, func(t *testing.T) {
+			refAcc := newArrivalsAccumulator()
+			retainRoute(refAcc, acc, combinedID)
+			assert.Empty(t, refAcc.routes)
+		})
+	}
+}
+
+func TestRetainRoute_EmptyCombinedID(t *testing.T) {
+	acc := newArrivalsAccumulator()
+	refAcc := newArrivalsAccumulator()
+	acc.routes["ROUTE_100"] = &gtfsdb.Route{ID: "ROUTE_100"}
+
+	retainRoute(refAcc, acc, "")
+
+	assert.Empty(t, refAcc.routes)
+}
+
+// A route alert for a stop whose agency id contains an underscore must still
+// appear in situationIds. Splitting the combined stop id at the first "_"
+// (agency a_b, stop 123 → a_b_123 → "b_123") would miss the stop entirely.
+func TestArrivalsAndDeparturesForLocationRouteAlertUnderscoreAgency(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+	db := api.GtfsManager.GtfsDB.DB
+
+	const (
+		agencyID = "a_b"
+		stopID   = "123"
+		routeID  = "r_stop_under"
+		tripID   = "t_stop_under"
+		service  = "svc_stop_under"
+		alertID  = "stop-under-alert"
+	)
+	t.Cleanup(func() {
+		api.GtfsManager.MockResetRealTimeData()
+		_, _ = db.Exec(`DELETE FROM stop_routes WHERE stop_id = ?`, stopID)
+		_, _ = db.Exec(`DELETE FROM stop_agencies WHERE stop_id = ?`, stopID)
+		_, _ = db.Exec(`DELETE FROM stop_times WHERE trip_id = ?`, tripID)
+		_, _ = db.Exec(`DELETE FROM trips WHERE id = ?`, tripID)
+		_, _ = db.Exec(`DELETE FROM routes WHERE id = ?`, routeID)
+		_, _ = db.Exec(`DELETE FROM calendar WHERE id = ?`, service)
+		_, _ = db.Exec(`DELETE FROM stops WHERE id = ?`, stopID)
+		_, _ = db.Exec(`DELETE FROM agencies WHERE id = ?`, agencyID)
+	})
+
+	_, err := db.Exec(`INSERT INTO agencies (id, name, url, timezone) VALUES (?, 'Underscore Agency', 'http://example.com', 'America/Los_Angeles')`, agencyID)
+	require.NoError(t, err)
+	// Same coordinates as the query centre so the stop is retained under maxCount.
+	_, err = db.Exec(`INSERT INTO stops (id, code, name, lat, lon, location_type, wheelchair_boarding) VALUES (?, ?, 'Underscore Stop', 40.539367, -122.34952, 0, 0)`, stopID, stopID)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO routes (id, agency_id, short_name, type) VALUES (?, ?, 'Under', 3)`, routeID, agencyID)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO calendar (id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date)
+		VALUES (?, 1, 1, 1, 1, 1, 1, 1, '20200101', '20991231')`, service)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO trips (id, route_id, service_id) VALUES (?, ?, ?)`, tripID, routeID, service)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence) VALUES (?, 0, 0, ?, 1)`, tripID, stopID)
+	require.NoError(t, err)
+	rebuildStopIndexes(t, api)
+
+	bareRoute := routeID
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID: alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{
+			RouteID: &bareRoute,
+		}},
+		Header: []gtfs.AlertText{{Text: "underscore agency stop", Language: "en"}},
+	})
+
+	// Far-future window: no arrivals, so the route alert can only come from
+	// addRouteAlertsForRetainedStops on the retained stop list.
+	far := strconv.FormatInt(arrivalsTestClock.AddDate(10, 0, 0).UnixMilli(), 10)
+	resp, model := callArrivalsForLocation(t, api, url.Values{"time": {far}})
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	combinedStop := utils.FormCombinedID(agencyID, stopID)
+	require.Contains(t, model.Data.Entry.StopIDs, combinedStop)
+	assert.Empty(t, model.Data.Entry.ArrivalsAndDepartures)
+	// The alert names no agency, so it takes the first static agency's prefix
+	// rather than the underscore agency that owns the stop.
+	assert.Contains(t, model.Data.Entry.SituationIDs, utils.FormCombinedID(api.GtfsManager.FirstStaticAgencyID(), alertID))
 }

@@ -57,21 +57,28 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 
 	var serviceIDs []string
 	if filterByDate {
-		formattedDate, _, fieldErrors, success := utils.ParseTimeParameter(timeParam, currentLocation, api.Clock)
-		if !success {
+		serviceDay, err := utils.ParseServiceDate(timeParam, currentLocation)
+		if err != nil {
+			fieldErrors := map[string][]string{
+				"time": {`Invalid field value for field "time".`},
+			}
 			api.validationErrorResponse(w, r, fieldErrors)
 			return
 		}
-		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, formattedDate)
+		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
 	}
 
-	_, err = api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
+		return
+	}
+	if route.ID == "" || route.AgencyID != agencyID {
+		api.sendNotFound(w, r)
 		return
 	}
 
@@ -192,16 +199,12 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 	if err != nil {
 		return nil, err
 	}
+	utils.SortRouteIDsForStopsRowsByName(routeRows)
 
 	// Organize Routes in Memory
 	routesMap := make(map[string][]string)
 	for _, row := range routeRows {
-		routeID, ok := row.RouteID.(string)
-		stopID := row.StopID
-
-		if ok {
-			routesMap[stopID] = append(routesMap[stopID], routeID)
-		}
+		routesMap[row.StopID] = append(routesMap[row.StopID], utils.FormCombinedID(row.AgencyID, row.RouteID))
 	}
 
 	stopsList := make([]models.Stop, 0, len(stops))
@@ -227,7 +230,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 			Lat:                stop.Lat,
 			LocationType:       int(stop.LocationType.Int64),
 			Lon:                stop.Lon,
-			Name:               stop.Name.String,
+			Name:               nulls.StringOrEmpty(stop.Name),
 			Parent:             parentStationID(agencyID, stop),
 			RouteIDs:           routeIdsString,
 			StaticRouteIDs:     routeIdsString,
@@ -361,7 +364,7 @@ func buildStopGroup(ctx context.Context, api *RestAPI, agencyID string, group di
 func countHeadsigns(trips []gtfsdb.Trip) map[string]int {
 	headsignCounts := make(map[string]int)
 	for _, trip := range trips {
-		headsignCounts[trip.TripHeadsign.String]++
+		headsignCounts[nulls.StringOrEmpty(trip.TripHeadsign)]++
 	}
 	return headsignCounts
 }
@@ -470,14 +473,12 @@ func distinctShapeIDs(trips []gtfsdb.Trip) []string {
 	seen := make(map[string]bool)
 	var shapeIDs []string
 	for _, trip := range trips {
-		if !trip.ShapeID.Valid || trip.ShapeID.String == "" {
+		shapeID := nulls.StringOrEmpty(trip.ShapeID)
+		if shapeID == "" || seen[shapeID] {
 			continue
 		}
-		if seen[trip.ShapeID.String] {
-			continue
-		}
-		seen[trip.ShapeID.String] = true
-		shapeIDs = append(shapeIDs, trip.ShapeID.String)
+		seen[shapeID] = true
+		shapeIDs = append(shapeIDs, shapeID)
 	}
 	slices.Sort(shapeIDs)
 	return shapeIDs

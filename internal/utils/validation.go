@@ -2,10 +2,13 @@ package utils
 
 import (
 	"errors"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // gtfsRealtimeLegacyTimeLayout is the yyyy-MM-dd_HH-mm-ss form that the
@@ -14,11 +17,6 @@ const gtfsRealtimeLegacyTimeLayout = "2006-01-02_15-04-05"
 
 // Compiled regular expressions for validation
 var (
-	// Allow alphanumeric, underscore, hyphen, dot, colon and space - common in
-	// transit IDs. GTFS IDs are free text, and feeds use spaces in them (the
-	// RABA test feed has trips such as "Route 15 Southbound").
-	validIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.: -]+$`)
-
 	// Detect potentially dangerous characters - more focused on injection patterns
 	dangerousPattern = regexp.MustCompile(`[<>]|--|\/\*|\*\/|;.*--`)
 
@@ -26,18 +24,25 @@ var (
 	htmlTagPattern = regexp.MustCompile(`<[^>]*>`)
 )
 
-// ValidateID validates that an ID is safe and within reasonable limits
+// ValidateID validates that an ID is a valid UTF-8 string without control characters
+// and is within the existing length limit. GTFS IDs are otherwise opaque values.
 func ValidateID(id string) error {
 	if id == "" {
 		return errors.New("id cannot be empty")
 	}
 
 	if len(id) > 100 {
-		return errors.New("id too long (max 100 characters)")
+		return errors.New("id too long (max 100 bytes)")
 	}
 
-	if !validIDPattern.MatchString(id) {
-		return errors.New("id contains invalid characters")
+	if !utf8.ValidString(id) {
+		return errors.New("id contains invalid UTF-8")
+	}
+
+	for _, r := range id {
+		if unicode.IsControl(r) {
+			return errors.New("id contains invalid characters")
+		}
 	}
 
 	return nil
@@ -64,7 +69,7 @@ func ValidateQuery(query string) error {
 
 // ValidateLatitude validates latitude values
 func ValidateLatitude(lat float64) error {
-	if lat < -90.0 || lat > 90.0 {
+	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90.0 || lat > 90.0 {
 		return errors.New("latitude must be between -90 and 90")
 	}
 	return nil
@@ -72,7 +77,7 @@ func ValidateLatitude(lat float64) error {
 
 // ValidateLongitude validates longitude values
 func ValidateLongitude(lon float64) error {
-	if lon < -180.0 || lon > 180.0 {
+	if math.IsNaN(lon) || math.IsInf(lon, 0) || lon < -180.0 || lon > 180.0 {
 		return errors.New("longitude must be between -180 and 180")
 	}
 	return nil
@@ -80,7 +85,7 @@ func ValidateLongitude(lon float64) error {
 
 // ValidateRadius validates radius values for location searches
 func ValidateRadius(radius float64) error {
-	if radius < 0 {
+	if math.IsNaN(radius) || math.IsInf(radius, 0) || radius < 0 {
 		return errors.New("radius must be non-negative")
 	}
 
@@ -90,7 +95,7 @@ func ValidateRadius(radius float64) error {
 
 // ValidateSpan validates latitude/longitude span values
 func ValidateSpan(span float64) error {
-	if span < 0 {
+	if math.IsNaN(span) || math.IsInf(span, 0) || span < 0 {
 		return errors.New("span must be non-negative")
 	}
 
@@ -99,10 +104,10 @@ func ValidateSpan(span float64) error {
 }
 
 // ValidateServiceDate reports whether a service date parameter is parseable, in either
-// of the forms ParseDate accepts. Handlers use it to reject a malformed date before
-// looking up the agency whose timezone ParseDate then resolves the date against.
+// of the forms ParseServiceDate accepts. Handlers use it to reject a malformed date before
+// looking up the agency whose timezone ParseServiceDate then resolves the date against.
 func ValidateServiceDate(date string) error {
-	_, err := ParseDate(date, time.UTC)
+	_, err := ParseServiceDate(date, time.UTC)
 	return err
 }
 

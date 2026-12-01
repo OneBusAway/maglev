@@ -9,6 +9,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -38,6 +39,10 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		api.dbErrorResponse(w, r, err)
 		return
 	}
+	if route.ID == "" || route.AgencyID != agencyID {
+		api.sendNotFound(w, r)
+		return
+	}
 
 	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
 	if err != nil {
@@ -61,13 +66,13 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	routeModel := models.NewRoute(
 		utils.FormCombinedID(agencyID, route.ID),
 		route.AgencyID,
-		route.ShortName.String,
-		route.LongName.String,
-		route.Desc.String,
+		nulls.StringOrEmpty(route.ShortName),
+		nulls.StringOrEmpty(route.LongName),
+		nulls.StringOrEmpty(route.Desc),
 		models.RouteType(route.Type),
-		route.Url.String,
-		route.Color.String,
-		route.TextColor.String)
+		nulls.StringOrEmpty(route.Url),
+		nulls.StringOrEmpty(route.Color),
+		nulls.StringOrEmpty(route.TextColor))
 
 	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, targetDate)
 	if err != nil {
@@ -75,20 +80,25 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// noTripsResponse distinguishes the two no-service cases for this route: if the
-	// route has no service on any date after the requested one, the reason is
-	// ServiceDateOutOfRange; otherwise the route simply has no service that day
-	// (NoServiceThatDay). Both return body code 200 with an empty-schedule body.
+	// noTripsResponse distinguishes the two empty-schedule cases for this route
+	// using the planned service span (wiki SD-01): outside [first, last] is
+	// ServiceDateOutOfRange; inside with no trips that day is NoServiceThatDay.
+	// Both return body code 200 with an empty-schedule body.
 	noTripsResponse := func() (models.ResponseModel, error) {
-		hasFuture, err := api.GtfsManager.GtfsDB.Queries.RouteHasFutureService(ctx, gtfsdb.RouteHasFutureServiceParams{
-			RouteID: routeID,
-			RefDate: targetDate,
-		})
+		span, err := api.GtfsManager.GtfsDB.Queries.GetRouteServiceSpan(ctx, routeID)
+		if err != nil {
+			return models.ResponseModel{}, err
+		}
+		first, err := gtfsdb.CoalesceYYYYMMDD(span.FirstDate)
+		if err != nil {
+			return models.ResponseModel{}, err
+		}
+		last, err := gtfsdb.CoalesceYYYYMMDD(span.LastDate)
 		if err != nil {
 			return models.ResponseModel{}, err
 		}
 		text := "NoServiceThatDay"
-		if hasFuture == 0 {
+		if first == "" || last == "" || targetDate < first || targetDate > last {
 			text = "ServiceDateOutOfRange"
 		}
 		return buildNoServiceResponse(agencyID, routeID, scheduleDate, agencyModel, routeModel, text, api.Clock), nil
@@ -182,7 +192,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		var fallbackStopIDs []string
 		seenFallbackStops := make(map[string]bool)
 		for _, trip := range tripsInGroup {
-			hs := trip.TripHeadsign.String
+			hs := nulls.StringOrEmpty(trip.TripHeadsign)
 			if hs != "" {
 				if !seenHeadsigns[hs] {
 					seenHeadsigns[hs] = true
@@ -203,7 +213,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			for _, s := range lastStops {
-				name := s.Name.String
+				name := nulls.StringOrEmpty(s.Name)
 				if name != "" && !seenHeadsigns[name] {
 					seenHeadsigns[name] = true
 					headsigns = append(headsigns, name)
@@ -232,7 +242,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 					DepartureEnabled: departureDur > 0,
 					DepartureTime:    models.NewModelDuration(departureDur),
 					ServiceID:        utils.FormCombinedID(agencyID, trip.ServiceID),
-					StopHeadsign:     st.StopHeadsign.String,
+					StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),
 					StopID:           utils.FormCombinedID(agencyID, st.StopID),
 					TripID:           combinedTripID,
 				})
@@ -280,11 +290,11 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				combinedTripID,
 				utils.FormCombinedID(agencyID, t.RouteID),
 				utils.FormCombinedID(agencyID, t.ServiceID),
-				t.TripHeadsign.String,
-				t.TripShortName.String,
+				nulls.StringOrEmpty(t.TripHeadsign),
+				nulls.StringOrEmpty(t.TripShortName),
 				strconv.FormatInt(t.DirectionID.Int64, 10),
-				utils.FormBlockID(agencyID, t.BlockID.String, t.ID),
-				utils.FormCombinedID(agencyID, t.ShapeID.String),
+				utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
+				utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
 			)
 			references.Trips = append(references.Trips, *tripRef)
 		}
@@ -296,12 +306,21 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	if len(uniqueStopIDs) > 0 {
-		modelStops, _, err := stopModelsByIDs(api, ctx, agencyID, uniqueStopIDs)
+		modelStops, stopRoutes, err := stopModelsByIDs(api, ctx, agencyID, uniqueStopIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
 		references.Stops = append(references.Stops, modelStops...)
+
+		// Every routeId a stop reference lists must resolve in references.routes.
+		for combinedID, row := range stopRoutes {
+			if _, ok := routeRefs[combinedID]; ok {
+				continue
+			}
+			references.Routes = append(references.Routes, routeReferenceFromStopRow(row))
+			api.appendRouteAgencyReference(ctx, references, row.AgencyID, agencyID)
+		}
 		if err := api.mergeParentStopsIntoReferences(ctx, references, modelStops, agencyID); err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -331,6 +350,7 @@ func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agency
 	refs := models.NewEmptyReferences()
 	refs.Agencies = append(refs.Agencies, agencyModel)
 	refs.Routes = append(refs.Routes, routeModel)
+	refs.Normalize()
 	entry := models.ScheduleForRouteEntry{
 		RouteID:           utils.FormCombinedID(agencyID, routeID),
 		ScheduleDate:      scheduleDate,
