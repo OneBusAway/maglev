@@ -110,6 +110,10 @@ func parseTimeField(query url.Values, key, layout, errMsg string, loc *time.Loca
 	return parsed
 }
 
+func parseServiceDateField(query url.Values, loc *time.Location, fieldErrors map[string][]string) *time.Time {
+	return parseTimeField(query, "serviceDate", serviceDateLayout, errInvalidServiceDate, loc, fieldErrors)
+}
+
 // parseTripParams parses and validates the common trip query params, applying
 // the caller's per-endpoint defaults to any include* param the request omits.
 func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults, loc ...*time.Location) (TripParams, map[string][]string) {
@@ -128,7 +132,7 @@ func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults,
 
 	fieldErrors := make(map[string][]string)
 
-	params.ServiceDate = parseTimeField(query, "serviceDate", serviceDateLayout, errInvalidServiceDate, parseLoc, fieldErrors)
+	params.ServiceDate = parseServiceDateField(query, parseLoc, fieldErrors)
 	params.Time = parseTimeField(query, "time", tripTimeLayout, errInvalidTime, parseLoc, fieldErrors)
 
 	params.IncludeTrip, fieldErrors = utils.ParseBoolParam(query, "includeTrip", params.IncludeTrip, fieldErrors)
@@ -231,7 +235,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate, positionOnBlockInstance)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -521,7 +525,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			TripShortName:  nulls.StringOrEmpty(refTrip.TripShortName),
 			DirectionID:    strconv.FormatInt(refTrip.DirectionID.Int64, 10),
 			BlockID:        blockID,
-			RouteShortName: nulls.StringOrEmpty(refRoute.ShortName),
+			RouteShortName: "",
 			TimeZone:       "",
 			PeakOffPeak:    0,
 		}
