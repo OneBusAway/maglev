@@ -687,6 +687,31 @@ func TestFindClosestStopByTimeWithDelays_WithDelay(t *testing.T) {
 	assert.Equal(t, "s1", stopID)
 }
 
+func TestFindClosestStopByTimeWithDelays_MidnightStop(t *testing.T) {
+	serviceDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	currentTime := serviceDate
+
+	stops := []gtfsdb.StopTime{
+		{StopID: "midnight", ArrivalTime: 0, DepartureTime: 0},
+		{StopID: "later", ArrivalTime: secondsToNanos(3600), DepartureTime: secondsToNanos(3600)},
+	}
+
+	stopID, offset := findClosestStopByTimeWithDelays(currentTime, serviceDate, makeStopTimePtrs(stops), StopDelays{})
+	assert.Equal(t, "midnight", stopID)
+	assert.Equal(t, 0, offset)
+}
+
+func TestDelayedStopTimeSeconds_MidnightDepartureDelay(t *testing.T) {
+	st := &gtfsdb.StopTime{StopID: "midnight", StopSequence: 1}
+	delays := StopDelays{byStopID: map[string]StopDelayInfo{
+		"midnight": {DepartureDelay: 120},
+	}}
+
+	got, ok := delayedStopTimeSeconds(st, delays)
+	assert.True(t, ok)
+	assert.Equal(t, int64(120), got)
+}
+
 func TestFindClosestStopByTimeWithDelays_EmptyStops(t *testing.T) {
 	serviceDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	currentTime := time.Date(2024, 1, 1, 8, 0, 0, 0, time.UTC)
