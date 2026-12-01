@@ -80,20 +80,25 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// noTripsResponse distinguishes the two no-service cases for this route: if the
-	// route has no service on any date after the requested one, the reason is
-	// ServiceDateOutOfRange; otherwise the route simply has no service that day
-	// (NoServiceThatDay). Both return body code 200 with an empty-schedule body.
+	// noTripsResponse distinguishes the two empty-schedule cases for this route
+	// using the planned service span (wiki SD-01): outside [first, last] is
+	// ServiceDateOutOfRange; inside with no trips that day is NoServiceThatDay.
+	// Both return body code 200 with an empty-schedule body.
 	noTripsResponse := func() (models.ResponseModel, error) {
-		hasFuture, err := api.GtfsManager.GtfsDB.Queries.RouteHasFutureService(ctx, gtfsdb.RouteHasFutureServiceParams{
-			RouteID: routeID,
-			RefDate: targetDate,
-		})
+		span, err := api.GtfsManager.GtfsDB.Queries.GetRouteServiceSpan(ctx, routeID)
+		if err != nil {
+			return models.ResponseModel{}, err
+		}
+		first, err := gtfsdb.CoalesceYYYYMMDD(span.FirstDate)
+		if err != nil {
+			return models.ResponseModel{}, err
+		}
+		last, err := gtfsdb.CoalesceYYYYMMDD(span.LastDate)
 		if err != nil {
 			return models.ResponseModel{}, err
 		}
 		text := "NoServiceThatDay"
-		if hasFuture == 0 {
+		if first == "" || last == "" || targetDate < first || targetDate > last {
 			text = "ServiceDateOutOfRange"
 		}
 		return buildNoServiceResponse(agencyID, routeID, scheduleDate, agencyModel, routeModel, text, api.Clock), nil
@@ -231,10 +236,15 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			for _, st := range stopTimes {
 				arrivalDur := time.Duration(st.ArrivalTime)
 				departureDur := time.Duration(st.DepartureTime)
+				// Passengers may alight unless drop_off_type is 1, and may
+				// board unless pickup_type is 1. An absent type is stored as
+				// NULL, which is the GTFS default of 0. Types 0, 2, and 3
+				// allow service. Java compares the clock time with > 0, so a
+				// midnight stop looks unavailable and these columns are ignored.
 				stopTimesList = append(stopTimesList, models.RouteStopTime{
-					ArrivalEnabled:   arrivalDur > 0,
+					ArrivalEnabled:   st.DropOffType.Int64 != 1,
 					ArrivalTime:      models.NewModelDuration(arrivalDur),
-					DepartureEnabled: departureDur > 0,
+					DepartureEnabled: st.PickupType.Int64 != 1,
 					DepartureTime:    models.NewModelDuration(departureDur),
 					ServiceID:        utils.FormCombinedID(agencyID, trip.ServiceID),
 					StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),

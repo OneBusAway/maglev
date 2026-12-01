@@ -31,6 +31,9 @@ type blockStopMetric struct {
 	// AccumulatedSlack is the scheduled time, in seconds, a late vehicle can
 	// make up before reaching this stop: see accumulateBlockSlack.
 	AccumulatedSlack int64
+	// Location is the stop's position, or nil when its coordinates could not
+	// be loaded.
+	Location *models.Location
 }
 
 // dwellSeconds is the stop's scheduled time between arrival and departure.
@@ -43,13 +46,16 @@ func (s blockStopMetric) dwellSeconds() int64 {
 type scheduledBlockSnapshot struct {
 	Stops         []blockStopMetric
 	StopIndex     map[scheduledStopKey]int
-	NextStopIndex int // -1 when currentTime is past the block's last stop
+	NextStopIndex int // -1 once currentTime is past the last stop's departure
+
+	// CurrentSeconds is the snapshot's time, in seconds since service-date midnight.
+	CurrentSeconds int64
 
 	// Block-level interpolated distance at currentTime.
 	DistanceAlongBlock float64
 
 	// InRange is true when currentTime falls within the shift's [firstStop,
-	// lastStop] scheduled span. When false, DistanceAlongBlock is clamped to
+	// lastStop] scheduled span (through the last stop's departure). When false, DistanceAlongBlock is clamped to
 	// a block boundary and downstream code must NOT treat the derived
 	// per-trip fields (ActiveTripScheduledDistance, distanceFromStop) as
 	// meaningful. Mirrors Java's null-BlockLocation semantics
@@ -289,21 +295,145 @@ func buildSnapshotFromStops(
 	distanceAlongBlock := interpolateBlockDistance(stops, currentSeconds, monotonic)
 	// Only ordered stop times make the adjacent stop a safe dwell candidate;
 	// otherwise preserve the non-monotonic interpolation fallback.
+	firstStopSec := stops[0].EffectiveStopSeconds
+	lastStopSec := stops[len(stops)-1].EffectiveStopSeconds
 	if monotonic && dwellingAtPreviousStop(stops, nextStopIndex, currentSeconds) {
 		nextStopIndex--
 		distanceAlongBlock = stops[nextStopIndex].DistanceAlongBlock
+	} else if dwellingAtLastStop(stops, nextStopIndex, currentSeconds) {
+		nextStopIndex = len(stops) - 1
+		distanceAlongBlock = stops[nextStopIndex].DistanceAlongBlock
+		lastStopSec = max(lastStopSec, stops[len(stops)-1].DepartureSeconds)
 	}
-
-	firstStopSec := stops[0].EffectiveStopSeconds
-	lastStopSec := stops[len(stops)-1].EffectiveStopSeconds
 	return &scheduledBlockSnapshot{
 		Stops:              stops,
 		StopIndex:          stopIndex,
 		NextStopIndex:      nextStopIndex,
+		CurrentSeconds:     currentSeconds,
 		DistanceAlongBlock: distanceAlongBlock,
 		InRange:            currentSeconds >= firstStopSec && currentSeconds <= lastStopSec,
 		ShiftTripIDs:       shiftTripIDs,
 	}
+}
+
+// scheduledStops is a block's closest and next stop at one moment, with each
+// stop's offset from that moment in seconds.
+type scheduledStops struct {
+	closestStopID string
+	closestOffset int
+	nextStopID    string
+	nextOffset    int
+}
+
+// scheduledStopIndex finds the snapshot's time among the block's stops as
+// Java's ScheduledBlockLocationServiceImpl does: the first stop whose departure
+// is at or after it. atStop reports that the time falls in that stop's dwell,
+// between its arrival and departure. ok is false past the last departure.
+func (s *scheduledBlockSnapshot) scheduledStopIndex() (index int, atStop bool, ok bool) {
+	for i, stop := range s.Stops {
+		if stop.departureSeconds() >= s.CurrentSeconds {
+			return i, stop.EffectiveStopSeconds <= s.CurrentSeconds, true
+		}
+	}
+	return 0, false, false
+}
+
+// departureSeconds is the stop's departure, or its arrival when none is set.
+func (m blockStopMetric) departureSeconds() int64 {
+	return max(m.DepartureSeconds, m.EffectiveStopSeconds)
+}
+
+// closestAndNextStops picks the block's closest and next stops the way Java's
+// ScheduledBlockLocationServiceImpl does:
+//   - during a stop's dwell, both are that stop, with offsets 0;
+//   - before the block starts, both are its first stop;
+//   - between stops, the next is the stop ahead and the closest is the nearer
+//     in time of it and the stop behind, measured from that stop's departure,
+//     with ties going to the stop ahead.
+//
+// ok is false when the snapshot is nil or its time is past the block's end.
+func (s *scheduledBlockSnapshot) closestAndNextStops() (stops scheduledStops, ok bool) {
+	if s == nil {
+		return scheduledStops{}, false
+	}
+	index, atStop, ok := s.scheduledStopIndex()
+	if !ok {
+		return scheduledStops{}, false
+	}
+	next := s.Stops[index]
+	if atStop {
+		return scheduledStops{closestStopID: next.StopID, nextStopID: next.StopID}, true
+	}
+	toOffset := int(next.EffectiveStopSeconds - s.CurrentSeconds)
+	stops = scheduledStops{closestStopID: next.StopID, closestOffset: toOffset, nextStopID: next.StopID, nextOffset: toOffset}
+	if index == 0 {
+		return stops, true
+	}
+	previous := s.Stops[index-1]
+	fromOffset := int(previous.departureSeconds() - s.CurrentSeconds)
+	if absInt(fromOffset) < absInt(toOffset) {
+		stops.closestStopID, stops.closestOffset = previous.StopID, fromOffset
+	}
+	return stops, true
+}
+
+// scheduledPosition places the block's active trip at the snapshot's time:
+// along the active trip's shape when it has one, otherwise, as Java's
+// ScheduledBlockLocationServiceImpl does, on the straight line between the
+// stops before and after, by time. Returns (nil, -1) when the snapshot is nil,
+// its time falls outside the block, or the stops have no coordinates.
+func (s *scheduledBlockSnapshot) scheduledPosition() (*models.Location, float64) {
+	if s == nil || !s.InRange {
+		return nil, -1
+	}
+	if position, orientation := positionAndOrientationAtDistance(
+		s.ActiveTripShape, s.ActiveTripCumulativeDistances, s.ActiveTripScheduledDistance,
+	); position != nil {
+		return position, orientation
+	}
+	return s.positionBetweenStops()
+}
+
+// positionBetweenStops interpolates between the stops the snapshot's time falls
+// between, from the earlier stop's departure to the later one's arrival.
+// During a stop's dwell, or at the block's first stop, Java reports the stop
+// itself with orientation 0.
+func (s *scheduledBlockSnapshot) positionBetweenStops() (*models.Location, float64) {
+	index, atStop, ok := s.scheduledStopIndex()
+	if !ok || s.Stops[index].Location == nil {
+		return nil, -1
+	}
+	next := s.Stops[index]
+	if atStop || index == 0 {
+		return next.Location, 0
+	}
+	previous := s.Stops[index-1]
+	departed := previous.departureSeconds()
+	span := next.EffectiveStopSeconds - departed
+	if previous.Location == nil || span <= 0 {
+		return next.Location, 0
+	}
+	ratio := float64(s.CurrentSeconds-departed) / float64(span)
+	from, to := *previous.Location, *next.Location
+	// Unwrap the destination so both interpolation and orientation follow
+	// the short segment when the stops straddle the antimeridian.
+	to.Lon = from.Lon + wrapLongitude(to.Lon-from.Lon)
+	position := &models.Location{
+		Lat: from.Lat + ratio*(to.Lat-from.Lat),
+		Lon: wrapLongitude(from.Lon + ratio*(to.Lon-from.Lon)),
+	}
+	orientation := segmentOrientation(
+		gtfs.ShapePoint{Latitude: from.Lat, Longitude: from.Lon},
+		gtfs.ShapePoint{Latitude: to.Lat, Longitude: to.Lon},
+	)
+	return position, orientation
+}
+
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 // assignActiveTrip fills snap.ActiveTrip* fields by picking the latest trip
@@ -376,6 +506,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 	// snapshot; the helper logs the cause.
 	stopByID, _ := api.fetchStopCoords(ctx, unionStopIDs)
 
+	projections := newBlockProjectionCache(stopByID)
 	var cumulativeBlockDist float64
 	var blockSeq int
 	for i, t := range trips {
@@ -383,7 +514,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 		var tripStopDistances []float64
 		var tripLength float64
 		if len(t.shapePoints) >= 2 {
-			tripStopDistances = projectStopsInSequence(stopIDsByTrip[i], stopByID, t.shapePoints, t.cumDistances)
+			tripStopDistances = projections.distances(t, stopIDsByTrip[i])
 			tripLength = t.totalDist
 		} else {
 			// Shapeless trip (missing shape_id, unresolvable shape, or shape
@@ -397,6 +528,10 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 			tripStopDistances, tripLength = haversineStopDistances(stopIDsByTrip[i], stopByID)
 		}
 		for k, st := range t.stopTimes {
+			var location *models.Location
+			if stop, ok := stopByID[st.StopID]; ok {
+				location = &models.Location{Lat: stop.Lat, Lon: stop.Lon}
+			}
 			stops = append(stops, blockStopMetric{
 				TripID:               t.id,
 				StopID:               st.StopID,
@@ -407,12 +542,52 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 				DistanceAlongTrip:    tripStopDistances[k],
 				ArrivalSeconds:       utils.NanosToSeconds(st.ArrivalTime),
 				DepartureSeconds:     utils.NanosToSeconds(st.DepartureTime),
+				Location:             location,
 			})
 			blockSeq++
 		}
 		cumulativeBlockDist += tripLength
 	}
 	return stops, tripOffsets
+}
+
+// blockProjectionCache reuses stop projections within one block snapshot for
+// trips that share a shape and an ordered stop pattern.
+type blockProjectionCache struct {
+	stopByID map[string]gtfsdb.Stop
+	byShape  map[blockShapeKey][]blockProjection
+}
+
+// blockShapeKey identifies a trip's shape. loadBlockShapes shares immutable
+// slices for a block's trips. Include the slice length so a prefix of the
+// same backing array remains distinct.
+type blockShapeKey struct {
+	first  *gtfs.ShapePoint
+	length int
+}
+
+type blockProjection struct {
+	stopIDs   []string
+	distances []float64
+}
+
+func newBlockProjectionCache(stopByID map[string]gtfsdb.Stop) *blockProjectionCache {
+	return &blockProjectionCache{stopByID: stopByID, byShape: make(map[blockShapeKey][]blockProjection)}
+}
+
+// distances returns each stop's distance along the trip's shape, projecting
+// only the first trip with this shape and stop pattern. The trip must have at
+// least two shape points.
+func (cache *blockProjectionCache) distances(trip blockTripData, stopIDs []string) []float64 {
+	key := blockShapeKey{first: &trip.shapePoints[0], length: len(trip.shapePoints)}
+	for _, projection := range cache.byShape[key] {
+		if slices.Equal(projection.stopIDs, stopIDs) {
+			return projection.distances
+		}
+	}
+	distances := projectStopsInSequence(stopIDs, cache.stopByID, trip.shapePoints, trip.cumDistances)
+	cache.byShape[key] = append(cache.byShape[key], blockProjection{stopIDs: stopIDs, distances: distances})
+	return distances
 }
 
 // accumulateBlockSlack sets each stop's AccumulatedSlack the way Java's
@@ -839,46 +1014,6 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 	return stopIDs
 }
 
-// projectStopsInSequence returns each stop's distance-along-trip in metres,
-// projecting the stop's lat/lon onto the shape polyline. The publisher's
-// stop_times.shape_dist_traveled is deliberately ignored — Java's
-// StopTimeEntriesFactory.ensureStopTimesHaveShapeDistanceTraveledSet does
-// the same, overwriting the publisher value at load time with the projected
-// value from DistanceAlongShapeLibrary. Publisher-supplied values are often
-// wrong (bad units, corrupt data on some feeds), so both codebases treat
-// projection as authoritative.
-//
-// Our projection uses a monotonic cursor so loop routes (same lat/lon at
-// multiple shape segments) get distinct distances per occurrence; a naive
-// global-minimum search picks the same segment for both occurrences,
-// producing the catastrophic distanceFromStop outliers we saw on the Q
-// route. Java's DistanceAlongShapeLibrary uses a more sophisticated
-// UTM-based multi-assignment algorithm — matching Java's exact numbers
-// would require porting that library; our simpler projection produces
-// values within ~90-250m of Java's, which is acceptable drift for our use.
-func projectStopsInSequence(
-	stopIDs []string,
-	stopByID map[string]gtfsdb.Stop,
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
-) []float64 {
-	distances := make([]float64, len(stopIDs))
-	if len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
-		return distances
-	}
-
-	lastMatchedIndex := 0
-	for i, stopID := range stopIDs {
-		stop, ok := stopByID[stopID]
-		if !ok {
-			distances[i] = 0
-			continue
-		}
-		distances[i], lastMatchedIndex = projectStopGeometric(stop, shapePoints, cumulativeDistances, lastMatchedIndex)
-	}
-	return distances
-}
-
 // haversineStopDistances is the fallback used when a trip has no shape
 // polyline (missing shape_id, GetShapePointsByTripID error, or fewer than
 // two shape points). It accumulates the great-circle distance between
@@ -912,53 +1047,6 @@ func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) (
 		prev, prevOK = curr, currOK
 	}
 	return distances, cumulative
-}
-
-// projectStopGeometric projects a stop's lat/lon onto the shape, scanning
-// forward from `cursor` to preserve monotonicity on loop routes. Returns
-// the projected distance and the updated cursor.
-func projectStopGeometric(stop gtfsdb.Stop, shapePoints []gtfs.ShapePoint, cumulativeDistances []float64, cursor int) (float64, int) {
-	const earlyExitThresholdMeters = 100.0
-	const goodMatchThreshold = 500.0
-
-	if cursor >= len(shapePoints)-1 {
-		cursor = len(shapePoints) - 2
-	}
-	minDistance := math.Inf(1)
-	closestSegmentIndex := cursor
-	var projectionRatio float64
-	for j := cursor; j < len(shapePoints)-1; j++ {
-		d, ratio := distanceToLineSegment(
-			stop.Lat, stop.Lon,
-			shapePoints[j].Latitude, shapePoints[j].Longitude,
-			shapePoints[j+1].Latitude, shapePoints[j+1].Longitude,
-		)
-		if d < minDistance {
-			minDistance = d
-			closestSegmentIndex = j
-			projectionRatio = ratio
-			cursor = j
-		} else if minDistance < goodMatchThreshold && d > minDistance+earlyExitThresholdMeters {
-			break
-		}
-	}
-	// Loop-route correctness: when the best match lands at the END of a
-	// segment (ratio ≈ 1.0), advance the cursor past that segment so the
-	// next stop doesn't snap back to it. Without this, a stop whose coords
-	// repeat earlier on the shape (figure-eight, lasso, Q-route loop) finds
-	// the same zero-distance match at the original segment and gets
-	// distance 0 instead of progressing along the loop.
-	if projectionRatio > 0.95 && cursor < len(shapePoints)-2 {
-		cursor++
-	}
-	var segmentLength float64
-	if closestSegmentIndex < len(shapePoints)-1 {
-		segmentLength = utils.Distance(
-			shapePoints[closestSegmentIndex].Latitude, shapePoints[closestSegmentIndex].Longitude,
-			shapePoints[closestSegmentIndex+1].Latitude, shapePoints[closestSegmentIndex+1].Longitude,
-		)
-	}
-	return interpolateDistance(cumulativeDistances, segmentLength, closestSegmentIndex, projectionRatio), cursor
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
@@ -1009,6 +1097,16 @@ func dwellingAtPreviousStop(stops []blockStopMetric, nextStopIndex int, currentS
 	}
 	previous := stops[nextStopIndex-1]
 	return previous.ArrivalSeconds <= currentSeconds && currentSeconds <= previous.DepartureSeconds
+}
+
+// dwellingAtLastStop reports whether nextStopIndex is -1 (currentTime past all stops)
+// and currentSeconds falls between the arrival and departure of the block's last stop.
+func dwellingAtLastStop(stops []blockStopMetric, nextStopIndex int, currentSeconds int64) bool {
+	if nextStopIndex != -1 || len(stops) == 0 {
+		return false
+	}
+	last := stops[len(stops)-1]
+	return last.ArrivalSeconds <= currentSeconds && currentSeconds <= last.DepartureSeconds
 }
 
 // interpolateBlockDistance linearly interpolates the block's distance-along-block
@@ -1098,9 +1196,10 @@ func positionAndOrientationAtDistance(
 			}
 			ratio := (distance - segStart) / span
 			from, to := shapePoints[i], shapePoints[i+1]
+			longitudeDelta := wrapLongitude(to.Longitude - from.Longitude)
 			return &models.Location{
 					Lat: from.Latitude + ratio*(to.Latitude-from.Latitude),
-					Lon: from.Longitude + ratio*(to.Longitude-from.Longitude),
+					Lon: wrapLongitude(from.Longitude + ratio*longitudeDelta),
 				},
 				segmentOrientation(from, to)
 		}

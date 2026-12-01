@@ -711,6 +711,110 @@ func TestLoadFromFile_EnvVarOverrides(t *testing.T) {
 	})
 }
 
+func cliShapedConfig() JSONConfig {
+	return JSONConfig{
+		ApiKeys: []string{"test"},
+		GtfsStaticFeeds: []GtfsStaticFeed{{
+			URL: "https://example.com/static.zip",
+		}},
+		GtfsRtFeeds: []GtfsRtFeed{{
+			ID: "feed-0",
+		}},
+	}
+}
+
+func TestApplyEnvironmentOverrides(t *testing.T) {
+	t.Run("applies API keys when not skipped", func(t *testing.T) {
+		t.Setenv("GTFS_API_KEYS", "env1, env2")
+		t.Setenv("GTFS_STATIC_AUTH_NAME", "")
+		t.Setenv("GTFS_STATIC_AUTH_VALUE", "")
+		t.Setenv("GTFS_REALTIME_AUTH_NAME", "")
+		t.Setenv("GTFS_REALTIME_AUTH_VALUE", "")
+
+		cfg := cliShapedConfig()
+		require.NoError(t, cfg.ApplyEnvironmentOverrides(EnvOverrideOptions{}))
+		assert.Equal(t, []string{"env1", "env2"}, cfg.ApiKeys)
+	})
+
+	t.Run("skips API keys when SkipAPIKeys is set", func(t *testing.T) {
+		t.Setenv("GTFS_API_KEYS", "env1,env2")
+		t.Setenv("GTFS_STATIC_AUTH_NAME", "")
+		t.Setenv("GTFS_STATIC_AUTH_VALUE", "")
+		t.Setenv("GTFS_REALTIME_AUTH_NAME", "")
+		t.Setenv("GTFS_REALTIME_AUTH_VALUE", "")
+
+		cfg := cliShapedConfig()
+		require.NoError(t, cfg.ApplyEnvironmentOverrides(EnvOverrideOptions{SkipAPIKeys: true}))
+		assert.Equal(t, []string{"test"}, cfg.ApiKeys)
+	})
+
+	t.Run("whitespace-only GTFS_API_KEYS leaves keys unchanged", func(t *testing.T) {
+		t.Setenv("GTFS_API_KEYS", "  ,  , ")
+		t.Setenv("GTFS_STATIC_AUTH_NAME", "")
+		t.Setenv("GTFS_STATIC_AUTH_VALUE", "")
+		t.Setenv("GTFS_REALTIME_AUTH_NAME", "")
+		t.Setenv("GTFS_REALTIME_AUTH_VALUE", "")
+
+		cfg := cliShapedConfig()
+		require.NoError(t, cfg.ApplyEnvironmentOverrides(EnvOverrideOptions{}))
+		assert.Equal(t, []string{"test"}, cfg.ApiKeys)
+	})
+
+	t.Run("applies static and realtime auth env", func(t *testing.T) {
+		t.Setenv("GTFS_API_KEYS", "")
+		t.Setenv("GTFS_STATIC_AUTH_NAME", "X-Api-Key")
+		t.Setenv("GTFS_STATIC_AUTH_VALUE", "static-secret")
+		t.Setenv("GTFS_REALTIME_AUTH_NAME", "X-Api-Key")
+		t.Setenv("GTFS_REALTIME_AUTH_VALUE", "rt-secret")
+
+		cfg := cliShapedConfig()
+		require.NoError(t, cfg.ApplyEnvironmentOverrides(EnvOverrideOptions{}))
+		assert.Equal(t, "X-Api-Key", cfg.GtfsStaticFeeds[0].AuthHeaderName)
+		assert.Equal(t, "static-secret", cfg.GtfsStaticFeeds[0].AuthHeaderValue)
+		assert.Equal(t, "X-Api-Key", cfg.GtfsRtFeeds[0].RealTimeAuthHeaderName)
+		assert.Equal(t, "rt-secret", cfg.GtfsRtFeeds[0].RealTimeAuthHeaderValue)
+	})
+
+	t.Run("skips static and realtime auth when Skip*Auth is set", func(t *testing.T) {
+		t.Setenv("GTFS_API_KEYS", "")
+		t.Setenv("GTFS_STATIC_AUTH_NAME", "Env-Static")
+		t.Setenv("GTFS_STATIC_AUTH_VALUE", "env-static-secret")
+		t.Setenv("GTFS_REALTIME_AUTH_NAME", "Env-RT")
+		t.Setenv("GTFS_REALTIME_AUTH_VALUE", "env-rt-secret")
+
+		cfg := cliShapedConfig()
+		cfg.GtfsStaticFeeds[0].AuthHeaderName = "Cli-Static"
+		cfg.GtfsStaticFeeds[0].AuthHeaderValue = "cli-static-secret"
+		cfg.GtfsRtFeeds[0].RealTimeAuthHeaderName = "Cli-RT"
+		cfg.GtfsRtFeeds[0].RealTimeAuthHeaderValue = "cli-rt-secret"
+
+		require.NoError(t, cfg.ApplyEnvironmentOverrides(EnvOverrideOptions{
+			SkipStaticAuth:   true,
+			SkipRealtimeAuth: true,
+		}))
+		assert.Equal(t, "Cli-Static", cfg.GtfsStaticFeeds[0].AuthHeaderName)
+		assert.Equal(t, "cli-static-secret", cfg.GtfsStaticFeeds[0].AuthHeaderValue)
+		assert.Equal(t, "Cli-RT", cfg.GtfsRtFeeds[0].RealTimeAuthHeaderName)
+		assert.Equal(t, "cli-rt-secret", cfg.GtfsRtFeeds[0].RealTimeAuthHeaderValue)
+	})
+
+	t.Run("multi static feed auth env returns error", func(t *testing.T) {
+		t.Setenv("GTFS_API_KEYS", "")
+		t.Setenv("GTFS_STATIC_AUTH_NAME", "X-Api-Key")
+		t.Setenv("GTFS_STATIC_AUTH_VALUE", "static-secret")
+		t.Setenv("GTFS_REALTIME_AUTH_NAME", "")
+		t.Setenv("GTFS_REALTIME_AUTH_VALUE", "")
+
+		cfg := cliShapedConfig()
+		cfg.GtfsStaticFeeds = append(cfg.GtfsStaticFeeds, GtfsStaticFeed{
+			URL: "https://example.com/other.zip",
+		})
+		err := cfg.ApplyEnvironmentOverrides(EnvOverrideOptions{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "apply to one static feed")
+	})
+}
+
 func TestToGtfsConfigData_NoDuplicates(t *testing.T) {
 	// Passing unique IDs
 	j := &JSONConfig{
@@ -752,7 +856,7 @@ func TestGtfsStaticFeedRedacted(t *testing.T) {
 
 	redacted := feed.Redacted()
 
-	assert.Equal(t, "https://user:xxxxx@example.com/metro.zip?"+RedactedValue, redacted.URL)
+	assert.Equal(t, "https://xxxxx@example.com/metro.zip?"+RedactedValue, redacted.URL)
 	assert.Equal(t, RedactedValue, redacted.AuthHeaderValue)
 	assert.Equal(t, map[string]string{"Authorization": RedactedValue}, redacted.Headers)
 	assert.Equal(t, "https://user:static-password@example.com/metro.zip?api_key=STATIC_SECRET", feed.URL,
@@ -782,7 +886,7 @@ func TestGtfsStaticFeedRedacted(t *testing.T) {
 	}
 	assert.Equal(
 		t,
-		"ftp://user:xxxxx@host/x",
+		"ftp://xxxxx@host/x",
 		ftpFeed.Redacted().URL,
 	)
 }
@@ -811,12 +915,22 @@ func TestRedactURL(t *testing.T) {
 		{
 			name: "password in userinfo",
 			raw:  "https://user:secret@example.com/b.json",
-			want: "https://user:xxxxx@example.com/b.json",
+			want: "https://xxxxx@example.com/b.json",
+		},
+		{
+			name: "token as username only",
+			raw:  "https://TOKEN@example.com/b.json",
+			want: "https://xxxxx@example.com/b.json",
+		},
+		{
+			name: "token with empty password",
+			raw:  "https://KEY:@example.com/b.json",
+			want: "https://xxxxx@example.com/b.json",
 		},
 		{
 			name: "redacts URL credentials and query",
 			raw:  "https://user:secret@example.com/feed.zip?token=secret",
-			want: "https://user:xxxxx@example.com/feed.zip?" + RedactedValue,
+			want: "https://xxxxx@example.com/feed.zip?" + RedactedValue,
 		},
 		{
 			name: "local relative path",
@@ -866,7 +980,7 @@ func TestRedactURL(t *testing.T) {
 		{
 			name: "FTP URL with password in userinfo",
 			raw:  "ftp://user:SECRET@host/x",
-			want: "ftp://user:xxxxx@host/x",
+			want: "ftp://xxxxx@host/x",
 		},
 	}
 
