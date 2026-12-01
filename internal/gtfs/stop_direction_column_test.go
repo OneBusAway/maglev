@@ -39,25 +39,32 @@ func replaceZipFile(t *testing.T, feed []byte, name, content string) []byte {
 
 // A stop's direction from the stops.txt direction column wins over the one
 // computed from shapes, as in OneBusAway's GenerateNarrativesTask (#2257).
-// The shape alone gives S1-S4 E, E, NE and N (see
-// TestPrecomputeDirections_StopDistancePlaceholders).
+// Without the column, the shape gives S1-S4 E, E, NE and NE. S5 and S6
+// serve no trip, so nothing is computed for them from shapes.
 func TestPrecomputeDirections_StopsTxtDirectionColumn(t *testing.T) {
 	feed := replaceZipFile(t, buildDirectionFeed(t, []string{"0", "500", "1000", "1500"}, increasingDirectionShape), "stops.txt",
 		"stop_id,stop_name,stop_lat,stop_lon,direction\n"+
 			"S1,One,40.000,-122.000,North\n"+
 			"S2,Two,40.000,-121.990,\n"+
 			"S3,Three,40.010,-121.980,270\n"+
-			"S4,Four,40.020,-121.980,south\n")
+			"S4,Four,40.020,-121.980,south\n"+
+			"S5,Five,40.030,-121.980,Inbound\n"+
+			"S6,Six,40.040,-121.980,Inf\n")
 	client := directionTestClient(t, feed)
 	ctx := context.Background()
 
-	// The import stores the column as written; an empty value stays NULL.
-	stored, err := client.Queries.GetStop(ctx, "S1")
-	require.NoError(t, err)
-	assert.Equal(t, sql.NullString{String: "North", Valid: true}, stored.Direction)
-	stored, err = client.Queries.GetStop(ctx, "S2")
-	require.NoError(t, err)
-	assert.False(t, stored.Direction.Valid)
+	// The import stores the translated direction. A value that is empty or
+	// doesn't translate is stored as NULL, so the raw column is never served.
+	for stopID, want := range map[string]sql.NullString{
+		"S1": {String: "N", Valid: true},
+		"S2": {},
+		"S5": {},
+		"S6": {},
+	} {
+		stored, err := client.Queries.GetStop(ctx, stopID)
+		require.NoError(t, err)
+		assert.Equal(t, want, stored.Direction, stopID)
+	}
 
 	precomputer := NewDirectionPrecomputer(client.Queries, client.DB)
 	require.NoError(t, precomputer.PrecomputeAllDirections(ctx))
@@ -71,5 +78,12 @@ func TestPrecomputeDirections_StopsTxtDirectionColumn(t *testing.T) {
 		stop, err := client.Queries.GetStop(ctx, stopID)
 		require.NoError(t, err)
 		assert.Equal(t, sql.NullString{String: want, Valid: true}, stop.Direction, stopID)
+	}
+
+	// No shape direction either, so these stay NULL rather than "Inbound" or "Inf".
+	for _, stopID := range []string{"S5", "S6"} {
+		stop, err := client.Queries.GetStop(ctx, stopID)
+		require.NoError(t, err)
+		assert.False(t, stop.Direction.Valid, stopID)
 	}
 }

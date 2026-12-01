@@ -7,13 +7,12 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sync/singleflight"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/compass"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -171,56 +170,10 @@ func (adc *AdvancedDirectionCalculator) CalculateStopDirection(ctx context.Conte
 	return v.(string)
 }
 
-// translateGtfsDirection converts GTFS direction field to compass direction
+// translateGtfsDirection converts a stops.txt direction value to a compass
+// direction; see compass.FromStopDirection.
 func (adc *AdvancedDirectionCalculator) translateGtfsDirection(direction string) string {
-	direction = strings.TrimSpace(strings.ToLower(direction))
-
-	// Try text-based directions and compass abbreviations
-	switch direction {
-	case "north", "n":
-		return "N"
-	case "northeast", "ne":
-		return "NE"
-	case "east", "e":
-		return "E"
-	case "southeast", "se":
-		return "SE"
-	case "south", "s":
-		return "S"
-	case "southwest", "sw":
-		return "SW"
-	case "west", "w":
-		return "W"
-	case "northwest", "nw":
-		return "NW"
-	}
-
-	// Try numeric directions (degrees)
-	if degrees, err := strconv.ParseFloat(direction, 64); err == nil {
-		// stops.txt values arrive as written. ParseFloat accepts "Inf" and
-		// "NaN", and huge bearings never shrink under the ±2π steps below.
-		if math.IsNaN(degrees) || math.IsInf(degrees, 0) {
-			return ""
-		}
-		degrees = math.Mod(degrees, 360)
-
-		// GTFS uses geographic bearings: 0°=North, 90°=East, 180°=South, 270°=West
-		// Convert to mathematical angle: 0=East, π/2=North, π=West, -π/2=South
-		// Formula: math_angle = (90 - bearing) * π/180
-		orientation := (90.0 - degrees) * math.Pi / 180.0
-
-		// Normalize to [-π, π]
-		for orientation > math.Pi {
-			orientation -= 2 * math.Pi
-		}
-		for orientation < -math.Pi {
-			orientation += 2 * math.Pi
-		}
-
-		return adc.getAngleAsDirection(orientation)
-	}
-
-	return ""
+	return compass.FromStopDirection(direction)
 }
 
 // computeFromShapes calculates direction from shape data using the Java algorithm.
@@ -496,40 +449,10 @@ func distanceToSegment(plat, plon, alat, alon, blat, blon float64) float64 {
 	return math.Hypot(plon-projLon, plat-projLat)
 }
 
-// getAngleAsDirection converts a radian angle to compass direction
-// Uses the Java coordinate system: 0=East, π/2=North, π=West, -π/2=South
+// getAngleAsDirection converts a radian angle to compass direction; see
+// compass.FromAngle.
 func (adc *AdvancedDirectionCalculator) getAngleAsDirection(theta float64) string {
-	// Normalize angle to [-π, π)
-	for theta >= math.Pi {
-		theta -= 2 * math.Pi
-	}
-	for theta < -math.Pi {
-		theta += 2 * math.Pi
-	}
-
-	t := math.Pi / 4 // 45 degrees in radians
-	r := int(math.Floor((theta + t/2) / t))
-
-	switch r {
-	case 0:
-		return "E" // 0° ± 22.5°
-	case 1:
-		return "NE" // 45° ± 22.5°
-	case 2:
-		return "N" // 90° ± 22.5°
-	case 3:
-		return "NW" // 135° ± 22.5°
-	case 4, -4:
-		return "W" // ±180° ± 22.5°
-	case -1:
-		return "SE" // -45° ± 22.5°
-	case -2:
-		return "S" // -90° ± 22.5°
-	case -3:
-		return "SW" // -135° ± 22.5°
-	default:
-		return "" // Unknown
-	}
+	return compass.FromAngle(theta)
 }
 
 // Statistical helper functions
