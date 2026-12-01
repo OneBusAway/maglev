@@ -2,6 +2,8 @@ package restapi
 
 import (
 	"container/list"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -15,6 +17,17 @@ const defaultBlockLayoutStopBudget = 500_000
 type blockLayoutKey struct {
 	blockID    string
 	serviceIDs string // sorted and joined
+}
+
+// blockLayoutKeySeparator joins service IDs; GTFS IDs are printable text.
+const blockLayoutKeySeparator = "\x1f"
+
+func newBlockLayoutKey(blockID string, serviceIDs []string) blockLayoutKey {
+	slices.Sort(serviceIDs)
+	return blockLayoutKey{
+		blockID:    blockID,
+		serviceIDs: strings.Join(slices.Compact(serviceIDs), blockLayoutKeySeparator),
+	}
 }
 
 // blockLayoutCache keeps the most recently used block layouts of the current

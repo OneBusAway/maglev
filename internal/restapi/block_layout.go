@@ -49,7 +49,39 @@ func (api *RestAPI) buildBlockLayout(
 	targetTripID string,
 	serviceDate time.Time,
 ) (layout *blockLayout, complete bool) {
-	blockTrips, refsComplete := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+	blockTrips, _, refsComplete := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+	layout, tripsComplete := api.layoutBlockTrips(ctx, blockTrips)
+	return layout, refsComplete && tripsComplete
+}
+
+// blockLayoutFor is buildBlockLayout through the layout cache. A layout is
+// cached only when it is a whole block and no query failed while building it,
+// so a degraded layout is never served past its own request.
+func (api *RestAPI) blockLayoutFor(
+	ctx context.Context,
+	targetTripID string,
+	serviceDate time.Time,
+) *blockLayout {
+	// Read the generation before any rows, so a layout built from rows that
+	// overlap an import is stored under the import it began with and dropped.
+	importGeneration := api.GtfsManager.GtfsDB.ImportGeneration()
+	blockTrips, layoutKey, refsComplete := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+	isCacheable := layoutKey.blockID != ""
+	if isCacheable {
+		if layout, ok := api.blockLayouts.get(importGeneration, layoutKey); ok {
+			return layout
+		}
+	}
+	layout, tripsComplete := api.layoutBlockTrips(ctx, blockTrips)
+	if isCacheable && refsComplete && tripsComplete {
+		api.blockLayouts.add(importGeneration, layoutKey, layout)
+	}
+	return layout
+}
+
+// layoutBlockTrips loads the stop times, shapes and stops of blockTrips and
+// lays them out. complete is false when a query failed.
+func (api *RestAPI) layoutBlockTrips(ctx context.Context, blockTrips []blockTripRef) (*blockLayout, bool) {
 	trips, tripsComplete := api.loadBlockTripData(ctx, blockTrips)
 	slices.SortFunc(trips, func(a, b blockTripData) int {
 		return cmp.Compare(a.firstSeconds, b.firstSeconds)
@@ -63,7 +95,7 @@ func (api *RestAPI) buildBlockLayout(
 	// snapshot; the helper logs the cause.
 	stopByID, stopsErr := api.fetchStopCoords(ctx, unionStopIDs)
 
-	return layoutBlock(trips, stopByID), refsComplete && tripsComplete && stopsErr == nil
+	return layoutBlock(trips, stopByID), tripsComplete && stopsErr == nil
 }
 
 // layoutBlock lays out each shift of the time-sorted block trips.

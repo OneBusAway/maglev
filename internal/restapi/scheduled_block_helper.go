@@ -210,7 +210,7 @@ func (api *RestAPI) computeScheduledBlockSnapshot(
 		return hit
 	}
 
-	layout, _ := api.buildBlockLayout(ctx, targetTripID, serviceDate)
+	layout := api.blockLayoutFor(ctx, targetTripID, serviceDate)
 	shift, ok := layout.shiftFor(targetTripID)
 	if !ok {
 		return nil
@@ -747,7 +747,7 @@ func (api *RestAPI) blockTripIDsForServiceDate(
 	targetTripID string,
 	serviceDate time.Time,
 ) []string {
-	blockTrips, _ := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+	blockTrips, _, _ := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
 	ids := make([]string, len(blockTrips))
 	for i, blockTrip := range blockTrips {
 		ids[i] = blockTrip.id
@@ -757,12 +757,14 @@ func (api *RestAPI) blockTripIDsForServiceDate(
 
 // blockTripsForServiceDate is blockTripIDsForServiceDate with each trip's
 // shape ID, read from the same rows, so loading the block's shapes needs no
-// further trip lookup. complete is false when a query failed.
+// further trip lookup. layoutKey names the block's layout in the layout
+// cache; it is zero when the result is the one-trip fallback, which is not
+// cached. complete is false when a query failed.
 func (api *RestAPI) blockTripsForServiceDate(
 	ctx context.Context,
 	targetTripID string,
 	serviceDate time.Time,
-) (blockTrips []blockTripRef, complete bool) {
+) (blockTrips []blockTripRef, layoutKey blockLayoutKey, complete bool) {
 	// Distinguish "this trip legitimately has no block" (sql.ErrNoRows + invalid
 	// nullable) from "DB blip" so that infrastructure problems don't silently
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
@@ -774,42 +776,44 @@ func (api *RestAPI) blockTripsForServiceDate(
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
-		return []blockTripRef{{id: targetTripID}}, !isRealDBError(err)
+		return []blockTripRef{{id: targetTripID}}, blockLayoutKey{}, !isRealDBError(err)
 	}
 	fallback := []blockTripRef{{id: targetTripID, shapeID: nulls.StringOrEmpty(trip.ShapeID)}}
 	blockIDStr := nulls.StringOrEmpty(trip.BlockID)
 	if blockIDStr == "" {
-		return fallback, true
+		return fallback, blockLayoutKey{}, true
 	}
 	tripsInBlock, err := q.GetTripsByBlockID(ctx, trip.BlockID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
-		return fallback, false
+		return fallback, blockLayoutKey{}, false
 	}
 	if len(tripsInBlock) == 0 {
-		return fallback, true
+		return fallback, blockLayoutKey{}, true
 	}
 	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("date", serviceDate.Format("20060102")))
-		return fallback, false
+		return fallback, blockLayoutKey{}, false
 	}
 	activeSet := make(map[string]struct{}, len(activeServiceIDs))
 	for _, id := range activeServiceIDs {
 		activeSet[id] = struct{}{}
 	}
 	active := make([]blockTripRef, 0, len(tripsInBlock))
+	var blockServiceIDs []string
 	for _, bt := range tripsInBlock {
 		if _, ok := activeSet[bt.ServiceID]; ok {
 			active = append(active, blockTripRef{id: bt.ID, shapeID: nulls.StringOrEmpty(bt.ShapeID)})
+			blockServiceIDs = append(blockServiceIDs, bt.ServiceID)
 		}
 	}
 	if len(active) == 0 {
-		return fallback, true
+		return fallback, blockLayoutKey{}, true
 	}
-	return active, true
+	return active, newBlockLayoutKey(blockIDStr, blockServiceIDs), true
 }
 
 // loadBlockTripData fetches stop_times and shape for every tripID in batched
