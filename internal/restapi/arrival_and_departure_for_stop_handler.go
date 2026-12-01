@@ -266,6 +266,15 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	serviceDate := servicedate.FromInstant(*params.ServiceDate, loc)
 	serviceMidnight := serviceDate.Midnight(loc)
+	active, err := api.serviceActiveOn(ctx, trip.ServiceID, serviceMidnight)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
+	if !active {
+		api.sendNotFound(w, r)
+		return
+	}
 	serviceStart := serviceDate.Start(loc)
 
 	orderedStopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
