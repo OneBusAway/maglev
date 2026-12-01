@@ -184,6 +184,52 @@ func TestArrivalAndDepartureWithFrequency(t *testing.T) {
 	}
 }
 
+// TestArrivalAndDepartureUsesStopHeadsign verifies the entry's tripHeadsign
+// comes from the matched stop_time's stop_headsign when set, and falls back
+// to the trip headsign when that stop_time leaves it blank.
+func TestArrivalAndDepartureUsesStopHeadsign(t *testing.T) {
+	// freq-normal-trip's trips.txt headsign is "Normal Trip"; give it a
+	// stop_headsign at stop B only.
+	files := frequencyFixtureFiles()
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign\n" +
+		freqNormalTripD + ",08:00:00,08:00:00," + freqStopAID + ",1,\n" +
+		freqNormalTripD + ",08:15:00,08:15:00," + freqStopBID + ",2,Central Station\n"
+	delete(files, "frequencies.txt")
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(frequencyFixtureClock), "stop-headsign-fixture.zip", files)
+
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	tripID := utils.FormCombinedID(freqAgencyID, freqNormalTripD)
+
+	tests := []struct {
+		name         string
+		stopCode     string
+		wantHeadsign string
+	}{
+		{
+			name:         "blank stop_headsign falls back to trip headsign",
+			stopCode:     freqStopAID,
+			wantHeadsign: "Normal Trip",
+		},
+		{
+			name:         "stop_headsign overrides trip headsign",
+			stopCode:     freqStopBID,
+			wantHeadsign: "Central Station",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stopID := utils.FormCombinedID(freqAgencyID, tt.stopCode)
+			endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&time=%d",
+				stopID, tripID, serviceDate.UnixMilli(), frequencyFixtureClock.UnixMilli())
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tt.wantHeadsign, model.Data.Entry.TripHeadsign)
+		})
+	}
+}
+
 func TestArrivalAndDepartureForStopHandlerWithNonexistentStopID(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
