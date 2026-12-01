@@ -96,6 +96,15 @@ func (l *blockLayout) shiftFor(tripID string) (*shiftLayout, bool) {
 	return &l.shifts[index], true
 }
 
+// stopCount returns how many stops the layout holds across its shifts.
+func (l *blockLayout) stopCount() int {
+	count := 0
+	for _, shift := range l.shifts {
+		count += len(shift.stops)
+	}
+	return count
+}
+
 // splitShifts splits time-sorted block trips wherever a trip starts before
 // the previous one ends: the same boundaries keepShiftContainingTrip finds
 // around one trip.
