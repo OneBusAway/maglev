@@ -113,12 +113,12 @@ func (rl *RateLimitMiddleware) sendRateLimitExceeded(w http.ResponseWriter, r *h
 	w.Header().Set("X-RateLimit-Remaining", "0")
 	w.WriteHeader(http.StatusTooManyRequests)
 
- errorResponse := models.ResponseModel{
-    Code:        http.StatusTooManyRequests,
-    CurrentTime: rl.clock.Now().UnixMilli(),
-    Text:        "rate limit exceeded",
-    Version:     models.APIVersion,
-}
+	errorResponse := models.ResponseModel{
+		Code:        http.StatusTooManyRequests,
+		CurrentTime: rl.clock.Now().UnixMilli(),
+		Text:        "rate limit exceeded",
+		Version:     models.APIVersion,
+	}
 
 	if err := json.NewEncoder(w).Encode(errorResponse); err != nil {
 		reqLogger := logging.ForComponent(r.Context(), "rate_limit_middleware")
