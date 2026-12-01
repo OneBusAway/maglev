@@ -1349,20 +1349,14 @@ func (api *RestAPI) calculateBatchStopDistances(
 ) []models.StopTime {
 	stopTimesList := make([]models.StopTime, 0, len(timeStops))
 
-	// Pre-compute the shape's cumulative distances once so projectStopsInSequence
-	// can operate on them without re-walking the polyline. When the shape is
-	// missing / too short, projectStopsInSequence returns zeros — the response
-	// still emits every stop with distanceAlongTrip=0 (same as before).
-	var cumulativeDistances []float64
+	stopByID := stopByIDFromCoords(timeStops, stopCoords)
 	var distances []float64
 	if len(shapePoints) >= 2 {
-		cumulativeDistances = preCalculateCumulativeDistances(shapePoints)
-	}
-	if len(cumulativeDistances) == len(shapePoints) {
-		stopByID := stopByIDFromCoords(timeStops, stopCoords)
+		cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
 		distances = projectStopsInSequence(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
 	} else {
-		distances = make([]float64, len(timeStops))
+		// Without a usable shape, measure stop to stop as emitBlockStops does.
+		distances, _ = haversineStopDistances(stopIDsOf(timeStops), stopByID)
 	}
 
 	for i, stopTime := range timeStops {
