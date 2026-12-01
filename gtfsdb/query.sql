@@ -340,6 +340,8 @@ LIMIT
     1;
 
 -- name: GetStopsByCode :many
+-- A stop without a code is shown with its id as the code, so match the id
+-- for those stops too, as Java's stop search index does.
 SELECT
     id,
     code,
@@ -358,7 +360,8 @@ SELECT
 FROM
     stops
 WHERE
-    code = ?
+    code = sqlc.arg(code)
+    OR (COALESCE(code, '') = '' AND id = sqlc.arg(code))
 ORDER BY
     id
 LIMIT
