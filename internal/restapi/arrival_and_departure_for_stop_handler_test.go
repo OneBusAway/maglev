@@ -2430,7 +2430,7 @@ func TestArrivalAndDepartureForStopValidatesAllRequiredFields(t *testing.T) {
 			tripID:          "25_x",
 			serviceDate:     "abc",
 			expectedTripErr: "",
-			expectedDateErr: "must be a valid Unix timestamp in milliseconds",
+			expectedDateErr: "must be a valid Unix timestamp in milliseconds or a date in yyyy-MM-dd format",
 			expectedErrCnt:  1,
 		},
 	}
