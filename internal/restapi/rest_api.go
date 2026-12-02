@@ -9,6 +9,8 @@ import (
 type RestAPI struct {
 	*app.Application
 	rateLimiter *RateLimitMiddleware
+	// blockLayouts is shared by every request of this API.
+	blockLayouts blockLayoutCache
 }
 
 // NewRestAPI creates a new RestAPI instance with initialized rate limiter

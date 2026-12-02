@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -167,4 +168,30 @@ func TestSnapshotFromLayoutLeavesLayoutUnchanged(t *testing.T) {
 	assert.Equal(t, wantTripIDs, shift.tripIDs)
 	assert.Equal(t, wantTrips, shift.trips)
 	assert.Equal(t, wantOffsets, shift.tripOffsets)
+}
+
+// TestBuildBlockLayoutHoldsNoSpareMemory checks that a layout, which the
+// layout cache keeps for a whole import, holds its stops in exact-size slices
+// and stores each stop ID once rather than once per stop time.
+func TestBuildBlockLayoutHoldsNoSpareMemory(t *testing.T) {
+	api := createTestApi(t)
+	layout, complete := api.buildBlockLayout(context.Background(), rabaBlock1WeekdayTrip, rabaMonday)
+	require.True(t, complete)
+	require.NotEmpty(t, layout.shifts)
+
+	stopIDData := map[string]*byte{}
+	repeated := 0
+	for _, shift := range layout.shifts {
+		assert.Equal(t, len(shift.stops), cap(shift.stops))
+		for _, stop := range shift.stops {
+			data := unsafe.StringData(stop.StopID)
+			if first, seen := stopIDData[stop.StopID]; seen {
+				repeated++
+				assert.Same(t, first, data, "stop %s holds its own copy of the ID", stop.StopID)
+				continue
+			}
+			stopIDData[stop.StopID] = data
+		}
+	}
+	require.Positive(t, repeated, "the block should visit some stop more than once")
 }

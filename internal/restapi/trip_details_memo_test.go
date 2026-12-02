@@ -112,12 +112,14 @@ func TestTripDetailsLeavesMemoizedRowsUnchanged(t *testing.T) {
 func swapInQueryCounter(t testing.TB, api *RestAPI) *queryCountingDB {
 	t.Helper()
 	api.GtfsManager.ResetStaticCaches()
+	api.blockLayouts.reset()
 	counter := &queryCountingDB{DBTX: api.GtfsManager.GtfsDB.DB}
 	original := api.GtfsManager.GtfsDB.Queries
 	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(counter)
 	t.Cleanup(func() {
 		api.GtfsManager.GtfsDB.Queries = original
 		api.GtfsManager.ResetStaticCaches()
+		api.blockLayouts.reset()
 	})
 	return counter
 }

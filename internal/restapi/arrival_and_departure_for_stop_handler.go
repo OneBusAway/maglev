@@ -142,7 +142,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// the same block trip list and snapshot, so they share one request cache.
 	// The read memo fetches the trip, route, stop-time and frequency rows they
 	// look up once.
-	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
+	ctx := WithSnapshotCache(api.GtfsManager.GtfsDB.WithReadMemo(r.Context()), newSnapshotCache())
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
 	// Capture parsing errors (syntax validation only — localization happens below

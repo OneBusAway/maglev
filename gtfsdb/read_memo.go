@@ -18,6 +18,11 @@ type readMemo struct {
 	stopTimesByTripID map[string][]StopTime
 	frequenciesByTrip map[string][]Frequency
 	blockTripSequence map[blockTripSequenceKey]int64
+
+	// importGeneration is the import the memo began reading from, recorded
+	// when Client.WithReadMemo created it.
+	importGeneration    uint64
+	hasImportGeneration bool
 }
 
 type blockTripSequenceKey struct {
@@ -30,12 +35,41 @@ type readMemoKey struct{}
 
 // WithReadMemo returns a context carrying an empty read memo, so repeated
 // lookups through Queries.Memo during one request reach the database once.
-// A context that already carries a memo is returned unchanged.
+// A context that already carries a memo is returned unchanged. Handlers use
+// Client.WithReadMemo, which also records the import the memo reads from.
 func WithReadMemo(ctx context.Context) context.Context {
 	if readMemoFrom(ctx) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, readMemoKey{}, &readMemo{
+	return context.WithValue(ctx, readMemoKey{}, newReadMemo())
+}
+
+// WithReadMemo is the package WithReadMemo with the memo tied to the current
+// import, so caches of static rows can tell when the memo's rows predate an
+// import that committed during the request: see ImportGenerationFor.
+func (c *Client) WithReadMemo(ctx context.Context) context.Context {
+	if readMemoFrom(ctx) != nil {
+		return ctx
+	}
+	memo := newReadMemo()
+	memo.importGeneration = c.ImportGeneration()
+	memo.hasImportGeneration = true
+	return context.WithValue(ctx, readMemoKey{}, memo)
+}
+
+// ImportGenerationFor returns the import generation that rows read with ctx
+// may come from: the generation its read memo began at, when Client.WithReadMemo
+// created one, else the current generation. A cache that stores rows under
+// this generation drops them when an import committed after the memo began.
+func (c *Client) ImportGenerationFor(ctx context.Context) uint64 {
+	if memo := readMemoFrom(ctx); memo != nil && memo.hasImportGeneration {
+		return memo.importGeneration
+	}
+	return c.ImportGeneration()
+}
+
+func newReadMemo() *readMemo {
+	return &readMemo{
 		trips:             make(map[string]Trip),
 		routes:            make(map[string]Route),
 		activeServiceIDs:  make(map[string][]string),
@@ -43,7 +77,7 @@ func WithReadMemo(ctx context.Context) context.Context {
 		stopTimesByTripID: make(map[string][]StopTime),
 		frequenciesByTrip: make(map[string][]Frequency),
 		blockTripSequence: make(map[blockTripSequenceKey]int64),
-	})
+	}
 }
 
 func readMemoFrom(ctx context.Context) *readMemo {

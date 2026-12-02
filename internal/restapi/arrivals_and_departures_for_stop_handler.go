@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"maglev.onebusaway.org/gtfsdb"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -77,7 +76,7 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	// Stops), amplifying to thousands of round-trips on wide time windows.
 	// The read memo does the same for the trip, route and stop-time rows that
 	// rows on different shifts still look up again.
-	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
+	ctx := WithSnapshotCache(api.GtfsManager.GtfsDB.WithReadMemo(r.Context()), newSnapshotCache())
 
 	// Capture parsing errors
 	params, fieldErrors := api.parseArrivalsAndDeparturesParams(r)

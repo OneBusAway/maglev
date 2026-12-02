@@ -41,7 +41,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	// BuildTripStatus and BuildTripSchedule look up the same trip, stop-time,
 	// shape and frequency rows; the read memo fetches each once.
-	ctx := gtfsdb.WithReadMemo(r.Context())
+	ctx := api.GtfsManager.GtfsDB.WithReadMemo(r.Context())
 
 	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
 	if err != nil {
