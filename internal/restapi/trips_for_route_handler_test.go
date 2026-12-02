@@ -78,7 +78,7 @@ const (
 // createTestApiWithGTFSFixture builds a RestAPI backed by an in-memory GTFS
 // dataset from the given file-content map. This eliminates the duplicated
 // boilerplate across the various per-scenario fixture builders.
-func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, files map[string]string) *RestAPI {
+func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, files map[string]string, feeds ...internalgtfs.RTFeedConfig) *RestAPI {
 	t.Helper()
 	ctx := context.Background()
 
@@ -95,7 +95,7 @@ func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, f
 	zipPath := filepath.Join(t.TempDir(), zipName)
 	require.NoError(t, os.WriteFile(zipPath, buf.Bytes(), 0600))
 
-	gtfsConfig := internalgtfs.Config{GtfsURL: zipPath, GTFSDataPath: ":memory:"}
+	gtfsConfig := internalgtfs.Config{GtfsURL: zipPath, GTFSDataPath: ":memory:", RTFeeds: feeds}
 	gtfsManager, err := internalgtfs.InitGTFSManager(ctx, gtfsConfig)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = gtfsManager.Shutdown(context.Background()) })
