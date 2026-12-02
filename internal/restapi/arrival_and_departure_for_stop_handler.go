@@ -310,7 +310,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// the plural endpoint reports a vehicle that is still on an earlier trip.
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight, positionOnBlockInstance)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
