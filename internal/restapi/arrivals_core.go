@@ -1090,8 +1090,9 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 	arrival.BlockTripSequence = statusExtras.tripBlockSequence
 	// Route+stop and trip+stop belong on the arrival (Java's
 	// getServiceAlertsForStopCall). TripStatus keeps the vehicle-journey set
-	// BuildTripStatus already stored. addRefs records the merged refs so
-	// references.situations still resolves every arrival situation id.
+	// BuildTripStatus already stored. addRefs feeds references.situations only;
+	// the stop entry list is built from a separate collector (stop + serving
+	// routes), matching arrivals-and-departures-for-location.
 	merged := api.appendStopScopedSituationRefs(statusExtras.situations, in.stopTime.TripID, in.route.ID, in.stopCode)
 	arrival.SituationIDs = acc.situations.addRefs(merged)
 }

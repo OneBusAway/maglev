@@ -301,6 +301,8 @@ func TestArrivalsAndDeparturesForStopHandler_RouteStopAlertOnMatchingArrival(t *
 		"matching arrival must include the route+stop alert")
 	assert.NotContains(t, affectedArrival.TripStatus.SituationIDs, wantSituationID,
 		"route+stop stays off TripStatus; that set is the vehicle journey")
+	assert.NotContains(t, model.Data.Entry.SituationIDs, wantSituationID,
+		"route+stop stays off entry.situationIds; that list is stop + serving-route only")
 
 	for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
 		if arrival.RouteID == target.RouteID {
@@ -368,6 +370,8 @@ func TestArrivalsAndDeparturesForStopHandler_TripStopAlertOnMatchingArrival(t *t
 	assert.Contains(t, affectedArrival.SituationIDs, wantSituationID)
 	assert.NotContains(t, affectedArrival.TripStatus.SituationIDs, wantSituationID,
 		"trip+stop stays off TripStatus; that set is the vehicle journey")
+	assert.NotContains(t, model.Data.Entry.SituationIDs, wantSituationID,
+		"trip+stop stays off entry.situationIds; that list is stop + serving-route only")
 
 	for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
 		if arrival.TripID == target.TripID {
@@ -376,6 +380,16 @@ func TestArrivalsAndDeparturesForStopHandler_TripStopAlertOnMatchingArrival(t *t
 		assert.NotContains(t, arrival.SituationIDs, wantSituationID,
 			"other trips at this stop must not get the trip+stop alert")
 	}
+
+	var referenced bool
+	for _, situation := range model.Data.References.Situations {
+		if situation.ID == wantSituationID {
+			referenced = true
+			break
+		}
+	}
+	assert.True(t, referenced,
+		"arrival situationId %q must resolve in references.situations", wantSituationID)
 }
 
 // TestArrivalsAndDeparturesForStopHandler_RouteAlertReferences verifies that a
