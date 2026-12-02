@@ -382,3 +382,47 @@ func TestBlockHandlerCrossAgencyBlock(t *testing.T) {
 		})
 	}
 }
+
+// TestBlockHandlerBlockSequenceIgnoresFeedStopSequence pins blockSequence to the
+// stop's position along the trip rather than the feed's stop_sequence value.
+// GTFS only requires stop_sequence to increase, so a 0-based feed used to report
+// -1 for a first stop and a sparsely numbered one used to report its raw values.
+func TestBlockHandlerBlockSequenceIgnoresFeedStopSequence(t *testing.T) {
+	const blockID = "seq-block"
+
+	tests := []struct {
+		name         string
+		firstStopSeq string
+		lastStopSeq  string
+	}{
+		{name: "one-based", firstStopSeq: "1", lastStopSeq: "2"},
+		{name: "zero-based", firstStopSeq: "0", lastStopSeq: "1"},
+		{name: "sparsely numbered", firstStopSeq: "10", lastStopSeq: "20"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := basicTripsForRouteFiles()
+			files["trips.txt"] = "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+				tripsForRouteRouteID + ",tfr-svc," + tripsForRouteTripID + "," + tripsForRouteHeadsign + ",0," + blockID + "\n"
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				tripsForRouteTripID + ",11:55:00,11:55:00," + tripsForRouteStop1ID + "," + tt.firstStopSeq + "\n" +
+				tripsForRouteTripID + ",12:05:00,12:05:00," + tripsForRouteStop2ID + "," + tt.lastStopSeq + "\n"
+
+			api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "block-sequence.zip", files)
+			defer api.Shutdown()
+
+			resp, model := callAPIHandler[BlockEntryResponse](t, api,
+				blockURL(utils.FormCombinedID(tripsForRouteAgencyID, blockID)))
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Len(t, model.Data.Entry.Configurations, 1)
+			require.Len(t, model.Data.Entry.Configurations[0].Trips, 1)
+
+			blockStopTimes := model.Data.Entry.Configurations[0].Trips[0].BlockStopTimes
+			require.Len(t, blockStopTimes, 2)
+			assert.Equal(t, 0, blockStopTimes[0].BlockSequence, "a trip's first stop is at position 0")
+			assert.Equal(t, 1, blockStopTimes[1].BlockSequence, "its second stop is at position 1")
+		})
+	}
+}
