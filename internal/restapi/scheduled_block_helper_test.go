@@ -2171,6 +2171,9 @@ func TestScheduledBlockSnapshot_ScheduledPositionWithoutShape(t *testing.T) {
 			require.NotNil(t, pos)
 			assert.InDelta(t, tt.wantLat, pos.Lat, 1e-9)
 			assert.InDelta(t, -122.0, pos.Lon, 1e-9)
+			for _, stop := range stops {
+				assert.NotSame(t, stop.Location, pos, "the stop's location is shared with the layout cache")
+			}
 			if tt.wantAtStop {
 				assert.Zero(t, orientation)
 			} else {

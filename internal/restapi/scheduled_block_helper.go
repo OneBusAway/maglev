@@ -363,14 +363,16 @@ func (s *scheduledBlockSnapshot) positionBetweenStops() (*models.Location, float
 		return nil, -1
 	}
 	next := s.Stops[index]
+	// The stop's location is shared with the layout cache, so hand out a copy.
+	atNext := *next.Location
 	if atStop || index == 0 {
-		return next.Location, 0
+		return &atNext, 0
 	}
 	previous := s.Stops[index-1]
 	departed := previous.departureSeconds()
 	span := next.EffectiveStopSeconds - departed
 	if previous.Location == nil || span <= 0 {
-		return next.Location, 0
+		return &atNext, 0
 	}
 	ratio := float64(s.CurrentSeconds-departed) / float64(span)
 	from, to := *previous.Location, *next.Location
