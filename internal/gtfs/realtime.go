@@ -1506,20 +1506,46 @@ func appendAlertOnce[K comparable](bucket map[K][]FeedAlert, seen map[K]bool, ke
 	bucket[key] = append(bucket[key], feedAlert)
 }
 
+// indexTripAlertEntity files trip-scoped selectors. Trip+stop is stop-specific
+// for that trip (Java's AffectsTripKeyFactory skips it). A trip with no stop
+// stays trip-wide, including an empty trip_id under byTrip[""].
+func indexTripAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInformedEntity, seen *alertEntitySeen) {
+	hasTripID := entity.TripID != nil && entity.TripID.ID != ""
+	if hasTripID && entity.StopID != nil {
+		appendAlertOnce(idx.byTripStop, seen.tripStop, tripStopKey{tripID: entity.TripID.ID, stopID: *entity.StopID}, feedAlert)
+		return
+	}
+	if entity.TripID != nil && entity.StopID == nil {
+		appendAlertOnce(idx.byTrip, seen.trip, entity.TripID.ID, feedAlert)
+	}
+}
+
+// isAgencyWideAlert reports an agency-only entity. {agencyId+stopId} is
+// stop-specific and filed in byStop, matching AffectsAgencyKeyFactory.
+func isAgencyWideAlert(entity gtfs.AlertInformedEntity) bool {
+	return entity.AgencyID != nil &&
+		entity.RouteID == nil &&
+		entity.TripID == nil &&
+		entity.StopID == nil
+}
+
+// isStopOnlyAlert reports a pure stop or agency+stop selector. A Trip
+// descriptor with an empty trip_id still names the stop, so it stays in byStop
+// instead of an unreadable byTripStop key.
+func isStopOnlyAlert(entity gtfs.AlertInformedEntity) bool {
+	if entity.StopID == nil {
+		return false
+	}
+	unresolvedTrip := entity.TripID != nil && entity.TripID.ID == ""
+	return unresolvedTrip || (entity.RouteID == nil && entity.TripID == nil)
+}
+
 // indexAlertEntity files one informed entity into the alert index. A trip_id is
 // the only trip key arrivals look up. go-gtfs also keeps a Trip descriptor with
 // an empty ID when route, direction, and start time/date identify a trip;
 // Maglev does not resolve those, so they stay in byStop instead of byTripStop.
 func indexAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInformedEntity, seen *alertEntitySeen) {
-	hasTripID := entity.TripID != nil && entity.TripID.ID != ""
-	// Trip+stop is stop-specific for that trip: Java's AffectsTripKeyFactory
-	// skips combined selectors, and getServiceAlertsForStopCall resolves them
-	// via the trip+stop index instead.
-	if hasTripID && entity.StopID != nil {
-		appendAlertOnce(idx.byTripStop, seen.tripStop, tripStopKey{tripID: entity.TripID.ID, stopID: *entity.StopID}, feedAlert)
-	} else if entity.TripID != nil && entity.StopID == nil {
-		appendAlertOnce(idx.byTrip, seen.trip, entity.TripID.ID, feedAlert)
-	}
+	indexTripAlertEntity(idx, feedAlert, entity, seen)
 	// Route-wide only when there is no stop or trip restriction. Route+stop
 	// (no trip) goes to byRouteStop; Java's AffectsRouteKeyFactory skips it.
 	if entity.RouteID != nil && entity.StopID == nil && entity.TripID == nil {
@@ -1528,22 +1554,10 @@ func indexAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInf
 	if entity.RouteID != nil && entity.StopID != nil && entity.TripID == nil {
 		appendAlertOnce(idx.byRouteStop, seen.routeStop, routeStopKey{routeID: *entity.RouteID, stopID: *entity.StopID}, feedAlert)
 	}
-	// Agency-wide only: no route, trip, or stop. {agencyId+stopId} is
-	// stop-specific and filed in byStop, matching AffectsAgencyKeyFactory.
-	isAgencyWide := entity.AgencyID != nil &&
-		entity.RouteID == nil &&
-		entity.TripID == nil &&
-		entity.StopID == nil
-	if isAgencyWide {
+	if isAgencyWideAlert(entity) {
 		appendAlertOnce(idx.byAgency, seen.agency, *entity.AgencyID, feedAlert)
 	}
-	// Pure stop (and agency+stop): no route and no resolvable trip.
-	// A Trip descriptor with an empty trip_id still names the stop, so it
-	// stays in byStop instead of an unreadable byTripStop key.
-	unresolvedTrip := entity.TripID != nil && entity.TripID.ID == ""
-	isStopOnly := entity.StopID != nil &&
-		(unresolvedTrip || (entity.RouteID == nil && entity.TripID == nil))
-	if isStopOnly {
+	if isStopOnlyAlert(entity) {
 		appendAlertOnce(idx.byStop, seen.stop, *entity.StopID, feedAlert)
 	}
 }
