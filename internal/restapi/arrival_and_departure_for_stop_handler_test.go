@@ -2203,36 +2203,55 @@ func TestArrivalAndDepartureForStopValidatesAllRequiredFields(t *testing.T) {
 	tests := []struct {
 		name            string
 		tripID          string
+		serviceDate     string
 		expectedTripErr string
+		expectedDateErr string
+		expectedErrCnt  int
 	}{
 		{
 			name:            "Empty tripID and serviceDate",
 			tripID:          "",
+			serviceDate:     "",
 			expectedTripErr: "missingRequiredField",
+			expectedDateErr: "missingRequiredField",
+			expectedErrCnt:  2,
 		},
 		{
 			name:            "Invalid tripID and empty serviceDate",
 			tripID:          "invalid",
+			serviceDate:     "",
 			expectedTripErr: "invalid format: invalid",
+			expectedDateErr: "missingRequiredField",
+			expectedErrCnt:  2,
+		},
+		{
+			name:            "Valid tripID and invalid serviceDate",
+			tripID:          "25_x",
+			serviceDate:     "abc",
+			expectedTripErr: "",
+			expectedDateErr: "must be a valid Unix timestamp in milliseconds",
+			expectedErrCnt:  1,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			endpoint := fmt.Sprintf(
-				"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s",
-				"25_4062", test.tripID,
+				"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%s",
+				"25_4062", test.tripID, test.serviceDate,
 			)
 			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
 
 			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-			assert.Len(t, model.Data.FieldErrors, 2)
+			assert.Len(t, model.Data.FieldErrors, test.expectedErrCnt)
 
 			assert.Contains(t, model.Data.FieldErrors, "serviceDate")
-			assert.Equal(t, []string{"missingRequiredField"}, model.Data.FieldErrors["serviceDate"])
+			assert.Equal(t, []string{test.expectedDateErr}, model.Data.FieldErrors["serviceDate"])
 
-			assert.Contains(t, model.Data.FieldErrors, "tripId")
-			assert.Equal(t, []string{test.expectedTripErr}, model.Data.FieldErrors["tripId"])
+			if test.expectedTripErr != "" {
+				assert.Contains(t, model.Data.FieldErrors, "tripId")
+				assert.Equal(t, []string{test.expectedTripErr}, model.Data.FieldErrors["tripId"])
+			}
 		})
 	}
 }
