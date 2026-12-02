@@ -449,7 +449,8 @@ func populateSnapshotCache(
 // projections holds the block's stop coordinates and is shared by its shifts,
 // which often run the same shapes and stop patterns.
 func emitBlockStops(trips []blockTripData, projections *blockProjectionCache) ([]blockStopMetric, []float64) {
-	stops := make([]blockStopMetric, 0, len(trips)*40)
+	// Layouts are cached for a whole import, so size the stops exactly.
+	stops := make([]blockStopMetric, 0, countStopTimes(trips))
 	tripOffsets := make([]float64, len(trips))
 	stopByID := projections.stopByID
 	var cumulativeBlockDist float64
@@ -474,13 +475,17 @@ func emitBlockStops(trips []blockTripData, projections *blockProjectionCache) ([
 			tripStopDistances, tripLength = haversineStopDistances(stopIDs, stopByID)
 		}
 		for k, st := range t.stopTimes {
+			// Each stop-time row carries its own copy of the stop ID; the
+			// stop row's copy is shared by every visit to that stop.
+			stopID := st.StopID
 			var location *models.Location
 			if stop, ok := stopByID[st.StopID]; ok {
+				stopID = stop.ID
 				location = &models.Location{Lat: stop.Lat, Lon: stop.Lon}
 			}
 			stops = append(stops, blockStopMetric{
 				TripID:               t.id,
-				StopID:               st.StopID,
+				StopID:               stopID,
 				StopSequenceInTrip:   int(st.StopSequence),
 				BlockSequence:        blockSeq,
 				EffectiveStopSeconds: utils.EffectiveStopTimeSeconds(st.ArrivalTime, st.DepartureTime),
@@ -495,6 +500,16 @@ func emitBlockStops(trips []blockTripData, projections *blockProjectionCache) ([
 		cumulativeBlockDist += tripLength
 	}
 	return stops, tripOffsets
+}
+
+// countStopTimes returns how many stop times trips have in total, which is
+// how many stops emitBlockStops emits for them.
+func countStopTimes(trips []blockTripData) int {
+	count := 0
+	for _, trip := range trips {
+		count += len(trip.stopTimes)
+	}
+	return count
 }
 
 // blockProjectionCache reuses stop projections within one block snapshot for

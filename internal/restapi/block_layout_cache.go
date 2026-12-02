@@ -9,8 +9,8 @@ import (
 
 // defaultBlockLayoutStopBudget is how many block stops the layout cache holds
 // when its budget is not set. Every block running on a Puget Sound weekday
-// lays out to about 700k stops, at roughly 270 bytes of live heap each, so
-// this budget keeps a whole day of a large feed for about 270 MB at most.
+// lays out to about 700k stops, at roughly 200 bytes of live heap each, so
+// this budget keeps a whole day of a large feed for about 200 MB at most.
 const defaultBlockLayoutStopBudget = 1_000_000
 
 // blockLayoutKey identifies a block's layout: the block and which of its
