@@ -129,6 +129,13 @@ func transformBlockToEntry(block []gtfsdb.GetBlockDetailsRow, blockID, agencyID 
 			var blockStopTimes []models.BlockStopTime
 			tripStartDistance := blockDistance
 
+			// stops is sorted by stop_sequence above, so the loop index is the
+			// stop's position along the trip. The feed's own stop_sequence is
+			// not that position: GTFS only requires it to increase, so a
+			// 0-based feed would report -1 for a first stop and a sparsely
+			// numbered one would report its raw values. See
+			// tripStopIndex.stopPosition, which the arrivals endpoints use for
+			// the same reason.
 			for i, stop := range stops {
 				var distanceFromPrevious float64
 				if i > 0 {
@@ -141,7 +148,7 @@ func transformBlockToEntry(block []gtfsdb.GetBlockDetailsRow, blockID, agencyID 
 				}
 
 				blockStopTime := models.BlockStopTime{
-					BlockSequence:      int(stop.StopSequence - 1),
+					BlockSequence:      i,
 					DistanceAlongBlock: blockDistance,
 					StopTime: models.BlockStopTimeData{
 						StopTime: models.StopTime{

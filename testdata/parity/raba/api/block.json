@@ -15,7 +15,7 @@
               "blockStopTimes": [
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": -1,
+                  "blockSequence": 0,
                   "distanceAlongBlock": 0,
                   "stopTime": {
                     "arrivalTime": 55200,
@@ -30,7 +30,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 0,
+                  "blockSequence": 1,
                   "distanceAlongBlock": 2052.742379,
                   "stopTime": {
                     "arrivalTime": 55457,
@@ -45,7 +45,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 1,
+                  "blockSequence": 2,
                   "distanceAlongBlock": 3349.759919,
                   "stopTime": {
                     "arrivalTime": 55620,
@@ -60,7 +60,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 2,
+                  "blockSequence": 3,
                   "distanceAlongBlock": 8814.809414,
                   "stopTime": {
                     "arrivalTime": 55920,
@@ -75,7 +75,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 3,
+                  "blockSequence": 4,
                   "distanceAlongBlock": 19246.873005,
                   "stopTime": {
                     "arrivalTime": 56640,
@@ -90,7 +90,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 4,
+                  "blockSequence": 5,
                   "distanceAlongBlock": 26356.011357,
                   "stopTime": {
                     "arrivalTime": 57120,
@@ -105,7 +105,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 5,
+                  "blockSequence": 6,
                   "distanceAlongBlock": 30733.783594,
                   "stopTime": {
                     "arrivalTime": 57720,
@@ -120,7 +120,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 6,
+                  "blockSequence": 7,
                   "distanceAlongBlock": 31263.832369,
                   "stopTime": {
                     "arrivalTime": 58020,
@@ -135,7 +135,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 7,
+                  "blockSequence": 8,
                   "distanceAlongBlock": 35069.323805,
                   "stopTime": {
                     "arrivalTime": 58560,
@@ -150,7 +150,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 8,
+                  "blockSequence": 9,
                   "distanceAlongBlock": 38919.745533,
                   "stopTime": {
                     "arrivalTime": 58920,
@@ -165,7 +165,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 9,
+                  "blockSequence": 10,
                   "distanceAlongBlock": 44455.23767,
                   "stopTime": {
                     "arrivalTime": 59220,
@@ -180,7 +180,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 10,
+                  "blockSequence": 11,
                   "distanceAlongBlock": 45794.873156,
                   "stopTime": {
                     "arrivalTime": 59410,
@@ -195,7 +195,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 11,
+                  "blockSequence": 12,
                   "distanceAlongBlock": 47934.006248,
                   "stopTime": {
                     "arrivalTime": 59700,
@@ -217,7 +217,7 @@
               "blockStopTimes": [
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": -1,
+                  "blockSequence": 0,
                   "distanceAlongBlock": 47934.006248,
                   "stopTime": {
                     "arrivalTime": 37200,
@@ -232,7 +232,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 0,
+                  "blockSequence": 1,
                   "distanceAlongBlock": 49986.748627,
                   "stopTime": {
                     "arrivalTime": 37457,
@@ -247,7 +247,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 1,
+                  "blockSequence": 2,
                   "distanceAlongBlock": 51283.766167,
                   "stopTime": {
                     "arrivalTime": 37620,
@@ -262,7 +262,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 2,
+                  "blockSequence": 3,
                   "distanceAlongBlock": 56748.815661,
                   "stopTime": {
                     "arrivalTime": 37920,
@@ -277,7 +277,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 3,
+                  "blockSequence": 4,
                   "distanceAlongBlock": 67180.879252,
                   "stopTime": {
                     "arrivalTime": 38640,
@@ -292,7 +292,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 4,
+                  "blockSequence": 5,
                   "distanceAlongBlock": 74290.017605,
                   "stopTime": {
                     "arrivalTime": 39120,
@@ -307,7 +307,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 5,
+                  "blockSequence": 6,
                   "distanceAlongBlock": 78667.789842,
                   "stopTime": {
                     "arrivalTime": 39720,
@@ -322,7 +322,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 6,
+                  "blockSequence": 7,
                   "distanceAlongBlock": 79197.838616,
                   "stopTime": {
                     "arrivalTime": 40020,
@@ -337,7 +337,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 7,
+                  "blockSequence": 8,
                   "distanceAlongBlock": 83003.330053,
                   "stopTime": {
                     "arrivalTime": 40560,
@@ -352,7 +352,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 8,
+                  "blockSequence": 9,
                   "distanceAlongBlock": 86853.751781,
                   "stopTime": {
                     "arrivalTime": 40920,
@@ -367,7 +367,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 9,
+                  "blockSequence": 10,
                   "distanceAlongBlock": 92389.243917,
                   "stopTime": {
                     "arrivalTime": 41220,
@@ -382,7 +382,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 10,
+                  "blockSequence": 11,
                   "distanceAlongBlock": 93728.879404,
                   "stopTime": {
                     "arrivalTime": 41410,
@@ -397,7 +397,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 11,
+                  "blockSequence": 12,
                   "distanceAlongBlock": 95868.012495,
                   "stopTime": {
                     "arrivalTime": 41700,
@@ -419,7 +419,7 @@
               "blockStopTimes": [
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": -1,
+                  "blockSequence": 0,
                   "distanceAlongBlock": 95868.012495,
                   "stopTime": {
                     "arrivalTime": 44400,
@@ -434,7 +434,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 0,
+                  "blockSequence": 1,
                   "distanceAlongBlock": 97920.754874,
                   "stopTime": {
                     "arrivalTime": 44657,
@@ -449,7 +449,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 1,
+                  "blockSequence": 2,
                   "distanceAlongBlock": 99217.772414,
                   "stopTime": {
                     "arrivalTime": 44820,
@@ -464,7 +464,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 2,
+                  "blockSequence": 3,
                   "distanceAlongBlock": 104682.821909,
                   "stopTime": {
                     "arrivalTime": 45120,
@@ -479,7 +479,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 3,
+                  "blockSequence": 4,
                   "distanceAlongBlock": 115114.8855,
                   "stopTime": {
                     "arrivalTime": 45840,
@@ -494,7 +494,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 4,
+                  "blockSequence": 5,
                   "distanceAlongBlock": 122224.023853,
                   "stopTime": {
                     "arrivalTime": 46320,
@@ -509,7 +509,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 5,
+                  "blockSequence": 6,
                   "distanceAlongBlock": 126601.796089,
                   "stopTime": {
                     "arrivalTime": 46920,
@@ -524,7 +524,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 6,
+                  "blockSequence": 7,
                   "distanceAlongBlock": 127131.844864,
                   "stopTime": {
                     "arrivalTime": 47220,
@@ -539,7 +539,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 7,
+                  "blockSequence": 8,
                   "distanceAlongBlock": 130937.336301,
                   "stopTime": {
                     "arrivalTime": 47760,
@@ -554,7 +554,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 8,
+                  "blockSequence": 9,
                   "distanceAlongBlock": 134787.758028,
                   "stopTime": {
                     "arrivalTime": 48120,
@@ -569,7 +569,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 9,
+                  "blockSequence": 10,
                   "distanceAlongBlock": 140323.250165,
                   "stopTime": {
                     "arrivalTime": 48420,
@@ -584,7 +584,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 10,
+                  "blockSequence": 11,
                   "distanceAlongBlock": 141662.885651,
                   "stopTime": {
                     "arrivalTime": 48610,
@@ -599,7 +599,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 11,
+                  "blockSequence": 12,
                   "distanceAlongBlock": 143802.018743,
                   "stopTime": {
                     "arrivalTime": 48900,
@@ -621,7 +621,7 @@
               "blockStopTimes": [
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": -1,
+                  "blockSequence": 0,
                   "distanceAlongBlock": 143802.018743,
                   "stopTime": {
                     "arrivalTime": 62400,
@@ -636,7 +636,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 0,
+                  "blockSequence": 1,
                   "distanceAlongBlock": 145854.761122,
                   "stopTime": {
                     "arrivalTime": 62657,
@@ -651,7 +651,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 1,
+                  "blockSequence": 2,
                   "distanceAlongBlock": 147151.778662,
                   "stopTime": {
                     "arrivalTime": 62820,
@@ -666,7 +666,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 2,
+                  "blockSequence": 3,
                   "distanceAlongBlock": 152616.828157,
                   "stopTime": {
                     "arrivalTime": 63120,
@@ -681,7 +681,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 3,
+                  "blockSequence": 4,
                   "distanceAlongBlock": 163048.891748,
                   "stopTime": {
                     "arrivalTime": 63840,
@@ -696,7 +696,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 4,
+                  "blockSequence": 5,
                   "distanceAlongBlock": 170158.0301,
                   "stopTime": {
                     "arrivalTime": 64320,
@@ -711,7 +711,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 5,
+                  "blockSequence": 6,
                   "distanceAlongBlock": 174535.802337,
                   "stopTime": {
                     "arrivalTime": 64920,
@@ -726,7 +726,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 6,
+                  "blockSequence": 7,
                   "distanceAlongBlock": 175065.851111,
                   "stopTime": {
                     "arrivalTime": 65220,
@@ -741,7 +741,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 7,
+                  "blockSequence": 8,
                   "distanceAlongBlock": 178871.342548,
                   "stopTime": {
                     "arrivalTime": 65760,
@@ -756,7 +756,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 8,
+                  "blockSequence": 9,
                   "distanceAlongBlock": 182721.764276,
                   "stopTime": {
                     "arrivalTime": 66120,
@@ -771,7 +771,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 9,
+                  "blockSequence": 10,
                   "distanceAlongBlock": 188257.256413,
                   "stopTime": {
                     "arrivalTime": 66420,
@@ -786,7 +786,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 10,
+                  "blockSequence": 11,
                   "distanceAlongBlock": 189596.891899,
                   "stopTime": {
                     "arrivalTime": 66610,
@@ -801,7 +801,7 @@
                 },
                 {
                   "accumulatedSlackTime": 0,
-                  "blockSequence": 11,
+                  "blockSequence": 12,
                   "distanceAlongBlock": 191736.024991,
                   "stopTime": {
                     "arrivalTime": 66900,
