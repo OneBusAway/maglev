@@ -295,7 +295,7 @@ func TestStopsForLocationSortsByCombinedStopID(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	rebuildStopAgencyIndex(t, api)
+	rebuildStopIndexes(t, api)
 
 	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=2000", lat, lon)
 	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
@@ -390,8 +390,7 @@ func TestStopsForLocationReturnsParentStation(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	rebuildStopAgencyIndex(t, api)
-	rebuildStopRouteIndex(t, api)
+	rebuildStopIndexes(t, api)
 
 	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=100", lat, lon)
 	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
@@ -663,7 +662,7 @@ func TestStopsForLocationQueryTruncatesToMaxCount(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	rebuildStopAgencyIndex(t, api)
+	rebuildStopIndexes(t, api)
 
 	endpoint := fmt.Sprintf(
 		"/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=2000&query=%s&maxCount=1",
@@ -979,6 +978,52 @@ func TestStopsForLocationStopCodeFallback(t *testing.T) {
 	stop := model.Data.List[0]
 
 	assert.Equal(t, stopID, stop.Code, "stop_code should fall back to the raw stop entity id when stop_code is not defined in the feed")
+}
+
+// A stop without a stop_code can be found by the id it shows as its code, as in
+// Java's stop search index. A stop with a stop_code is found only by that code.
+func TestStopsForLocationQueryMatchesStopCodeFallback(t *testing.T) {
+	const lat, lon = "40.583321", "-122.426966"
+
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A1,Agency 1,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,A1,A1-R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"SVC1,1,1,1,1,1,1,1,20240101,20241231\n",
+		"stops.txt": "stop_id,stop_code,stop_name,stop_lat,stop_lon\n" +
+			"S1,,No Code Stop," + lat + "," + lon + "\n" +
+			"S2,C2,Coded Stop,40.584,-122.427\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"R1,SVC1,Trip1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"Trip1,12:00:00,12:00:00,S1,1\n" +
+			"Trip1,12:05:00,12:05:00,S2,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, mockClock, "stop-code-query.zip", files)
+
+	for _, tt := range []struct {
+		query   string
+		wantIDs []string
+	}{
+		{"S1", []string{"A1_S1"}}, // no stop_code: matched by its id
+		{"C2", []string{"A1_S2"}}, // matched by its stop_code
+		{"S2", nil},               // has a stop_code, so its id isn't searchable
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%s&lon=%s&query=%s", lat, lon, tt.query)
+			resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			var gotIDs []string
+			for _, stop := range model.Data.List {
+				gotIDs = append(gotIDs, stop.ID)
+			}
+			assert.Equal(t, tt.wantIDs, gotIDs)
+		})
+	}
 }
 
 func TestStopsForLocation_AgencyWithUnderscore(t *testing.T) {

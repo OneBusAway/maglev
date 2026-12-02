@@ -278,7 +278,10 @@ func (api *RestAPI) parentStationReferences(
 		return nil, nil, err
 	}
 
-	parentStops, routesByStop := api.stopReferences(ctx, parents, parentIDsByBareID)
+	parentStops, routesByStop, err := api.stopReferences(ctx, parents, parentIDsByBareID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build parent stop references: %w", err)
+	}
 	return parentStops, routesByStop, nil
 }
 
@@ -353,6 +356,7 @@ func (api *RestAPI) routeIDsByStop(
 	if err != nil {
 		return nil, err
 	}
+	utils.SortActiveRouteIDsForStopsRowsByName(rows)
 	for _, row := range rows {
 		collect(row.StopID, row.AgencyID, row.RouteID)
 	}
