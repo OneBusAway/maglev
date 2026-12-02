@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
@@ -2424,4 +2425,101 @@ func TestPluralArrivalsUseStopHeadsign(t *testing.T) {
 			assert.Equal(t, tt.wantHeadsign, arrivals[0].TripHeadsign)
 		})
 	}
+}
+
+func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
+	setupStopWithVehicleOccupancy := func(t *testing.T, occ *gtfsrt.VehiclePosition_OccupancyStatus) (*RestAPI, string, string, string) {
+		t.Helper()
+		api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+		t.Cleanup(api.Shutdown)
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		endpoint := arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		})
+		resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures)
+
+		target := model.Data.Entry.ArrivalsAndDepartures[0]
+		_, rawTripID, err := utils.ExtractAgencyIDAndCodeID(target.TripID)
+		require.NoError(t, err)
+		_, rawRouteID, err := utils.ExtractAgencyIDAndCodeID(target.RouteID)
+		require.NoError(t, err)
+
+		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
+			OccupancyStatus: occ,
+		})
+
+		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)
+	}
+
+	t.Run("reported occupancy is populated on plural arrival entries", func(t *testing.T) {
+		occ := gtfsrt.VehiclePosition_STANDING_ROOM_ONLY
+		api, targetTripID, lat, lon := setupStopWithVehicleOccupancy(t, &occ)
+
+		stopResp, stopModel := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		}))
+		require.Equal(t, http.StatusOK, stopResp.StatusCode)
+
+		var foundStop *models.ArrivalAndDeparture
+		for i := range stopModel.Data.Entry.ArrivalsAndDepartures {
+			if stopModel.Data.Entry.ArrivalsAndDepartures[i].TripID == targetTripID {
+				foundStop = &stopModel.Data.Entry.ArrivalsAndDepartures[i]
+				break
+			}
+		}
+		require.NotNil(t, foundStop)
+		require.NotNil(t, foundStop.TripStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundStop.TripStatus.OccupancyStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundStop.OccupancyStatus)
+
+		locEndpoint := "/api/where/arrivals-and-departures-for-location.json?" + url.Values{
+			"key":           {"TEST"},
+			"lat":           {lat},
+			"lon":           {lon},
+			"radius":        {"50"},
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		}.Encode()
+		locResp, locModel := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, locEndpoint)
+		require.Equal(t, http.StatusOK, locResp.StatusCode)
+
+		var foundLoc *models.ArrivalAndDeparture
+		for i := range locModel.Data.Entry.ArrivalsAndDepartures {
+			if locModel.Data.Entry.ArrivalsAndDepartures[i].TripID == targetTripID {
+				foundLoc = &locModel.Data.Entry.ArrivalsAndDepartures[i]
+				break
+			}
+		}
+		require.NotNil(t, foundLoc)
+		require.NotNil(t, foundLoc.TripStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundLoc.TripStatus.OccupancyStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundLoc.OccupancyStatus)
+	})
+
+	t.Run("omitted occupancy leaves plural arrival occupancyStatus empty", func(t *testing.T) {
+		api, targetTripID, _, _ := setupStopWithVehicleOccupancy(t, nil)
+
+		stopResp, stopModel := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		}))
+		require.Equal(t, http.StatusOK, stopResp.StatusCode)
+
+		var foundStop *models.ArrivalAndDeparture
+		for i := range stopModel.Data.Entry.ArrivalsAndDepartures {
+			if stopModel.Data.Entry.ArrivalsAndDepartures[i].TripID == targetTripID {
+				foundStop = &stopModel.Data.Entry.ArrivalsAndDepartures[i]
+				break
+			}
+		}
+		require.NotNil(t, foundStop)
+		require.NotNil(t, foundStop.TripStatus)
+		assert.Equal(t, "", foundStop.TripStatus.OccupancyStatus)
+		assert.Equal(t, "", foundStop.OccupancyStatus)
+	})
 }
