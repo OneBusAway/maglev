@@ -976,8 +976,10 @@ func reduceBySlack(deviation int, slack int64) int {
 
 // delayedStopTimeSeconds returns the scheduled stop-time in seconds since
 // service-date midnight, shifted by whatever real-time delay applies to that
-// stop visit. It reports false when the stop-time carries neither an arrival
-// nor a departure, which both callers skip.
+// stop visit. It reports false only for a negative time, which both callers skip.
+//
+// A stored 0 is 00:00:00. arrival_time and departure_time are NOT NULL, so
+// midnight is a real stop, not a missing one.
 //
 // NOTE: Intentionally prefers DepartureTime over ArrivalTime, unlike
 // utils.EffectiveStopTimeSeconds which prefers arrival. When per-stop delays
@@ -985,17 +987,21 @@ func reduceBySlack(deviation int, slack int64) int {
 // relevant metric for predicting when the vehicle leaves a stop.
 func delayedStopTimeSeconds(st *gtfsdb.StopTime, stopDelays StopDelays) (int64, bool) {
 	var stopTimeSeconds int64
+	fromDeparture := false
 	switch {
 	case st.DepartureTime > 0:
 		stopTimeSeconds = utils.NanosToSeconds(st.DepartureTime)
+		fromDeparture = true
 	case st.ArrivalTime > 0:
 		stopTimeSeconds = utils.NanosToSeconds(st.ArrivalTime)
+	case st.ArrivalTime == 0 && st.DepartureTime == 0:
+		fromDeparture = true
 	default:
 		return 0, false
 	}
 
 	if delayInfo, exists := stopDelays.For(st.StopID, st.StopSequence); exists {
-		if st.DepartureTime > 0 && delayInfo.DepartureDelay != 0 {
+		if fromDeparture && delayInfo.DepartureDelay != 0 {
 			stopTimeSeconds += delayInfo.DepartureDelay
 		} else if delayInfo.ArrivalDelay != 0 {
 			stopTimeSeconds += delayInfo.ArrivalDelay
