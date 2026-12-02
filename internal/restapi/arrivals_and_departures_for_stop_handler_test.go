@@ -2354,3 +2354,74 @@ func TestArrivalsAndDeparturesForStopHandler_NearbyStopsAreReferenced(t *testing
 	assert.True(t, referencedRoutes[testdata.Route15.ID],
 		"route %s must resolve in references.routes", testdata.Route15.ID)
 }
+
+// TestPluralArrivalsUseStopHeadsign verifies both plural arrivals endpoints
+// report the stop_time's stop_headsign when set, and fall back to the trip
+// headsign when that stop_time leaves it blank.
+func TestPluralArrivalsUseStopHeadsign(t *testing.T) {
+	// freq-normal-trip's trips.txt headsign is "Normal Trip"; give it a
+	// stop_headsign at stop B only.
+	files := frequencyFixtureFiles()
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign\n" +
+		freqNormalTripD + ",08:00:00,08:00:00," + freqStopAID + ",1,\n" +
+		freqNormalTripD + ",08:15:00,08:15:00," + freqStopBID + ",2,Central Station\n"
+	delete(files, "frequencies.txt")
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(frequencyFixtureClock), "plural-stop-headsign.zip", files)
+	defer api.Shutdown()
+
+	queryTime := fmt.Sprintf("%d", frequencyFixtureClock.UnixMilli())
+	tests := []struct {
+		name         string
+		stopCode     string
+		lat          string
+		lon          string
+		wantHeadsign string
+	}{
+		{
+			name:         "blank stop_headsign falls back to trip headsign",
+			stopCode:     freqStopAID,
+			lat:          "37.7749",
+			lon:          "-122.4194",
+			wantHeadsign: "Normal Trip",
+		},
+		{
+			name:         "stop_headsign overrides trip headsign",
+			stopCode:     freqStopBID,
+			lat:          "37.7849",
+			lon:          "-122.4094",
+			wantHeadsign: "Central Station",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run("for-stop/"+tt.name, func(t *testing.T) {
+			endpoint := arrivalsAndDeparturesURL(utils.FormCombinedID(freqAgencyID, tt.stopCode), url.Values{
+				"time":         {queryTime},
+				"minutesAfter": {"30"},
+			})
+			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			arrivals := model.Data.Entry.ArrivalsAndDepartures
+			require.Len(t, arrivals, 1)
+			assert.Equal(t, tt.wantHeadsign, arrivals[0].TripHeadsign)
+		})
+
+		t.Run("for-location/"+tt.name, func(t *testing.T) {
+			endpoint := "/api/where/arrivals-and-departures-for-location.json?" + url.Values{
+				"key":          {"TEST"},
+				"lat":          {tt.lat},
+				"lon":          {tt.lon},
+				"radius":       {"50"},
+				"time":         {queryTime},
+				"minutesAfter": {"30"},
+			}.Encode()
+			resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, endpoint)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			arrivals := model.Data.Entry.ArrivalsAndDepartures
+			require.Len(t, arrivals, 1)
+			assert.Equal(t, tt.wantHeadsign, arrivals[0].TripHeadsign)
+		})
+	}
+}
