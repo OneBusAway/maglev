@@ -67,8 +67,11 @@ func (g *shapeCacheGeneration) store(shapeID string, shape CachedShape) {
 
 // ShapesByID returns the points and distances of each shape, keyed by shape
 // ID. A shape with no points is absent, and empty or repeated IDs are ignored.
-// Shapes are read from the database once per import and shared after that;
-// a failed read is returned and leaves nothing cached.
+// Shapes are read from the database on their first lookup after an import and
+// shared after that; a failed read is returned and leaves nothing cached.
+// Lookups that miss the same shape at the same time each read it and store
+// the same rows: misses are rare enough that coordinating them is not worth
+// the lock.
 func (manager *Manager) ShapesByID(ctx context.Context, shapeIDs []string) (map[string]CachedShape, error) {
 	// Load the generation once: a read that overlaps an import then stores
 	// into the generation it began with, which the import has retired.

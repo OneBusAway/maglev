@@ -923,10 +923,9 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 }
 
 // loadBlockShapes returns each trip's shape keyed by trip ID; a trip with no
-// shape is absent. Block-mates usually run the same few shapes, and every
-// shape is read and measured once per import by the GTFS manager, so the
-// slices are shared across trips and requests and must be treated as
-// read-only.
+// shape is absent. Block-mates usually run the same few shapes, and the GTFS
+// manager caches each shape's points and distances per import, so the slices
+// are shared across trips and requests and must be treated as read-only.
 //
 // Shape errors are non-fatal: emitBlockStops falls back to haversine, still
 // correct just less precise. Real DB errors are logged so an operator sees
