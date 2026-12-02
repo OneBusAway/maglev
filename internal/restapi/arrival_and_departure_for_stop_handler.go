@@ -162,7 +162,8 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		}
 	}
 
-	if params.ServiceDate == nil {
+	_, exists := fieldErrors["serviceDate"]
+	if params.ServiceDate == nil && !exists {
 		fieldErrors["serviceDate"] = []string{"missingRequiredField"}
 	}
 
