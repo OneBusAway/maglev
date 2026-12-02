@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -40,31 +41,24 @@ type stopArrivalsInput struct {
 // stops reference, so a caller looping over several stops builds a single
 // deduplicated references block. Construct it with newArrivalsAccumulator.
 type arrivalsAccumulator struct {
-	trips      map[string]*gtfsdb.Trip
-	routes     map[string]*gtfsdb.Route
-	stopIDs    map[string]bool
-	situations *situationCollector
-
-	// alertAgencyID is the fallback agency the single-stop handler passes to
-	// situations.add for the stop-level alert lookup. It starts as that
-	// handler's primary agency and, only when that is empty, adopts the first
-	// route agency seen. A multi-stop caller must not rely on this field —
-	// it is single-caller by design and must pass a per-stop agency ID to
-	// situations.add directly instead.
-	alertAgencyID string
+	trips       map[string]*gtfsdb.Trip
+	routes      map[string]*gtfsdb.Route
+	stopIDs     map[string]bool
+	statusStops map[string]statusStopReference
+	situations  *situationCollector
 
 	// deviationSamples lets arrivals on the same block share the deviation
 	// samples the schedule-deviation fallback builds.
 	deviationSamples deviationSampleCache
 }
 
-func newArrivalsAccumulator(primaryAgencyID string) *arrivalsAccumulator {
+func newArrivalsAccumulator() *arrivalsAccumulator {
 	return &arrivalsAccumulator{
 		trips:            make(map[string]*gtfsdb.Trip),
 		routes:           make(map[string]*gtfsdb.Route),
 		stopIDs:          make(map[string]bool),
+		statusStops:      make(map[string]statusStopReference),
 		situations:       newSituationCollector(),
-		alertAgencyID:    primaryAgencyID,
 		deviationSamples: deviationSampleCache{},
 	}
 }
@@ -137,12 +131,7 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			continue
 		}
 
-		rCopy := route
-		acc.routes[route.ID] = &rCopy
-		tCopy := trip
-		acc.trips[trip.ID] = &tCopy
-
-		arrival := api.buildArrival(ctx, arrivalInput{
+		row := arrivalInput{
 			stopTime:         st,
 			route:            route,
 			serviceDate:      ast.ServiceDate,
@@ -153,7 +142,17 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			totalStopsInTrip: lookups.tripStops.stopCounts[st.TripID],
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
-		}, acc)
+		}
+		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		if arrival == nil {
+			continue
+		}
+
+		rCopy := route
+		acc.routes[route.ID] = &rCopy
+		tCopy := trip
+		acc.trips[trip.ID] = &tCopy
+		api.attachTripStatus(ctx, arrival, row, vehicle, acc)
 
 		result.Arrivals = append(result.Arrivals, *arrival)
 	}
@@ -349,7 +348,7 @@ func (api *RestAPI) stopTimesForGroupServiceDay(
 	serviceStart := serviceDate.Start(agencyLoc)
 	serviceDateStr := serviceDate.String()
 
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDateStr)
+	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDateStr)
 	if err != nil {
 		return nil, fmt.Errorf("query active service IDs for %s: %w", serviceDateStr, err)
 	}
@@ -551,9 +550,43 @@ func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsd
 			return ctx.Err()
 		}
 		agencyID := agencies.agencyIDFor(stop.ID)
-		situations.add(api.GtfsManager.GetAlertsForStop(stop.ID, agencyID), agencyID)
+		situations.add(api.GtfsManager.GetAlertsForStop(stop.ID, agencyID), api.GtfsManager.FirstStaticAgencyID())
 	}
 	return nil
+}
+
+// addRouteAlertsForStops records alerts for every route that serves one of
+// stopCodes, which are bare GTFS stop ids. Agency and route ids stay in
+// separate columns: an agency id can contain an underscore, so the combined
+// agency_code form is not split back apart. Alerts are indexed by the bare
+// route id.
+func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []string, situations *situationCollector) error {
+	if len(stopCodes) == 0 {
+		return nil
+	}
+
+	rows, err := utils.QueryInBatches(ctx, stopCodes, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
+	if err != nil {
+		return err
+	}
+
+	seen := make(map[routeAlertKey]struct{})
+	for _, row := range rows {
+		key := routeAlertKey{agencyID: row.AgencyID, routeID: row.ID}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		situations.add(api.GtfsManager.GetAlertsForRoute(row.ID), api.GtfsManager.FirstStaticAgencyID())
+	}
+	return nil
+}
+
+// routeAlertKey is one route serving a requested stop. The same route is
+// returned once per stop it serves, and only the first copy is recorded.
+type routeAlertKey struct {
+	agencyID string
+	routeID  string
 }
 
 // agencyGroup is one timezone-shared set of stops: a single query instant,
@@ -673,7 +706,7 @@ func (api *RestAPI) activeServicesForDate(ctx context.Context, serviceDateStr st
 		return set, nil
 	}
 
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDateStr)
+	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDateStr)
 	if err != nil {
 		if dayOffset == 0 {
 			return nil, fmt.Errorf("query active service IDs for %s: %w", serviceDateStr, err)
@@ -719,11 +752,6 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			continue
 		}
 
-		rCopy := route
-		acc.routes[route.ID] = &rCopy
-		tCopy := trip
-		acc.trips[trip.ID] = &tCopy
-
 		row := arrivalInput{
 			stopTime:         st,
 			route:            route,
@@ -737,6 +765,14 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			freqMap:          lookups.frequencies,
 		}
 		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		if arrival == nil {
+			continue
+		}
+
+		rCopy := route
+		acc.routes[route.ID] = &rCopy
+		tCopy := trip
+		acc.trips[trip.ID] = &tCopy
 		arrivals = append(arrivals, statusPendingArrival{
 			arrival: *arrival,
 			input:   row,
@@ -770,7 +806,7 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 	if inRange(arrival) || inRange(departure) {
 		return true
 	}
-	predictedArrival, predictedDeparture, predicted := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence), arrival, departure)
+	predictedArrival, predictedDeparture, predicted := api.getPredictedTimes(ctx, ast.TripID, ast.ServiceDate.Midnight(location), ast.StopID, int64(ast.StopSequence), arrival, departure)
 	return predicted && (inRange(predictedArrival) || inRange(predictedDeparture))
 }
 
@@ -941,7 +977,7 @@ func (api *RestAPI) buildTripStopIndex(ctx context.Context, tripIDs []string) (t
 	return idx, nil
 }
 
-// arrivalInput carries the per-row values buildArrival needs. Grouped into a
+// arrivalInput carries the per-row values an arrival is built from. Grouped into a
 // struct because several are same-typed strings and times that would be
 // indistinguishable as positional arguments.
 type arrivalInput struct {
@@ -957,21 +993,13 @@ type arrivalInput struct {
 	freqMap          map[string][]gtfsdb.Frequency
 }
 
-// buildArrival turns one matched stop_time into an ArrivalAndDeparture,
-// resolving its real-time prediction and trip status along the way.
-//
-// The per-stop handler wants both halves immediately. The location handler
-// uses buildScheduledArrival on its own so it can drop rows before the status
-// half.
-func (api *RestAPI) buildArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) *models.ArrivalAndDeparture {
-	arrival, vehicle := api.buildScheduledArrival(ctx, in, acc)
-	api.attachTripStatus(ctx, arrival, in, vehicle, acc)
-	return arrival
-}
-
 // buildScheduledArrival fills the schedule, prediction and vehicle fields an
-// arrival needs in order to be sorted and trimmed. Trip status stays empty.
-// The vehicle is returned so a later attachTripStatus does not look it up again.
+// arrival needs in order to be sorted and trimmed. Trip status stays empty, for
+// attachTripStatus to fill. The vehicle is returned so attachTripStatus does not
+// look it up again.
+//
+// A canceled trip's arrival is nil: Java hides it by default (hideCanceledTrips,
+// ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
 func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
 	st := in.stopTime
 	route := in.route
@@ -985,7 +1013,10 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
 	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
 	// unchanged; the combined form is an output-only concern.
-	vehicle := api.GtfsManager.GetVehicleForTrip(ctx, st.TripID)
+	vehicle := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
+		return nil, nil
+	}
 	vehicleID := api.combinedVehicleID(ctx, vehicle, route.AgencyID, st.TripID)
 
 	// The raw feed stop_sequence, not in.stopPosition: GTFS-RT
@@ -996,6 +1027,7 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	predictedArrivalTime, predictedDepartureTime, predicted := api.getPredictedTimes(
 		ctx,
 		st.TripID,
+		in.serviceDate.Midnight(in.location),
 		in.stopCode,
 		int64(st.StopSequence),
 		scheduledArrivalTime,
@@ -1004,16 +1036,14 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 
-	if acc.alertAgencyID == "" && route.AgencyID != "" {
-		acc.alertAgencyID = route.AgencyID
-	}
+	tripHeadsignAtStop := nulls.StringOrNonEmpty(st.StopHeadsign, nulls.StringOrEmpty(st.TripHeadsign))
 
 	arrival := models.NewArrivalAndDeparture(
 		utils.FormCombinedID(route.AgencyID, route.ID),  // routeID
 		nulls.StringOrEmpty(route.ShortName),            // routeShortName
 		nulls.StringOrEmpty(route.LongName),             // routeLongName
 		utils.FormCombinedID(route.AgencyID, st.TripID), // tripID
-		nulls.StringOrEmpty(st.TripHeadsign),            // tripHeadsign
+		tripHeadsignAtStop,                              // tripHeadsign
 		in.stopID,                                       // stopID
 		vehicleID,                                       // vehicleID
 		serviceStart,                                    // serviceDate
@@ -1052,6 +1082,7 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 	api.applyTripStatusPrediction(ctx, arrival, tripStatus, statusExtras, in, acc.deviationSamples)
 
 	arrival.TripStatus = tripStatus
+	applyVehicleRecordUpdateTime(arrival, tripStatus, statusExtras)
 	arrival.DistanceFromStop = distanceFromStop
 	arrival.NumberOfStopsAway = numberOfStopsAway
 	// Already computed by BuildTripStatus; reuse rather than redoing the block
@@ -1117,8 +1148,8 @@ func startTripStatusAtServiceStart(status *models.TripStatus, freqMap map[string
 	status.Frequency = &converted
 }
 
-// combinedVehicleID renders a vehicle's ID in the combined {agency}_{id} form
-// the spec requires, or empty when the trip has no vehicle assigned.
+// combinedVehicleID renders a vehicle's ID for an arrival: see responseVehicleID.
+// It is empty when the trip has no vehicle assigned.
 func (api *RestAPI) combinedVehicleID(ctx context.Context, vehicle *gtfs.Vehicle, agencyID, tripID string) string {
 	if vehicle == nil || vehicle.Trip == nil {
 		return ""
@@ -1128,7 +1159,7 @@ func (api *RestAPI) combinedVehicleID(ctx context.Context, vehicle *gtfs.Vehicle
 		reqLogger.Warn("vehicle with nil ID descriptor found for trip", "tripID", tripID)
 		return ""
 	}
-	return utils.FormCombinedID(agencyID, vehicle.ID.ID)
+	return responseVehicleID(agencyID, vehicle)
 }
 
 // tripStatusForArrival builds the trip status attached to every arrival, along
@@ -1146,9 +1177,9 @@ func (api *RestAPI) tripStatusForArrival(
 	reqLogger := logging.ForComponent(ctx, "http_server")
 	st := in.stopTime
 
-	// The vehicle is passed through rather than left nil so BuildTripStatus
-	// does not repeat the GetVehicleForTrip lookup the caller already did.
-	status, extras, err := api.BuildTripStatus(ctx, in.route.AgencyID, st.TripID, vehicle, in.serviceDate.Midnight(in.location), in.queryTime, in.freqMap)
+	// The caller already looked up the vehicle, so a nil one means there is none:
+	// this does not repeat that lookup for every arrival row.
+	status, extras, err := api.buildTripStatusForVehicle(ctx, in.route.AgencyID, st.TripID, vehicle, in.serviceDate.Midnight(in.location), in.queryTime, in.freqMap)
 	if err != nil {
 		reqLogger.Warn("BuildTripStatus failed for arrival",
 			"tripID", st.TripID, "error", err)
@@ -1161,7 +1192,7 @@ func (api *RestAPI) tripStatusForArrival(
 	}
 	startTripStatusAtServiceStart(status, in.freqMap, st.TripID, in.serviceDate.Start(in.location), in.queryTime)
 
-	api.recordTripStatusReferences(ctx, status, st.TripID, acc)
+	api.recordTripStatusReferences(ctx, status, in.route.AgencyID, st.TripID, acc)
 
 	// Reuse the snapshot BuildTripStatus already computed for this trip.
 	// BuildTripStatus applies the same schedule-deviation shift internally,
@@ -1178,27 +1209,41 @@ func (api *RestAPI) tripStatusForArrival(
 	return status, extras, distanceFromStop, numberOfStopsAway
 }
 
+// extractBareEntityID strips the agency prefix used to produce the ID.
+func extractBareEntityID(combinedID, agencyID string) string {
+	if agencyID != "" {
+		if bareID, ok := strings.CutPrefix(combinedID, agencyID+"_"); ok {
+			return bareID
+		}
+	}
+	return ""
+}
+
+type statusStopReference struct {
+	stopID   string
+	agencyID string
+}
+
+// A shared stop can appear under more than one route agency in trip status.
+func recordStatusStop(acc *arrivalsAccumulator, combinedStopID, agencyID string) {
+	if stopID := extractBareEntityID(combinedStopID, agencyID); stopID != "" {
+		acc.statusStops[combinedStopID] = statusStopReference{stopID: stopID, agencyID: agencyID}
+	}
+}
+
 // recordTripStatusReferences pulls the stops and the reassigned active trip that
 // a trip status points at into the references accumulator, so every ID the
 // arrival emits resolves in the response.
-func (api *RestAPI) recordTripStatusReferences(ctx context.Context, status *models.TripStatus, scheduledTripID string, acc *arrivalsAccumulator) {
+func (api *RestAPI) recordTripStatusReferences(ctx context.Context, status *models.TripStatus, agencyID, scheduledTripID string, acc *arrivalsAccumulator) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	if status.NextStop != "" {
-		if _, nextStopID, err := utils.ExtractAgencyIDAndCodeID(status.NextStop); err == nil {
-			acc.stopIDs[nextStopID] = true
-		}
-	}
-	if status.ClosestStop != "" {
-		if _, closestStopID, err := utils.ExtractAgencyIDAndCodeID(status.ClosestStop); err == nil {
-			acc.stopIDs[closestStopID] = true
-		}
-	}
+	recordStatusStop(acc, status.NextStop, agencyID)
+	recordStatusStop(acc, status.ClosestStop, agencyID)
 
 	if status.ActiveTripID == "" {
 		return
 	}
-	_, activeTripID, err := utils.ExtractAgencyIDAndCodeID(status.ActiveTripID)
-	if err != nil || activeTripID == scheduledTripID {
+	activeTripID := extractBareEntityID(status.ActiveTripID, agencyID)
+	if activeTripID == "" || activeTripID == scheduledTripID {
 		return
 	}
 	if _, exists := acc.trips[activeTripID]; exists {
@@ -1300,14 +1345,41 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 	}
 }
 
+func resolveStopAgency(stopID string, stopAgencies map[string]string, fallbackAgencyID string) string {
+	if agencyID := stopAgencies[stopID]; agencyID != "" {
+		return agencyID
+	}
+	return fallbackAgencyID
+}
+
+func stopReferenceAgencies(in arrivalsReferencesInput, acc *arrivalsAccumulator) map[string][]string {
+	agenciesByStop := make(map[string][]string, len(acc.stopIDs))
+	canonicalIDs := make(map[string]struct{}, len(acc.stopIDs))
+	for stopID := range acc.stopIDs {
+		agencyID := resolveStopAgency(stopID, in.stopAgencies, in.fallbackAgencyID)
+		agenciesByStop[stopID] = []string{agencyID}
+		canonicalIDs[utils.FormCombinedID(agencyID, stopID)] = struct{}{}
+	}
+	// Different agency and stop pairs can serialize to the same ID.
+	// Keep the canonical stop when an alias collides with its ID.
+	for combinedID, ref := range acc.statusStops {
+		if _, exists := canonicalIDs[combinedID]; !exists {
+			agenciesByStop[ref.stopID] = append(agenciesByStop[ref.stopID], ref.agencyID)
+		}
+	}
+	return agenciesByStop
+}
+
 func (api *RestAPI) appendStopReferences(ctx context.Context, references *models.ReferencesModel, in arrivalsReferencesInput, acc *arrivalsAccumulator) error {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	stopsByID, routesByStop, err := api.loadStopReferenceData(ctx, slices.Collect(maps.Keys(acc.stopIDs)))
+	agenciesByStop := stopReferenceAgencies(in, acc)
+	stopsByID, routesByStop, err := api.loadStopReferenceData(ctx, slices.Collect(maps.Keys(agenciesByStop)))
 	if err != nil {
 		return err
 	}
 
-	for stopID := range acc.stopIDs {
+	agenciesByReferenceID := make(map[string]string)
+	for stopID, agencyIDs := range agenciesByStop {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1319,28 +1391,28 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 		}
 
 		combinedRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
-
-		stopAgencyID := in.fallbackAgencyID
-		if agencyID, ok := in.stopAgencies[stopID]; ok && agencyID != "" {
-			stopAgencyID = agencyID
-		}
-
-		references.Stops = append(references.Stops, models.Stop{
-			ID:                 utils.FormCombinedID(stopAgencyID, stopData.ID),
+		stop := models.Stop{
 			Name:               nulls.StringOrEmpty(stopData.Name),
 			Lat:                stopData.Lat,
 			Lon:                stopData.Lon,
 			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
-			Parent:             parentStationID(stopAgencyID, stopData),
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			RouteIDs:           combinedRouteIDs,
 			StaticRouteIDs:     combinedRouteIDs,
-		})
+		}
+		for _, agencyID := range agencyIDs {
+			stop.ID = utils.FormCombinedID(agencyID, stopID)
+			stop.Parent = parentStationID(agencyID, stopData)
+			if stop.Parent != "" {
+				agenciesByReferenceID[stop.ID] = agencyID
+			}
+			references.Stops = append(references.Stops, stop)
+		}
 	}
 
-	added, parentRoutes, err := api.missingParentStops(ctx, references.Stops)
+	added, parentRoutes, err := api.missingParentStopsWithAgencies(ctx, references.Stops, agenciesByReferenceID)
 	if err != nil {
 		reqLogger.Warn("failed to resolve parent stops", slog.Any("error", err))
 		return nil
@@ -1381,6 +1453,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 		reqLogger.Warn("failed to batch fetch routes for stop references", slog.Any("error", err))
 		return stopsByID, routesByStop, nil
 	}
+	utils.SortRoutesForStopsRowsByName(routeRows)
 	for _, row := range routeRows {
 		routesByStop[row.StopID] = append(routesByStop[row.StopID], row)
 	}
