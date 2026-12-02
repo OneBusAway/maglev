@@ -1495,6 +1495,17 @@ type alertEntitySeen struct {
 	tripStop  map[tripStopKey]bool
 }
 
+// appendAlertOnce records feedAlert under key in bucket the first time that
+// key appears for the current alert. Later entities that reuse the key are
+// skipped so the same alert is not appended twice.
+func appendAlertOnce[K comparable](bucket map[K][]FeedAlert, seen map[K]bool, key K, feedAlert FeedAlert) {
+	if seen[key] {
+		return
+	}
+	seen[key] = true
+	bucket[key] = append(bucket[key], feedAlert)
+}
+
 // indexAlertEntity files one informed entity into the alert index. A trip_id is
 // the only trip key arrivals look up. go-gtfs also keeps a Trip descriptor with
 // an empty ID when route, direction, and start time/date identify a trip;
@@ -1505,27 +1516,17 @@ func indexAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInf
 	// skips combined selectors, and getServiceAlertsForStopCall resolves them
 	// via the trip+stop index instead.
 	if hasTripID && entity.StopID != nil {
-		key := tripStopKey{tripID: entity.TripID.ID, stopID: *entity.StopID}
-		if !seen.tripStop[key] {
-			seen.tripStop[key] = true
-			idx.byTripStop[key] = append(idx.byTripStop[key], feedAlert)
-		}
-	} else if entity.TripID != nil && entity.StopID == nil && !seen.trip[entity.TripID.ID] {
-		seen.trip[entity.TripID.ID] = true
-		idx.byTrip[entity.TripID.ID] = append(idx.byTrip[entity.TripID.ID], feedAlert)
+		appendAlertOnce(idx.byTripStop, seen.tripStop, tripStopKey{tripID: entity.TripID.ID, stopID: *entity.StopID}, feedAlert)
+	} else if entity.TripID != nil && entity.StopID == nil {
+		appendAlertOnce(idx.byTrip, seen.trip, entity.TripID.ID, feedAlert)
 	}
 	// Route-wide only when there is no stop or trip restriction. Route+stop
 	// (no trip) goes to byRouteStop; Java's AffectsRouteKeyFactory skips it.
-	if entity.RouteID != nil && entity.StopID == nil && entity.TripID == nil && !seen.route[*entity.RouteID] {
-		seen.route[*entity.RouteID] = true
-		idx.byRoute[*entity.RouteID] = append(idx.byRoute[*entity.RouteID], feedAlert)
+	if entity.RouteID != nil && entity.StopID == nil && entity.TripID == nil {
+		appendAlertOnce(idx.byRoute, seen.route, *entity.RouteID, feedAlert)
 	}
 	if entity.RouteID != nil && entity.StopID != nil && entity.TripID == nil {
-		key := routeStopKey{routeID: *entity.RouteID, stopID: *entity.StopID}
-		if !seen.routeStop[key] {
-			seen.routeStop[key] = true
-			idx.byRouteStop[key] = append(idx.byRouteStop[key], feedAlert)
-		}
+		appendAlertOnce(idx.byRouteStop, seen.routeStop, routeStopKey{routeID: *entity.RouteID, stopID: *entity.StopID}, feedAlert)
 	}
 	// Agency-wide only: no route, trip, or stop. {agencyId+stopId} is
 	// stop-specific and filed in byStop, matching AffectsAgencyKeyFactory.
@@ -1533,9 +1534,8 @@ func indexAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInf
 		entity.RouteID == nil &&
 		entity.TripID == nil &&
 		entity.StopID == nil
-	if isAgencyWide && !seen.agency[*entity.AgencyID] {
-		seen.agency[*entity.AgencyID] = true
-		idx.byAgency[*entity.AgencyID] = append(idx.byAgency[*entity.AgencyID], feedAlert)
+	if isAgencyWide {
+		appendAlertOnce(idx.byAgency, seen.agency, *entity.AgencyID, feedAlert)
 	}
 	// Pure stop (and agency+stop): no route and no resolvable trip.
 	// A Trip descriptor with an empty trip_id still names the stop, so it
@@ -1543,9 +1543,8 @@ func indexAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInf
 	unresolvedTrip := entity.TripID != nil && entity.TripID.ID == ""
 	isStopOnly := entity.StopID != nil &&
 		(unresolvedTrip || (entity.RouteID == nil && entity.TripID == nil))
-	if isStopOnly && !seen.stop[*entity.StopID] {
-		seen.stop[*entity.StopID] = true
-		idx.byStop[*entity.StopID] = append(idx.byStop[*entity.StopID], feedAlert)
+	if isStopOnly {
+		appendAlertOnce(idx.byStop, seen.stop, *entity.StopID, feedAlert)
 	}
 }
 
