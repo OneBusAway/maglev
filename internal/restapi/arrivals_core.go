@@ -1036,12 +1036,14 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 
+	tripHeadsignAtStop := nulls.StringOrNonEmpty(st.StopHeadsign, nulls.StringOrEmpty(st.TripHeadsign))
+
 	arrival := models.NewArrivalAndDeparture(
 		utils.FormCombinedID(route.AgencyID, route.ID),  // routeID
 		nulls.StringOrEmpty(route.ShortName),            // routeShortName
 		nulls.StringOrEmpty(route.LongName),             // routeLongName
 		utils.FormCombinedID(route.AgencyID, st.TripID), // tripID
-		nulls.StringOrEmpty(st.TripHeadsign),            // tripHeadsign
+		tripHeadsignAtStop,                              // tripHeadsign
 		in.stopID,                                       // stopID
 		vehicleID,                                       // vehicleID
 		serviceStart,                                    // serviceDate
