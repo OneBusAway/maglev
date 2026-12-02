@@ -81,15 +81,7 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 		params.TripID = tripIDStr
 	}
 
-	// Validate serviceDate
-	if serviceDateStr := r.URL.Query().Get("serviceDate"); serviceDateStr != "" {
-		if serviceDateMs, ok := utils.ParseEpochMillis(serviceDateStr); ok {
-			serviceDate := time.UnixMilli(serviceDateMs)
-			params.ServiceDate = &serviceDate
-		} else {
-			fieldErrors["serviceDate"] = []string{"must be a valid Unix timestamp in milliseconds"}
-		}
-	}
+	params.ServiceDate = parseServiceDateField(r.URL.Query(), resolveLocation(loc...), fieldErrors)
 
 	// Optional vehicleId parameter
 	if vehicleIDStr := r.URL.Query().Get("vehicleId"); vehicleIDStr != "" {
@@ -150,6 +142,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// Capture parsing errors (syntax validation only — localization happens below
 	// once we know the agency timezone).
 	params, fieldErrors := parseArrivalAndDepartureParams(r)
+	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
@@ -192,16 +185,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		return
 	}
 
-	// Localize serviceDate and time to the agency's timezone now that we know it.
-	// This ensures Year()/Month()/Day()/Format() extract the correct local date.
+	// Interpret a timezone-less query time in the stop agency's timezone.
 	loc, err := loadAgencyLocation(stopAgency.ID, stopAgency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
-	}
-	if params.ServiceDate != nil {
-		localized := params.ServiceDate.In(loc)
-		params.ServiceDate = &localized
 	}
 	if params.TimeParam != "" {
 		resolved := utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
@@ -221,7 +209,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	// If the trip belongs to an agency with a different timezone than the stop's agency,
-	// localize serviceDate and time in the trip's agency timezone so scheduled times match.
+	// use the trip agency's timezone to compute its schedule.
 	// A lookup failure here must not silently fall back to the stop agency's timezone:
 	// that returns 200 with times computed from the wrong midnight.
 	if route.AgencyID != "" && route.AgencyID != stopAgency.ID {
@@ -236,10 +224,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			return
 		}
 		loc = tripLoc
-		if params.ServiceDate != nil {
-			localized := params.ServiceDate.In(loc)
-			params.ServiceDate = &localized
-		}
 		if params.Time != nil {
 			localized := params.Time.In(loc)
 			params.Time = &localized
@@ -257,8 +241,24 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		currentTime = api.Clock.Now().In(loc)
 	}
 
+	// Interpret the validated calendar date at trip-local midnight. Converting
+	// the initial UTC parse to loc could put it on the previous service day.
+	params.ServiceDate = parseServiceDateField(r.URL.Query(), loc, fieldErrors)
+	if len(fieldErrors) > 0 {
+		api.validationErrorResponse(w, r, fieldErrors)
+		return
+	}
 	serviceDate := servicedate.FromInstant(*params.ServiceDate, loc)
 	serviceMidnight := serviceDate.Midnight(loc)
+	active, err := api.serviceActiveOn(ctx, trip.ServiceID, serviceMidnight)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
+	if !active {
+		api.sendNotFound(w, r)
+		return
+	}
 	serviceStart := serviceDate.Start(loc)
 
 	orderedStopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
@@ -300,10 +300,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		numberOfStopsAway int
 	)
 
-	// If vehicleId is provided, validate it matches the trip
+	// If vehicleId is provided, validate it matches the trip's block instance:
+	// the plural endpoint reports a vehicle that is still on an earlier trip.
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight, positionOnBlockInstance)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -390,12 +391,14 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 	situationIDs, situationRefs := api.situationsFromRefs(ctx, statusExtras.situations)
 
+	tripHeadsignAtStop := nulls.StringOrNonEmpty(matchedStopTime.StopHeadsign, nulls.StringOrEmpty(trip.TripHeadsign))
+
 	arrival := models.NewArrivalAndDeparture(
 		utils.FormCombinedID(route.AgencyID, route.ID), // routeID
 		nulls.StringOrEmpty(route.ShortName),           // routeShortName
 		nulls.StringOrEmpty(route.LongName),            // routeLongName
 		utils.FormCombinedID(route.AgencyID, tripID),   // tripID
-		nulls.StringOrEmpty(trip.TripHeadsign),         // tripHeadsign
+		tripHeadsignAtStop,                             // tripHeadsign
 		stopID,                                         // stopID
 		vehicleID,                                      // vehicleID
 		serviceStart,                                   // serviceDate
@@ -600,6 +603,10 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	references.Routes = utils.MapValues(routeRefs)
 
 	references.Situations = append(references.Situations, situationRefs...)
+
+	if !includeReferences {
+		references = models.NewEmptyReferences()
+	}
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)

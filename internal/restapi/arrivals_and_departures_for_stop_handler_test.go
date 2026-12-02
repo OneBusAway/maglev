@@ -678,7 +678,7 @@ func TestParseArrivalsAndDeparturesParams_InvalidValues(t *testing.T) {
 func TestArrivalsAndDeparturesForStopHandlerWithInvalidParams(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
-	api.rateLimiter = NewRateLimitMiddleware(100, time.Second, nil)
+	api.rateLimiter = NewRateLimitMiddleware(100, time.Second, nil, api.Clock)
 
 	tests := []struct {
 		name   string
@@ -790,6 +790,92 @@ func TestArrivalsAndDeparturesForStopHandler_MultiAgency_Regression(t *testing.T
 		}
 	}
 	assert.True(t, foundRoute, "references.routes should contain the correctly prefixed route")
+}
+
+func TestArrivalsAndDeparturesForStopHandler_MultiAgencyStatusStopReferences(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, loc))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+
+	ctx := context.Background()
+	queries := api.GtfsManager.GtfsDB.Queries
+
+	const (
+		agencyA   = "AgencyStatusA"
+		stopID    = "MultiAgencyStatusStop"
+		agencyB   = "AgencyStatusB"
+		nextStopB = "StopStatusBNext"
+		routeBID  = "RouteStatusB"
+		tripBID   = "TripStatusB"
+		serviceID = "serviceStatus1"
+	)
+	_, err = queries.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID: agencyA, Name: "Transit Agency A", Url: "http://agency-a.com", Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: stopID, Name: nulls.String("Shared Transit Center"),
+		Lat: 47.6062, Lon: -122.3321,
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: nextStopB, Name: nulls.String("Agency B Next Stop"),
+		Lat: 47.6162, Lon: -122.3321,
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID: agencyB, Name: "Transit Agency B", Url: "http://agency-b.com", Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+		ID: routeBID, AgencyID: agencyB,
+		ShortName: nulls.String("B-Line"),
+		LongName:  nulls.String("Agency B Express"),
+		Type:      3,
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+		ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+		StartDate: "20000101", EndDate: "20301231",
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripBID, RouteID: routeBID, ServiceID: serviceID,
+		TripHeadsign: nulls.String("Downtown"),
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripBID, StopID: stopID, StopSequence: 1,
+		ArrivalTime:   int64(8 * time.Hour),
+		DepartureTime: int64(8*time.Hour + 1*time.Minute),
+	})
+	require.NoError(t, err)
+	_, err = queries.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripBID, StopID: nextStopB, StopSequence: 2,
+		ArrivalTime:   int64(8*time.Hour + 15*time.Minute),
+		DepartureTime: int64(8*time.Hour + 15*time.Minute),
+	})
+	require.NoError(t, err)
+
+	combinedStopID := utils.FormCombinedID(agencyA, stopID)
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(combinedStopID))
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, model.Code)
+	require.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures)
+
+	stopsByID := make(map[string]models.Stop, len(model.Data.References.Stops))
+	for _, s := range model.Data.References.Stops {
+		stopsByID[s.ID] = s
+	}
+
+	expectedQueriedStopID := utils.FormCombinedID(agencyA, stopID)
+	assert.Contains(t, stopsByID, expectedQueriedStopID, "queried stop reference must retain AgencyA")
+
+	expectedNextStopID := utils.FormCombinedID(agencyB, nextStopB)
+	assert.Contains(t, stopsByID, expectedNextStopID, "status next stop reference must retain AgencyB")
 }
 
 func TestArrivalsAndDeparturesReturnsResultsNearMidnight(t *testing.T) {
@@ -2290,4 +2376,75 @@ func TestArrivalsAndDeparturesForStopHandler_MultiDayWindow(t *testing.T) {
 	// the first day; the scan extended to the full window (capped at
 	// 35,791 minutes) surfaces stop 4062's next-day service.
 	assert.Positive(t, beyondDay, "multi-day window should return arrivals beyond 1440 minutes out")
+}
+
+// TestPluralArrivalsUseStopHeadsign verifies both plural arrivals endpoints
+// report the stop_time's stop_headsign when set, and fall back to the trip
+// headsign when that stop_time leaves it blank.
+func TestPluralArrivalsUseStopHeadsign(t *testing.T) {
+	// freq-normal-trip's trips.txt headsign is "Normal Trip"; give it a
+	// stop_headsign at stop B only.
+	files := frequencyFixtureFiles()
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign\n" +
+		freqNormalTripD + ",08:00:00,08:00:00," + freqStopAID + ",1,\n" +
+		freqNormalTripD + ",08:15:00,08:15:00," + freqStopBID + ",2,Central Station\n"
+	delete(files, "frequencies.txt")
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(frequencyFixtureClock), "plural-stop-headsign.zip", files)
+	defer api.Shutdown()
+
+	queryTime := fmt.Sprintf("%d", frequencyFixtureClock.UnixMilli())
+	tests := []struct {
+		name         string
+		stopCode     string
+		lat          string
+		lon          string
+		wantHeadsign string
+	}{
+		{
+			name:         "blank stop_headsign falls back to trip headsign",
+			stopCode:     freqStopAID,
+			lat:          "37.7749",
+			lon:          "-122.4194",
+			wantHeadsign: "Normal Trip",
+		},
+		{
+			name:         "stop_headsign overrides trip headsign",
+			stopCode:     freqStopBID,
+			lat:          "37.7849",
+			lon:          "-122.4094",
+			wantHeadsign: "Central Station",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run("for-stop/"+tt.name, func(t *testing.T) {
+			endpoint := arrivalsAndDeparturesURL(utils.FormCombinedID(freqAgencyID, tt.stopCode), url.Values{
+				"time":         {queryTime},
+				"minutesAfter": {"30"},
+			})
+			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			arrivals := model.Data.Entry.ArrivalsAndDepartures
+			require.Len(t, arrivals, 1)
+			assert.Equal(t, tt.wantHeadsign, arrivals[0].TripHeadsign)
+		})
+
+		t.Run("for-location/"+tt.name, func(t *testing.T) {
+			endpoint := "/api/where/arrivals-and-departures-for-location.json?" + url.Values{
+				"key":          {"TEST"},
+				"lat":          {tt.lat},
+				"lon":          {tt.lon},
+				"radius":       {"50"},
+				"time":         {queryTime},
+				"minutesAfter": {"30"},
+			}.Encode()
+			resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, endpoint)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			arrivals := model.Data.Entry.ArrivalsAndDepartures
+			require.Len(t, arrivals, 1)
+			assert.Equal(t, tt.wantHeadsign, arrivals[0].TripHeadsign)
+		})
+	}
 }
