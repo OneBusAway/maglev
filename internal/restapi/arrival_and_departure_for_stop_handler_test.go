@@ -2195,3 +2195,44 @@ func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	assert.Empty(t, model.Data.References.Trips, "references.trips must be empty when includeReferences=false")
 	assert.Empty(t, model.Data.References.Stops, "references.stops must be empty when includeReferences=false")
 }
+
+func TestArrivalAndDepartureForStopValidatesAllRequiredFields(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	tests := []struct {
+		name            string
+		tripID          string
+		expectedTripErr string
+	}{
+		{
+			name:            "Empty tripID and serviceDate",
+			tripID:          "",
+			expectedTripErr: "missingRequiredField",
+		},
+		{
+			name:            "Invalid tripID and empty serviceDate",
+			tripID:          "invalid",
+			expectedTripErr: "invalid format: invalid",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			endpoint := fmt.Sprintf(
+				"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s",
+				"25_4062", test.tripID,
+			)
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.Len(t, model.Data.FieldErrors, 2)
+
+			assert.Contains(t, model.Data.FieldErrors, "serviceDate")
+			assert.Equal(t, []string{"missingRequiredField"}, model.Data.FieldErrors["serviceDate"])
+
+			assert.Contains(t, model.Data.FieldErrors, "tripId")
+			assert.Equal(t, []string{test.expectedTripErr}, model.Data.FieldErrors["tripId"])
+		})
+	}
+}
