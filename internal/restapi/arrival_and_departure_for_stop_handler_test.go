@@ -2248,6 +2248,73 @@ func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(
 	require.Equal(t, http.StatusNotFound, negModel.Code)
 }
 
+// A vehicle ID the plural endpoint reports must work when a client sends it
+// back, including while that vehicle is still on an earlier trip of the block.
+func TestArrivalAndDepartureForStopHandlerVehicleFilterMatchesBlockInstance(t *testing.T) {
+	const (
+		activeTrip = "tfr-trip-2"
+		nextTrip   = "tfr-trip-3"
+		busID      = "hunt-bus"
+	)
+	files := blockSequenceFiles()
+	files["trips.txt"] += tripsForRouteRouteID + ",tfr-svc,other-block-trip,Other block,0,other-block\n"
+	files["stop_times.txt"] += "other-block-trip,10:10:00,10:10:00," + tripsForRouteStop1ID + ",1\n" +
+		"other-block-trip,10:40:00,10:40:00," + tripsForRouteStop2ID + ",2\n"
+
+	now := blockSequenceClock
+	serviceDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	stopID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop1ID)
+	combinedBusID := utils.FormCombinedID(tripsForRouteAgencyID, busID)
+
+	tests := []struct {
+		name     string
+		tripID   string
+		filter   string
+		wantCode int
+	}{
+		{name: "next trip without filter", tripID: nextTrip, wantCode: http.StatusOK},
+		{name: "next trip with reported vehicle", tripID: nextTrip, filter: busID, wantCode: http.StatusOK},
+		{name: "current trip with vehicle", tripID: activeTrip, filter: busID, wantCode: http.StatusOK},
+		{name: "different block", tripID: "other-block-trip", filter: busID, wantCode: http.StatusNotFound},
+		{name: "unknown vehicle", tripID: nextTrip, filter: "unknown", wantCode: http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "arrival-vehicle-block.zip", files)
+			lat, lon := float32(37.78), float32(-122.415)
+			api.GtfsManager.MockSetAgencyVehicles("_test", tripsForRouteAgencyID, []gtfs.Vehicle{{
+				ID: &gtfs.VehicleID{ID: busID},
+				Trip: &gtfs.Trip{ID: gtfs.TripID{
+					ID: activeTrip, RouteID: tripsForRouteRouteID, HasStartDate: true, StartDate: serviceDate,
+				}},
+				Timestamp:         &now,
+				Position:          &gtfs.Position{Latitude: &lat, Longitude: &lon},
+				IsEntityInMessage: true,
+			}})
+
+			tripID := utils.FormCombinedID(tripsForRouteAgencyID, tt.tripID)
+			endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+				stopID, tripID, serviceDate.UnixMilli())
+			if tt.filter != "" {
+				endpoint += "&vehicleId=" + utils.FormCombinedID(tripsForRouteAgencyID, tt.filter)
+			}
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+			require.Equal(t, tt.wantCode, resp.StatusCode)
+			require.Equal(t, tt.wantCode, model.Code)
+			if tt.wantCode != http.StatusOK {
+				return
+			}
+
+			entry := model.Data.Entry
+			assert.Equal(t, tripID, entry.TripID)
+			assert.Equal(t, combinedBusID, entry.VehicleID)
+			require.NotNil(t, entry.TripStatus)
+			assert.Equal(t, combinedBusID, entry.TripStatus.VehicleID)
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, activeTrip), entry.TripStatus.ActiveTripID)
+		})
+	}
+}
+
 func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
