@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/utils"
@@ -552,6 +553,66 @@ func TestScheduleForRouteOrdersStopsAcrossTripVariants(t *testing.T) {
 		model.Data.Entry.StopTripGroupings[0].StopIDs)
 }
 
+func TestScheduleForRouteBoardingFollowsPickupAndDropOff(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"sfr,Schedule Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"sfr-route,sfr,SFR,Schedule Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20200101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"midnight,Midnight,37.7000,-122.4000\n" +
+			"no-pickup,No Pickup,37.7100,-122.4000\n" +
+			"no-dropoff,No Drop Off,37.7200,-122.4000\n" +
+			"arranged,Arranged,37.7300,-122.4000\n" +
+			"omitted,Omitted,37.7400,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"sfr-route,svc,t1,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n" +
+			"t1,00:00:00,00:00:00,midnight,1,0,0\n" +
+			"t1,01:00:00,01:00:00,no-pickup,2,1,0\n" +
+			"t1,02:00:00,02:00:00,no-dropoff,3,0,1\n" +
+			"t1,03:00:00,03:00:00,arranged,4,2,3\n" +
+			"t1,04:00:00,04:00:00,omitted,5,,\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(scheduleForRouteFixedClock), "schedule-route-boarding.zip", files)
+	resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL("sfr_sfr-route", "2025-06-12"))
+
+	assertScheduleOK(t, resp, model)
+	require.Len(t, model.Data.Entry.StopTripGroupings, 1)
+	require.Len(t, model.Data.Entry.StopTripGroupings[0].TripsWithStopTimes, 1)
+
+	byStop := map[string]models.RouteStopTime{}
+	for _, st := range model.Data.Entry.StopTripGroupings[0].TripsWithStopTimes[0].StopTimes {
+		byStop[st.StopID] = st
+	}
+
+	tests := []struct {
+		stopID     string
+		arrival    bool
+		departure  bool
+		arrivalSec time.Duration
+	}{
+		{stopID: "sfr_midnight", arrival: true, departure: true, arrivalSec: 0},
+		{stopID: "sfr_no-pickup", arrival: true, departure: false, arrivalSec: time.Hour},
+		{stopID: "sfr_no-dropoff", arrival: false, departure: true, arrivalSec: 2 * time.Hour},
+		{stopID: "sfr_arranged", arrival: true, departure: true, arrivalSec: 3 * time.Hour},
+		{stopID: "sfr_omitted", arrival: true, departure: true, arrivalSec: 4 * time.Hour},
+	}
+	for _, tc := range tests {
+		t.Run(tc.stopID, func(t *testing.T) {
+			st, ok := byStop[tc.stopID]
+			require.True(t, ok, "stop %s missing from schedule", tc.stopID)
+			assert.Equal(t, tc.arrival, st.ArrivalEnabled)
+			assert.Equal(t, tc.departure, st.DepartureEnabled)
+			assert.Equal(t, tc.arrivalSec, st.ArrivalTime.Duration)
+			assert.Equal(t, tc.arrivalSec, st.DepartureTime.Duration)
+		})
+	}
+}
+
 func TestScheduleForRouteKeepsStopsOfTripsWithoutDirection(t *testing.T) {
 	api := newScheduleForRouteAPI(t)
 
@@ -570,4 +631,22 @@ func TestScheduleForRouteKeepsStopsOfTripsWithoutDirection(t *testing.T) {
 	require.NotNil(t, noDirection, "expected a stop trip grouping for trips without a direction")
 	assert.Contains(t, noDirection, "25_1504")
 	assert.NotContains(t, direction0, "25_1504")
+}
+
+func TestScheduleForRouteTripReferencesLeaveRouteShortNameEmpty(t *testing.T) {
+	api := newScheduleForRouteAPI(t)
+
+	resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL("25_161", "2025-06-12"))
+
+	assertScheduleOK(t, resp, model)
+	require.NotEmpty(t, model.Data.References.Trips)
+
+	hasTripShortName := false
+	for _, trip := range model.Data.References.Trips {
+		assert.Equal(t, "", trip.RouteShortName, "trip %s should not copy trip_short_name into routeShortName", trip.ID)
+		if trip.TripShortName != "" {
+			hasTripShortName = true
+		}
+	}
+	assert.True(t, hasTripShortName, "expected RABA route 161 trips to have tripShortName set")
 }

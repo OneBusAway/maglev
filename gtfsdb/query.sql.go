@@ -11,6 +11,24 @@ import (
 	"strings"
 )
 
+const backfillBlockTripEntryBlockID = `-- name: BackfillBlockTripEntryBlockID :exec
+UPDATE block_trip_entry SET block_id = NULL WHERE block_id = ''
+`
+
+func (q *Queries) BackfillBlockTripEntryBlockID(ctx context.Context) error {
+	_, err := q.exec(ctx, q.backfillBlockTripEntryBlockIDStmt, backfillBlockTripEntryBlockID)
+	return err
+}
+
+const backfillTripsBlockID = `-- name: BackfillTripsBlockID :exec
+UPDATE trips SET block_id = NULL WHERE block_id = ''
+`
+
+func (q *Queries) BackfillTripsBlockID(ctx context.Context) error {
+	_, err := q.exec(ctx, q.backfillTripsBlockIDStmt, backfillTripsBlockID)
+	return err
+}
+
 const buildStopAgencies = `-- name: BuildStopAgencies :exec
 INSERT INTO
     stop_agencies (stop_id, agency_id)
@@ -922,7 +940,7 @@ type GetActiveBlockIDsForAgencyParams struct {
 // block_layover table) doesn't require consecutive trips to share a stop.
 // block_id is optional in GTFS, so trips.id is substituted for trips with no
 // block_id, matching them 1:1 to their own "block" rather than dropping them.
-// The importer stores a missing block_id as ” rather than NULL, hence NULLIF.
+// The importer stores NULL for missing block_id, but NULLIF handles legacy ” rows.
 // Callers run this once for today's service (at the current time-of-day) and
 // once for yesterday's service (the same instant shifted +24h) to catch
 // after-midnight trips, mirroring the today/yesterday pattern in
@@ -4321,13 +4339,16 @@ SELECT
 FROM
     stops
 WHERE
-    code = ?
+    code = ?1
+    OR (COALESCE(code, '') = '' AND id = ?1)
 ORDER BY
     id
 LIMIT
     10
 `
 
+// A stop without a code is shown with its id as the code, so match the id
+// for those stops too, as Java's stop search index does.
 func (q *Queries) GetStopsByCode(ctx context.Context, code sql.NullString) ([]Stop, error) {
 	rows, err := q.query(ctx, q.getStopsByCodeStmt, getStopsByCode, code)
 	if err != nil {

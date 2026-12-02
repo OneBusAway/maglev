@@ -13,6 +13,10 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
+// pickupDropOffNotAvailable is GTFS pickup_type and drop_off_type 1:
+// passengers cannot board, or cannot alight, at that stop.
+const pickupDropOffNotAvailable int64 = 1
+
 // scheduleForRouteHandler returns the full schedule for a route on a given date,
 // organized by stop-trip groupings with associated service IDs.
 func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Request) {
@@ -236,10 +240,15 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			for _, st := range stopTimes {
 				arrivalDur := time.Duration(st.ArrivalTime)
 				departureDur := time.Duration(st.DepartureTime)
+				// Passengers may alight unless drop_off_type is 1, and may
+				// board unless pickup_type is 1. An absent type is stored as
+				// NULL, which is the GTFS default of 0. Types 0, 2, and 3
+				// allow service. Java compares the clock time with > 0, so a
+				// midnight stop looks unavailable and these columns are ignored.
 				stopTimesList = append(stopTimesList, models.RouteStopTime{
-					ArrivalEnabled:   arrivalDur > 0,
+					ArrivalEnabled:   nulls.Int64OrDefault(st.DropOffType, 0) != pickupDropOffNotAvailable,
 					ArrivalTime:      models.NewModelDuration(arrivalDur),
-					DepartureEnabled: departureDur > 0,
+					DepartureEnabled: nulls.Int64OrDefault(st.PickupType, 0) != pickupDropOffNotAvailable,
 					DepartureTime:    models.NewModelDuration(departureDur),
 					ServiceID:        utils.FormCombinedID(agencyID, trip.ServiceID),
 					StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),
