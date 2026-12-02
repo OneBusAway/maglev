@@ -62,9 +62,10 @@ func (api *RestAPI) blockLayoutFor(
 	targetTripID string,
 	serviceDate time.Time,
 ) *blockLayout {
-	// Read the generation before any rows, so a layout built from rows that
-	// overlap an import is stored under the import it began with and dropped.
-	importGeneration := api.GtfsManager.GtfsDB.ImportGeneration()
+	// Take the generation the request's rows may come from, before reading
+	// any: its read memo can hold block rows from before an import, so a
+	// layout built across an import is stored under the older one and dropped.
+	importGeneration := api.GtfsManager.GtfsDB.ImportGenerationFor(ctx)
 	blockTrips, layoutKey, refsComplete := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
 	isCacheable := layoutKey.blockID != ""
 	if isCacheable {

@@ -225,3 +225,27 @@ func TestReadMemo_GetBlockTripSequenceServiceIDSet(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 	assert.Equal(t, 3, db.count)
 }
+
+func TestImportGenerationFor(t *testing.T) {
+	client := &Client{}
+	client.importGeneration.Store(3)
+	clientMemo := client.WithReadMemo(context.Background())
+	untiedMemo := WithReadMemo(context.Background())
+	client.importGeneration.Store(4)
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want uint64
+	}{
+		{name: "memo from the client keeps its import", ctx: clientMemo, want: 3},
+		{name: "memo rewrapped by the client keeps its import", ctx: client.WithReadMemo(clientMemo), want: 3},
+		{name: "memo not tied to an import", ctx: untiedMemo, want: 4},
+		{name: "no memo", ctx: context.Background(), want: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, client.ImportGenerationFor(tt.ctx))
+		})
+	}
+}

@@ -137,6 +137,28 @@ func TestBlockLayoutForAfterReload(t *testing.T) {
 	}
 }
 
+// TestBlockLayoutForKeepsNoLayoutFromStaleMemo checks that a request whose
+// read memo began before an import cannot cache a layout for the new import:
+// its memoized block rows come from the old feed while its stop times come
+// from the new one.
+func TestBlockLayoutForKeepsNoLayoutFromStaleMemo(t *testing.T) {
+	feedPath := filepath.Join(t.TempDir(), "raba.zip")
+	writeRabaWithShiftedStops(t, feedPath, 0)
+	api := createTestApiWithFeed(t, feedPath)
+	ctx := context.Background()
+	staleCtx := api.GtfsManager.GtfsDB.WithReadMemo(ctx)
+	api.blockTripsForServiceDate(staleCtx, rabaBlock1WeekdayTrip, rabaMonday)
+
+	writeRabaWithShiftedStops(t, feedPath, 0.01)
+	changed, err := api.GtfsManager.ReloadStatic(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	api.blockLayoutFor(staleCtx, rabaBlock1WeekdayTrip, rabaMonday)
+	api.blockLayoutFor(ctx, rabaBlock1WeekdayTrip, rabaMonday)
+
+	assert.Equal(t, 2, api.blockLayouts.stats().misses, "a later request must lay the block out from the new import")
+}
+
 // TestArrivalsLeaveCachedLayoutsUnchanged checks that nothing on the arrivals
 // path writes into the layouts it shares through the cache.
 func TestArrivalsLeaveCachedLayoutsUnchanged(t *testing.T) {
