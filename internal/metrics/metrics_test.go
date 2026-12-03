@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
@@ -263,42 +265,71 @@ func TestRecordDBQuery(t *testing.T) {
 
 func TestRecordDBQueryDuration(t *testing.T) {
 	m := New()
-	m.RecordDBQueryDuration("ListAgencies", "query", 10*time.Millisecond, nil)
-	m.RecordDBQueryDuration("BrokenExec", "exec", 20*time.Millisecond, assert.AnError)
-	m.RecordDBQueryDuration("", "", 5*time.Millisecond, nil)
 
-	families, err := m.Registry.Gather()
-	require.NoError(t, err)
+	tests := []struct {
+		name       string
+		queryName  string
+		op         string
+		duration   time.Duration
+		err        error
+		wantName   string
+		wantOp     string
+		wantStatus string
+		wantSum    float64
+	}{
+		{
+			name:       "successful query",
+			queryName:  "ListAgencies",
+			op:         "query",
+			duration:   10 * time.Millisecond,
+			wantName:   "ListAgencies",
+			wantOp:     "query",
+			wantStatus: "ok",
+			wantSum:    0.01,
+		},
+		{
+			name:       "failed execution",
+			queryName:  "BrokenExec",
+			op:         "exec",
+			duration:   20 * time.Millisecond,
+			err:        assert.AnError,
+			wantName:   "BrokenExec",
+			wantOp:     "exec",
+			wantStatus: "error",
+			wantSum:    0.02,
+		},
+		{
+			name:       "empty labels are normalized",
+			duration:   5 * time.Millisecond,
+			wantName:   "unknown",
+			wantOp:     "unknown",
+			wantStatus: "ok",
+			wantSum:    0.005,
+		},
+	}
 
-	seen := make(map[string]bool)
-	for _, family := range families {
-		if family.GetName() != "maglev_db_query_duration_seconds" {
-			continue
-		}
-		for _, metric := range family.Metric {
-			labels := make(map[string]string, len(metric.Label))
-			for _, label := range metric.Label {
-				labels[label.GetName()] = label.GetValue()
-			}
-			key := labels["query_name"] + "/" + labels["op"] + "/" + labels["status"]
-			seen[key] = true
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m.RecordDBQueryDuration(tt.queryName, tt.op, tt.duration, tt.err)
+
+			observer := m.DBQueryDuration.WithLabelValues(
+				tt.wantName,
+				tt.wantOp,
+				tt.wantStatus,
+			)
+
+			metricWriter, ok := observer.(prometheus.Metric)
+			require.True(t, ok)
+
+			metric := &dto.Metric{}
+			require.NoError(t, metricWriter.Write(metric))
+
 			histogram := metric.GetHistogram()
 			require.NotNil(t, histogram)
 			assert.Equal(t, uint64(1), histogram.GetSampleCount())
-			switch key {
-			case "ListAgencies/query/ok":
-				assert.InDelta(t, 0.01, histogram.GetSampleSum(), 0.000001)
-			case "BrokenExec/exec/error":
-				assert.InDelta(t, 0.02, histogram.GetSampleSum(), 0.000001)
-			case "unknown/unknown/ok":
-				assert.InDelta(t, 0.005, histogram.GetSampleSum(), 0.000001)
-			}
-		}
+			assert.InDelta(t, tt.wantSum, histogram.GetSampleSum(), 0.000001)
+		})
 	}
-
-	assert.True(t, seen["ListAgencies/query/ok"])
-	assert.True(t, seen["BrokenExec/exec/error"])
-	assert.True(t, seen["unknown/unknown/ok"])
 }
 
 func TestRecordDBQueryDuration_NilReceiverNoPanic(t *testing.T) {
