@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
@@ -216,7 +215,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 			utils.FormCombinedID(agencyID, trip.ServiceID),
 			nulls.StringOrEmpty(trip.TripHeadsign),
 			nulls.StringOrEmpty(trip.TripShortName),
-			strconv.FormatInt(trip.DirectionID.Int64, 10),
+			nulls.DirectionIDString(trip.DirectionID),
 			utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 		)
