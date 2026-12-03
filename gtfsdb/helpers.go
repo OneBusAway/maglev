@@ -56,60 +56,8 @@ func ParseGtfsData(b []byte, source string) (*GtfsData, error) {
 	return ParseGtfsStream(bytes.NewReader(b), int64(len(b)), FeedIdentity{Hash: hex.EncodeToString(sum[:]), Source: source})
 }
 
-// metricsWrapper wraps *sql.DB for metric reporting purposes
-type metricsWrapper struct {
-	db           *sql.DB
-	logger       *slog.Logger
-	queryMetrics DBQueryMetricsRecorder
-}
-
-func newMetricsWrapper(db *sql.DB) *metricsWrapper {
-	return &metricsWrapper{
-		db:     db,
-		logger: slog.Default().With(slog.String("component", "db_metrics_wrapper")),
-	}
-}
-
-func (s *metricsWrapper) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	start := time.Now()
-
-	res, err := s.db.ExecContext(ctx, query, args...)
-	duration := time.Since(start)
-
-	queryName := extractQueryName(query)
-	s.queryMetrics.RecordDBQuery(queryName, "exec", err)
-
-	if dr, ok := s.queryMetrics.(DBQueryDurationRecorder); ok {
-		dr.RecordDBQueryDuration(queryName, "exec", duration, err)
-	}
-
-	return res, err
-}
-
-func (s *metricsWrapper) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
-	// PrepareContext is not instrumented; latency-significant work happens
-	// at execution time via ExecContext/QueryContext/QueryRowContext.
-	return s.db.PrepareContext(ctx, query)
-}
-
-func (s *metricsWrapper) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-
-	s.queryMetrics.RecordDBQuery(extractQueryName(query), "query", err)
-
-	return rows, err
-}
-
-func (s *metricsWrapper) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	row := s.db.QueryRowContext(ctx, query, args...)
-
-	// QueryRowContext defers errors until Scan(), so the Scan error is not
-	// available here. This preserves the existing status behavior.
-	s.queryMetrics.RecordDBQuery(extractQueryName(query), "query_row", nil)
-
-	return row
-}
-
+// extractQueryName returns the first sqlc query name found in a SQL comment header.
+// Arbitrary SQL text is never used as a metric label.
 func extractQueryName(query string) string {
 	const prefix = "-- name:"
 
@@ -126,12 +74,10 @@ func extractQueryName(query string) string {
 			}
 			return "unknown"
 		}
-		// SQL body started without a sqlc name header.
 		if !strings.HasPrefix(trimmed, "--") {
 			break
 		}
 	}
-
 	return "unknown"
 }
 
@@ -151,7 +97,13 @@ func createDB(config Config) (*sql.DB, error) {
 		return nil, fmt.Errorf("test database must use in-memory storage, got path: %s", config.DBPath)
 	}
 
-	db, err := sql.Open(DriverName, DSN(config.DBPath))
+	var metricsGate *metricsRecorderGate
+	var recorder DBQueryMetricsRecorder
+	if config.QueryMetricsRecorder != nil {
+		metricsGate = &metricsRecorderGate{recorder: config.QueryMetricsRecorder}
+		recorder = metricsGate
+	}
+	db, err := openSQLiteDB(DSN(config.DBPath), recorder)
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +121,12 @@ func createDB(config Config) (*sql.DB, error) {
 		return nil, fmt.Errorf("error performing database migration: %w", err)
 	}
 
-	// Configure connection pool settings
+	// Configure connection pool settings before enabling query metrics so
+	// initialization and migration SQL do not pollute application metrics.
 	configureConnectionPool(db, config)
+	if metricsGate != nil {
+		metricsGate.Enable()
+	}
 
 	return db, nil
 }

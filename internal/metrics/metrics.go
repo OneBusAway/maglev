@@ -107,7 +107,7 @@ func NewWithLogger(logger *slog.Logger) *Metrics {
 	dbQueryDuration := prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "maglev_db_query_duration_seconds",
-			Help:    "Database execution duration for write queries (ExecContext). Read query latency is not recorded here.",
+			Help:    "Database write execution time and read result-consumption time through driver.Rows.Close.",
 			Buckets: prometheus.DefBuckets,
 		},
 		[]string{"query_name", "op", "status"},
@@ -182,15 +182,8 @@ func NewWithLogger(logger *slog.Logger) *Metrics {
 	}
 }
 
-// RecordDBQuery records per-query DB counters.
-func (m *Metrics) RecordDBQuery(
-	queryName, op string,
-	err error,
-) {
-	if m == nil {
-		return
-	}
-
+// normalizeDBQueryLabels keeps query counter and duration labels consistent.
+func normalizeDBQueryLabels(queryName, op string, err error) (string, string, string) {
 	if queryName == "" {
 		queryName = "unknown"
 	}
@@ -202,39 +195,26 @@ func (m *Metrics) RecordDBQuery(
 	if err != nil {
 		status = "error"
 	}
-
-	if m.DBQueryTotal != nil {
-		m.DBQueryTotal.WithLabelValues(queryName, op, status).Inc()
-	}
+	return queryName, op, status
 }
 
-// RecordDBQueryDuration records execution latency for operations like ExecContext.
-func (m *Metrics) RecordDBQueryDuration(
-	queryName, op string,
-	duration time.Duration,
-	err error,
-) {
-	if m == nil {
+// RecordDBQuery records per-query database operation counters.
+func (m *Metrics) RecordDBQuery(queryName, op string, err error) {
+	if m == nil || m.DBQueryTotal == nil {
 		return
 	}
+	queryName, op, status := normalizeDBQueryLabels(queryName, op, err)
+	m.DBQueryTotal.WithLabelValues(queryName, op, status).Inc()
+}
 
-	if queryName == "" {
-		queryName = "unknown"
+// RecordDBQueryDuration records execution time for writes and result consumption
+// time for reads. Query duration ends when the driver's Rows are closed.
+func (m *Metrics) RecordDBQueryDuration(queryName, op string, duration time.Duration, err error) {
+	if m == nil || m.DBQueryDuration == nil {
+		return
 	}
-	if op == "" {
-		op = "unknown"
-	}
-
-	status := "ok"
-	if err != nil {
-		status = "error"
-	}
-
-	if m.DBQueryDuration != nil {
-		m.DBQueryDuration.
-			WithLabelValues(queryName, op, status).
-			Observe(duration.Seconds())
-	}
+	queryName, op, status := normalizeDBQueryLabels(queryName, op, err)
+	m.DBQueryDuration.WithLabelValues(queryName, op, status).Observe(duration.Seconds())
 }
 
 // DBStatsProvider supplies database connection pool statistics.

@@ -25,14 +25,9 @@ func NewClient(config Config) (*Client, error) {
 	}
 	slog.Default().Debug("successfully created DB")
 
-	// Wrap DB for query interception (optional metrics).
-	var dbtx DBTX = db
-	if config.QueryMetricsRecorder != nil {
-		wrapper := newMetricsWrapper(db)
-		wrapper.queryMetrics = config.QueryMetricsRecorder
-		dbtx = wrapper
-	}
-	queries := New(dbtx)
+	// Query metrics are recorded at the SQLite driver boundary so prepared
+	// statements and transaction-scoped executions are included.
+	queries := New(db)
 
 	client := &Client{
 		config:  config,
