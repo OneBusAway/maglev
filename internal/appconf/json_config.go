@@ -155,6 +155,14 @@ func redactRedirectLocationDiagnostics(message string) string {
 		// again (for example: parse "/bad%zz?token=SECRET": invalid URL escape).
 		message = replaceURLText(message, location, safeLocation)
 
+		// url.Parse removes the fragment before constructing its parse error,
+		// so that diagnostic can contain a second, fragmentless copy of the
+		// Location. Redact that representation separately as well.
+		if fragmentless, _, hasFragment := strings.Cut(location, "#"); hasFragment {
+			safeFragmentless := RedactURL(fragmentless)
+			message = replaceURLText(message, fragmentless, safeFragmentless)
+		}
+
 		// Replacing the raw Location can change offsets before quotedStart.
 		// Restart the scan; the redacted value is stable, so the next pass
 		// advances normally.
