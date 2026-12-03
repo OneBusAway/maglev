@@ -219,6 +219,15 @@ func TestWithOnDemandPointers_IgnoresUnparseableIDs(t *testing.T) {
 	assert.Nil(t, route.OnDemandServiceIDs)
 }
 
+// A route id is resolved by stripping the route's own agency prefix, so an
+// agency id containing an underscore does not truncate the route id.
+func TestWithOnDemandPointers_RouteAgencyWithUnderscore(t *testing.T) {
+	index := createTestApiWithFeed(t, models.GetFixturePath(t, "charlevoix-flex.zip")).pointerFlexIndex()
+	require.NotNil(t, index)
+	route := withOnDemandPointers(index, models.Route{ID: "CC_x_CC3", AgencyID: "CC_x"}).(models.Route)
+	assert.Equal(t, []string{"CC_CC3"}, route.OnDemandServiceIDs)
+}
+
 // Every shape a handler hands sendResponse must get its pointers: a route or
 // stop held by value, by pointer or in a slice, at any depth of the envelope,
 // and inside either references block.
@@ -226,7 +235,7 @@ func TestWithOnDemandPointers_ReachesEveryShape(t *testing.T) {
 	index := createTestApiWithFeed(t, models.GetFixturePath(t, "charlevoix-flex.zip")).pointerFlexIndex()
 	require.NotNil(t, index)
 	want := []string{"CC_CC3"}
-	flexRoute := func() models.Route { return models.Route{ID: "CC_CC3"} }
+	flexRoute := func() models.Route { return models.Route{ID: "CC_CC3", AgencyID: "CC"} }
 	flexStop := func() models.Stop { return models.Stop{ID: "CC_CC_Ironton_Ferry_West"} }
 
 	routePtr, stopPtr := flexRoute(), flexStop()

@@ -1,6 +1,8 @@
 package restapi
 
 import (
+	"strings"
+
 	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
@@ -85,11 +87,13 @@ func (api *RestAPI) pointerFlexIndex() *gtfs.FlexIndex {
 	return index
 }
 
-// setRouteOnDemandIDs sets a route's pointer from one index snapshot; routes
-// whose id does not parse are left untouched.
+// setRouteOnDemandIDs sets a route's pointer from one index snapshot. It
+// strips the route's own agency prefix rather than splitting at the first
+// underscore, so an agency id that contains one still resolves. Routes whose
+// id does not carry that prefix are left untouched.
 func setRouteOnDemandIDs(index *gtfs.FlexIndex, route *models.Route) {
-	_, routeID, err := utils.ExtractAgencyIDAndCodeID(route.ID)
-	if err != nil {
+	routeID, hasPrefix := strings.CutPrefix(route.ID, route.AgencyID+"_")
+	if !hasPrefix || route.AgencyID == "" {
 		return
 	}
 	route.OnDemandServiceIDs = index.OnDemandServiceIDsForRoute(routeID)
