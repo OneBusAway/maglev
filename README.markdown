@@ -120,6 +120,18 @@ Example `config.json`:
 }
 ```
 
+To load the static feeds that obacloud publishes, replace the static feed key with the manifest URL:
+
+```json
+{
+  "env": "production",
+  "gtfs-bundle-inputs-url": "https://example.com/bundles/bundle-inputs.json",
+  "data-path": "/data/gtfs.db"
+}
+```
+
+Maglev reads the manifest once, at startup, and retries a failed fetch with backoff before it gives up. The daily static reload downloads the feed URLs the manifest listed at startup, so restart Maglev to pick up a changed manifest. A query string in the manifest URL, such as a signature, is redacted in logs and in `-dump-config` output.
+
 **Note:** The `-f` flag is mutually exclusive with other command-line flags. If you use `-f`, all other configuration flags will be ignored. The system will return an error if you try to use both.
 
 **Dump Current Configuration:**
@@ -155,8 +167,10 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 | `exempt-api-keys`    | array   | (Sound Transit) | API keys exempt from rate limiting          |
 | `log-level`          | string  | "info"          | Log level (debug, info, warn, error)        |
 | `log-format`         | string  | "text"          | Log format (text, json)                     |
-| `rate-limit`         | integer | 100             | Requests per second per API key             |
-| `gtfs-static-feed`   | object  | (Sound Transit) | Static GTFS feed configuration              |
+| `rate-limit`         | integer | 100             | Requests per second across the whole service (shared bucket; exempt keys bypass it) |
+| `gtfs-static-feeds`  | array   | (Sound Transit) | Static GTFS feeds, in load order (only the first is imported for now) |
+| `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
+| `gtfs-bundle-inputs-url` | string | (none)      | URL or path of an obacloud `bundle-inputs.json` manifest that lists the static feeds, read at startup. Replaces both static feed keys (only the first manifest feed is imported for now) |
 | `gtfs-rt-feeds`      | array   | (Sound Transit) | GTFS-RT feed configurations (see below)     |
 | `data-path`          | string  | "./gtfs.db"     | Path to SQLite database                     |
 
@@ -167,7 +181,7 @@ Each entry in the `gtfs-rt-feeds` array supports:
 | Field                   | Type    | Default                          | Description                                                                                                                                                                                                                                |
 | ----------------------- | ------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `id`                    | string  | auto (`"feed-0"`, `"feed-1"`, …) | Unique identifier for the feed, used in logs and internal data partitioning                                                                                                                                                                |
-| `agency-ids`            | array   | `[]`                             | When set, only realtime data (trips, vehicles, alerts) belonging to the listed agency IDs is included. Data for other agencies in the same feed is filtered out. Agencies are resolved via route→agency mapping from the static GTFS data. |
+| `agency-ids`            | array   | `[]`                             | When set, only realtime trips and alerts belonging to the listed agency IDs are included. A vehicle's route is its `route_id` if the static GTFS knows it, else the route of its static trip. Vehicles whose route belongs to another agency are filtered out; vehicles with no trip, or whose route resolves to no agency, are kept under the first listed agency. Agencies are resolved via route→agency mapping from the static GTFS data. |
 | `trip-updates-url`      | string  | `""`                             | URL for GTFS-RT trip updates protobuf                                                                                                                                                                                                      |
 | `vehicle-positions-url` | string  | `""`                             | URL for GTFS-RT vehicle positions protobuf                                                                                                                                                                                                 |
 | `service-alerts-url`    | string  | `""`                             | URL for GTFS-RT service alerts protobuf                                                                                                                                                                                                    |
@@ -221,6 +235,26 @@ Maglev uses SQLite and supports two different drivers via Go build tags to balan
    - Run tests: `make test-pure`
    - Build: `make build-pure`
 
+## Stop direction calculation and upgrades
+
+Maglev uses supplied `shape_dist_traveled` values for stop directions only when
+both the shape-point sequence and the trip's stop-time sequence are usable.
+Supplied stop-time distances must be finite, non-negative, and strictly increasing
+in `stop_sequence` order, with at least two values. A valid first-stop zero is
+preserved. Missing values use geographic matching for that occurrence; constant,
+repeated, decreasing, or otherwise unusable stop distances make the entire trip
+use the existing geographic fallback.
+
+This validation checks ordering, not agreement with geometry. Increasing distances
+on an incorrect scale can still pass. Maglev's fallback selects the nearest shape
+point and an adjacent segment; it does not implement Java's projection of stops
+onto shapes to calculate distances from geometry.
+
+Directions stored in `stops.direction` survive an upgrade when the feed is
+unchanged. Recalculating them requires a fresh GTFS import into an empty database;
+back up the existing database first. Restarting or clearing the in-memory cache
+alone does not update stored directions.
+
 ## Directory Structure
 
 * `bin`: Compiled application binaries.
@@ -273,6 +307,7 @@ We use sqlc with SQLite to generate a data access layer. Use `make models` to re
 
 ### Important files
 
+* `gtfsdb/db.go`: Autogenerated by sqlc.
 * `gtfsdb/models.go`: Autogenerated by sqlc.
 * `gtfsdb/query.sql`: All SQL queries.
 * `gtfsdb/query.sql.go`: SQL turned into Go code.
@@ -359,7 +394,7 @@ The SQLite database is persisted using Docker volumes:
 * **Production**: `maglev-data` volume mounted at `/app/data`.
 * **Development**: `maglev-dev-data` volume.
 
-The GTFS database is stored in `/app/data/gtfs.db` within the container.
+The GTFS database is stored in `/app/data/gtfs.db` within the container. The image sets `TMPDIR=/app/data` so temporary files (used by Go, such as `gtfs-tidy` and in-memory feed downloads, as well as SQLite temporary spill files during large static GTFS imports) stay on the writable volume. When deploying containers with a read-only root filesystem (such as `--read-only` in Docker or `readOnlyRootFilesystem: true` in Kubernetes), or if you mount the database volume elsewhere, ensure `TMPDIR` (or `SQLITE_TMPDIR` for SQLite alone) points to an existing writable directory.
 
 #### Copy database to host for inspection
 
@@ -443,20 +478,28 @@ docker inspect --format='{{.State.Health.Status}}' maglev
 
 ```
 
-**Important:** The health checks use the `HEALTH_CHECK_KEY` environment variable (defaults to `test`). If you change your API keys in the configuration, update this environment variable to match:
-
-```yaml
-# In docker-compose.yml or docker-compose.dev.yml
-environment:
-  - HEALTH_CHECK_KEY=your-api-key
-```
+`/healthz` needs no API key, so the health check keeps working whatever you set
+`api-keys` to. It reports `starting` until the initial GTFS import has finished
+and the first real-time fetch has been attempted, then `ok`.
 
 ### Environment Variables
 
-| Variable           | Description                            | Default |
-| ------------------ | -------------------------------------- | ------- |
-| `TZ`               | Timezone for the container             | `UTC`   |
-| `HEALTH_CHECK_KEY` | API key used for health check endpoint | `test`  |
+| Variable                   | Description                                                          | Default |
+| -------------------------- | -------------------------------------------------------------------- | ------- |
+| `TZ`                       | Timezone for the container                                           | `UTC`   |
+| `GTFS_API_KEYS`            | Comma-separated API keys; replaces `api-keys` from the config file. On a flag-based start, replaces the default `-api-keys` value unless `-api-keys` was set explicitly | — |
+| `GTFS_PROTECTED_API_KEYS`  | Comma-separated keys for protected endpoints; replaces `protected-api-keys` from the config file. In a flag-based start the `-protected-api-keys` flag takes precedence | — |
+| `GTFS_STATIC_AUTH_NAME`    | Auth header name for the static GTFS feed (also applies on a flag-based start; with `-f`, only when exactly one static feed is configured) | — |
+| `GTFS_STATIC_AUTH_VALUE`   | Auth header value for the static GTFS feed (also applies on a flag-based start; with `-f`, only when exactly one static feed is configured) | — |
+| `GTFS_REALTIME_AUTH_NAME`  | Auth header name for the first GTFS-RT feed only (also applies on a flag-based start) | — |
+| `GTFS_REALTIME_AUTH_VALUE` | Auth header value for the first GTFS-RT feed only (also applies on a flag-based start) | — |
+| `TMPDIR`                   | Temporary directory used by Go and SQLite during static GTFS imports | `/app/data` in the Docker image |
+| `MAGLEV_LOG_LEVEL`         | Log level; overrides the config file                                 | —       |
+| `MAGLEV_LOG_FORMAT`        | Log format; overrides the config file                                | —       |
+| `MAGLEV_ENABLE_PPROF`      | `1` starts the pprof server on `127.0.0.1:6060` (see Profiling)      | off     |
+| `MAGLEV_PROFILE_MUTEX`     | `1` enables mutex and block profiling (slows the server)             | off     |
+
+`TZ` and `TMPDIR` apply in both modes. Maglev applies `GTFS_API_KEYS`, `GTFS_PROTECTED_API_KEYS`, the four feed-auth variables, and the two profiling variables for both `-f` and flag-based starts. `MAGLEV_LOG_LEVEL` and `MAGLEV_LOG_FORMAT` are read only with a config file (`-f`). On a flag-based start, an explicit `-api-keys` or feed-auth header flag beats the matching environment variable; on `-f`, those env vars replace the matching file values when set.
 
 ### Troubleshooting
 
@@ -483,3 +526,17 @@ curl http://localhost:4000/healthz
 
 * The container runs as a non-root user (maglev:1000).
 * Ensure mounted volumes are accessible.
+
+## Deploying Behind a CDN
+
+A CDN or caching proxy in front of Maglev may serve a cached response without contacting Maglev. On a cache hit, neither API-key validation nor rate limiting runs for that request.
+
+**Configure your CDN to include the `key` query parameter in its cache key for every `/api/` path.** Otherwise, a response cached for a valid key could be returned to a request with an invalid key. This matters especially for protected endpoints such as `problem-reports-for-*`, where a cached response could otherwise expose reports to a non-protected key.
+
+Including `key` in the cache key creates separate cache entries for different API keys, which can reduce your cache hit rate. Consider this tradeoff when configuring your CDN.
+
+Routes wrapped in `CacheControlMiddleware` with a positive duration send `Cache-Control: public, max-age=N` on successful responses and `304 Not Modified`. Routes that use `CacheDurationNone` send `no-cache, no-store, must-revalidate` instead. See `internal/restapi/routes.go` for the current routes and durations.
+
+`config.json` and `metrics.json` do not send a `Cache-Control` header, so the CDN may apply its configured default TTL to them. Error responses from routes wrapped in `CacheControlMiddleware`, including the 401 for an invalid key and the 429 from the rate limiter, send `Cache-Control: no-cache, no-store, must-revalidate`; errors from earlier middleware may not include this header.
+
+The `report-problem-with-*` endpoints are GETs that write. They send `Cache-Control: no-cache, no-store, must-revalidate`, but a CDN that ignores origin cache headers on GET could swallow repeated reports. Do not override origin cache headers on `/api/where/report-problem-*`.

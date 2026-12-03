@@ -27,6 +27,7 @@ func NewOKResponseAt(data any, t time.Time) ResponseModel {
 }
 
 func NewListResponse(list any, references ReferencesModel, limitExceeded bool, c clock.Clock) ResponseModel {
+	references.Normalize()
 	data := map[string]any{
 		"limitExceeded": limitExceeded,
 		"list":          list,
@@ -36,6 +37,7 @@ func NewListResponse(list any, references ReferencesModel, limitExceeded bool, c
 }
 
 func NewListResponseWithRange(list any, references ReferencesModel, outOfRange bool, c clock.Clock, isLimitExceeded bool) ResponseModel {
+	references.Normalize()
 	data := map[string]any{
 		"limitExceeded": isLimitExceeded,
 		"list":          list,
@@ -46,6 +48,7 @@ func NewListResponseWithRange(list any, references ReferencesModel, outOfRange b
 }
 
 func NewEntryResponse(entry any, references ReferencesModel, c clock.Clock) ResponseModel {
+	references.Normalize()
 	data := map[string]any{
 		"entry":      entry,
 		"references": references,
@@ -53,11 +56,17 @@ func NewEntryResponse(entry any, references ReferencesModel, c clock.Clock) Resp
 	return NewOKResponse(data, c)
 }
 
-func NewArrivalsAndDepartureResponse(arrivalsAndDepartures any, references ReferencesModel, nearbyStopIds []string, situationIds []string, stopId string, c clock.Clock) ResponseModel {
+// NewArrivalsAndDepartureResponse builds the entry envelope for
+// arrivals-and-departures-for-stop. Nil slices are emitted as empty JSON arrays.
+// This matches Java for arrivalsAndDepartures and nearbyStopIds; clients such as
+// OBAKit reject "nearbyStopIds": null. Unlike Java, Maglev always emits situationIds
+// as an array because iOS clients require it, as documented in the endpoint spec.
+func NewArrivalsAndDepartureResponse(arrivalsAndDepartures []ArrivalAndDeparture, references ReferencesModel, nearbyStopIds []string, situationIds []string, stopId string, c clock.Clock) ResponseModel {
+	references.Normalize()
 	entryData := map[string]any{
-		"arrivalsAndDepartures": arrivalsAndDepartures,
-		"nearbyStopIds":         nearbyStopIds,
-		"situationIds":          situationIds,
+		"arrivalsAndDepartures": emptyIfNil(arrivalsAndDepartures),
+		"nearbyStopIds":         emptyIfNil(nearbyStopIds),
+		"situationIds":          emptyIfNil(situationIds),
 		"stopId":                stopId,
 	}
 	data := map[string]any{
@@ -65,6 +74,52 @@ func NewArrivalsAndDepartureResponse(arrivalsAndDepartures any, references Refer
 		"references": references,
 	}
 	return NewOKResponse(data, c)
+}
+
+// NewArrivalsAndDeparturesForLocationResponse builds the entry envelope for
+// arrivals-and-departures-for-location. Nil slices are emitted as empty JSON
+// arrays because the OpenAPI schema marks stopIds, arrivalsAndDepartures,
+// nearbyStopIds and limitExceeded as required.
+func NewArrivalsAndDeparturesForLocationResponse(
+	arrivalsAndDepartures []ArrivalAndDeparture,
+	references ReferencesModel,
+	stopIds []string,
+	nearbyStopIds []StopWithDistance,
+	situationIds []string,
+	limitExceeded bool,
+	c clock.Clock,
+) ResponseModel {
+	references.Normalize()
+	entryData := map[string]any{
+		"arrivalsAndDepartures": emptyIfNil(arrivalsAndDepartures),
+		"limitExceeded":         limitExceeded,
+		"nearbyStopIds":         emptyIfNil(nearbyStopIds),
+		"situationIds":          emptyIfNil(situationIds),
+		"stopIds":               emptyIfNil(stopIds),
+	}
+	data := map[string]any{
+		"entry":      entryData,
+		"references": references,
+	}
+	return NewOKResponse(data, c)
+}
+
+// emptyIfNil returns an empty slice for nil, so that the field encodes as []
+// and not as null. It lives here and not in internal/utils because utils
+// imports this package.
+func emptyIfNil[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
+}
+
+// NewEmptyArrivalsAndDeparturesForLocationResponse builds the envelope for a
+// query that matched nothing, keeping the populated-case shape because the
+// OpenAPI schema marks entry and references required.
+func NewEmptyArrivalsAndDeparturesForLocationResponse(c clock.Clock) ResponseModel {
+	return NewArrivalsAndDeparturesForLocationResponse(
+		nil, *NewEmptyReferences(), nil, nil, nil, false, c)
 }
 
 // NewResponse creates a standard response using the provided clock.

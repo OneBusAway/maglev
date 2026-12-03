@@ -34,16 +34,22 @@ var (
 	testDbPath              = filepath.Join("../../testdata", "raba-test.db")
 )
 
+func removeTestDb() {
+	_ = os.Remove(testDbPath)
+	_ = os.Remove(testDbPath + "-shm")
+	_ = os.Remove(testDbPath + "-wal")
+}
+
 // TestMain handles setup and cleanup for all tests in this package
 func TestMain(m *testing.M) {
 	// Clean up any leftover test database from interrupted/failed previous runs
-	_ = os.Remove(testDbPath)
+	removeTestDb()
 
 	// Run all tests
 	code := m.Run()
 
 	// Clean up test database after all tests complete
-	_ = os.Remove(testDbPath)
+	removeTestDb()
 
 	os.Exit(code)
 }
@@ -208,6 +214,12 @@ func mustGetStops(t testing.TB, api *RestAPI) []gtfsdb.Stop {
 // into its own in-memory database, so it leaves the shared fixture untouched.
 func createTestApiWithFeed(t testing.TB, feedPath string) *RestAPI {
 	t.Helper()
+	return createTestApiWithFeedAndClock(t, feedPath, clock.RealClock{})
+}
+
+// createTestApiWithFeedAndClock is createTestApiWithFeed with a custom clock.
+func createTestApiWithFeedAndClock(t testing.TB, feedPath string, c clock.Clock) *RestAPI {
+	t.Helper()
 
 	gtfsConfig := gtfs.Config{
 		GtfsURL:      feedPath,
@@ -226,7 +238,7 @@ func createTestApiWithFeed(t testing.TB, feedPath string) *RestAPI {
 		GtfsConfig:          gtfsConfig,
 		GtfsManager:         gtfsManager,
 		DirectionCalculator: gtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries),
-		Clock:               clock.RealClock{},
+		Clock:               c,
 	}
 
 	api := NewRestAPI(application)

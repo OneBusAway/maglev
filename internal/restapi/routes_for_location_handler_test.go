@@ -35,6 +35,18 @@ func TestRoutesForLocationHandlerEndToEnd(t *testing.T) {
 	assert.ElementsMatch(t, model.Data.References.Agencies, []models.AgencyReference{testdata.Raba})
 }
 
+// TestRoutesForLocationHandlerCenteredOnStop checks that centering the search
+// exactly on a stop (here stop 4000, Canby Transfer Center) still returns the
+// routes around it.
+func TestRoutesForLocationHandlerCenteredOnStop(t *testing.T) {
+	api := createTestApi(t)
+
+	resp, model := callAPIHandler[RoutesResponse](t, api, "/api/where/routes-for-location.json?key=TEST&lat=40.589312&lon=-122.353633&radius=50")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.NotEmpty(t, model.Data.List)
+}
+
 func TestRoutesForLocationHandlerIncludeReferences(t *testing.T) {
 	const baseURL = "/api/where/routes-for-location.json?key=TEST&lat=40.583321&lon=-122.426966"
 
@@ -42,11 +54,12 @@ func TestRoutesForLocationHandlerIncludeReferences(t *testing.T) {
 		name           string
 		params         string
 		wantReferences bool
+		wantStatus     int
 	}{
-		{"includeReferences=false suppresses references", "&includeReferences=false", false},
-		{"includeReferences=true populates references", "&includeReferences=true", true},
-		{"includeReferences absent defaults to populated", "", true},
-		{"includeReferences unparseable defaults to populated", "&includeReferences=notabool", true},
+		{"includeReferences=false suppresses references", "&includeReferences=false", false, http.StatusOK},
+		{"includeReferences=true populates references", "&includeReferences=true", true, http.StatusOK},
+		{"includeReferences absent defaults to populated", "", true, http.StatusOK},
+		{"includeReferences unparseable returns 400", "&includeReferences=notabool", false, http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
@@ -55,7 +68,10 @@ func TestRoutesForLocationHandlerIncludeReferences(t *testing.T) {
 
 			resp, model := callAPIHandler[RoutesResponse](t, api, baseURL+tt.params)
 
-			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, tt.wantStatus, resp.StatusCode)
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
 			assert.ElementsMatch(t, []models.Route{testdata.Route19}, model.Data.List, "list must be unaffected by includeReferences")
 
 			if tt.wantReferences {
@@ -428,6 +444,7 @@ func seedRoutesNearLocation(t *testing.T, api *RestAPI, lat, lon float64, count 
 	).Scan(&stopID))
 
 	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM stop_routes WHERE route_id LIKE 'clamp-test-%'`)
 		_, _ = db.ExecContext(ctx, `DELETE FROM stop_times WHERE trip_id LIKE 'clamp-test-%'`)
 		_, _ = db.ExecContext(ctx, `DELETE FROM trips WHERE id LIKE 'clamp-test-%'`)
 		_, _ = db.ExecContext(ctx, `DELETE FROM routes WHERE id LIKE 'clamp-test-%'`)
@@ -450,6 +467,7 @@ func seedRoutesNearLocation(t *testing.T, api *RestAPI, lat, lon float64, count 
 			id, stopID)
 		require.NoError(t, err)
 	}
+	rebuildStopIndexes(t, api)
 }
 
 func TestRoutesForLocationHandlerClampsMaxCountAboveCap(t *testing.T) {
@@ -564,6 +582,9 @@ func TestRoutesForLocationHandlerInvalidMaxCount(t *testing.T) {
 		{"zero", "0", "must be greater than zero"},
 		{"negative", "-5", "must be greater than zero"},
 		{"unparseable", "invalid", `Invalid field value for field "maxCount".`},
+		{"64-bit overflow", "99999999999", `Invalid field value for field "maxCount".`},
+		{"int32 overflow 2147483648", "2147483648", `Invalid field value for field "maxCount".`},
+		{"int32 underflow -2147483649", "-2147483649", `Invalid field value for field "maxCount".`},
 	}
 
 	for _, tt := range tests {

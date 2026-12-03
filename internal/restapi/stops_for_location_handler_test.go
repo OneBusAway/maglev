@@ -16,6 +16,7 @@ import (
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/utils"
 )
 
 func TestStopsForLocationHandlerRequiresValidApiKey(t *testing.T) {
@@ -294,6 +295,8 @@ func TestStopsForLocationSortsByCombinedStopID(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	rebuildStopIndexes(t, api)
+
 	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=2000", lat, lon)
 	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
 
@@ -310,11 +313,137 @@ func TestStopsForLocationSortsByCombinedStopID(t *testing.T) {
 	assert.Less(t, idxA, idxB, "combined ID order puts SortA_9 before SortB_2")
 }
 
+// Platforms inside a station must report the station as their parent, and the
+// station must resolve in references.stops once, as it does for /stop/{id}.
+func TestStopsForLocationReturnsParentStation(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+	lat, lon := 40.585321, -122.426966 // inside the RABA coverage area
+	noon := 12 * 3600 * int64(time.Second)
+
+	const (
+		agencyID         = "LocParentAgency"
+		stationID        = "LocParentStation"
+		routeID          = "LocParentRoute"
+		stationRouteID   = "LocParentStationRoute"
+		serviceID        = "LocParentService"
+		pastServiceID    = "LocParentPastService"
+		tripID           = "LocParentTrip"
+		stationTripID    = "LocParentStationTrip"
+		stationTypeValue = 1
+	)
+	platformIDs := []string{"LocParentPlatformA", "LocParentPlatformB"}
+
+	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID: agencyID, Name: "Location Parent Transit", Url: "http://example.com", Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: stationID, Name: nulls.String("Central Station"), Lat: lat, Lon: lon,
+		LocationType: nulls.Int64(stationTypeValue),
+	})
+	require.NoError(t, err)
+
+	for _, service := range []struct{ id, start, end string }{
+		{serviceID, "20240101", "20241231"},
+		{pastServiceID, "20230101", "20231231"},
+	} {
+		_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+			ID: service.id, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+			StartDate: service.start, EndDate: service.end,
+		})
+		require.NoError(t, err)
+	}
+
+	for _, trip := range []struct{ routeID, tripID, serviceID string }{
+		{routeID, tripID, serviceID},
+		{stationRouteID, stationTripID, pastServiceID},
+	} {
+		_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+			ID: trip.routeID, AgencyID: agencyID, ShortName: nulls.String(trip.routeID), Type: 2,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: trip.tripID, RouteID: trip.routeID, ServiceID: trip.serviceID})
+		require.NoError(t, err)
+	}
+
+	// The station's own route is out of service today, so the station itself
+	// is not listed, but its reference still names that route.
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: stationTripID, StopID: stationID, StopSequence: 1, ArrivalTime: noon, DepartureTime: noon,
+	})
+	require.NoError(t, err)
+
+	for i, platformID := range platformIDs {
+		_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+			ID: platformID, Name: nulls.String(platformID), Lat: lat, Lon: lon + float64(i+1)*0.0001,
+			ParentStation: nulls.String(stationID),
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tripID, StopID: platformID, StopSequence: int64(i + 1), ArrivalTime: noon, DepartureTime: noon,
+		})
+		require.NoError(t, err)
+	}
+
+	rebuildStopIndexes(t, api)
+
+	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=100", lat, lon)
+	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	expectedParentID := utils.FormCombinedID(agencyID, stationID)
+	for _, platformID := range platformIDs {
+		platformIdx := slices.IndexFunc(model.Data.List, func(s models.Stop) bool {
+			return s.ID == utils.FormCombinedID(agencyID, platformID)
+		})
+		require.NotEqual(t, -1, platformIdx, "%s should be returned", platformID)
+		assert.Equal(t, expectedParentID, model.Data.List[platformIdx].Parent)
+	}
+
+	require.Len(t, model.Data.References.Stops, 1, "the shared station should be referenced once")
+	station := model.Data.References.Stops[0]
+	assert.Equal(t, expectedParentID, station.ID)
+	assert.Equal(t, stationTypeValue, station.LocationType)
+
+	combinedStationRouteID := utils.FormCombinedID(agencyID, stationRouteID)
+	assert.Contains(t, station.RouteIDs, combinedStationRouteID)
+	assert.True(t, slices.ContainsFunc(model.Data.References.Routes, func(r models.Route) bool {
+		return r.ID == combinedStationRouteID
+	}), "the station's routes must resolve in references.routes")
+}
+
 func TestStopsForLocationHandlerValidatesMaxCount(t *testing.T) {
 	api := createTestApi(t)
-	resp, model := callAPIHandler[StopsResponse](t, api, "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&maxCount=invalid")
-	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-	assert.Equal(t, http.StatusBadRequest, model.Code)
+
+	tests := []struct {
+		name        string
+		maxCount    string
+		wantStatus  int
+		wantMessage string
+	}{
+		{"non-numeric string", "invalid", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"64-bit integer overflow", "99999999999", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"int32 overflow 2147483648", "2147483648", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"int32 underflow -2147483649", "-2147483649", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"max int32 2147483647 accepted", "2147483647", http.StatusOK, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			url := "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=1000&maxCount=" + tt.maxCount
+			resp, model := callAPIHandler[models.ResponseModel](t, api, url)
+			assert.Equal(t, tt.wantStatus, resp.StatusCode)
+			assert.Equal(t, tt.wantStatus, model.Code)
+			if tt.wantMessage != "" {
+				assert.Contains(t, maxCountFieldErrors(t, model.Data), tt.wantMessage)
+			}
+		})
+	}
 }
 
 func TestStopsForLocationHandlerRouteTypeErrorLimit(t *testing.T) {
@@ -329,6 +458,55 @@ func TestStopsForLocationHandlerRouteTypeErrorLimit(t *testing.T) {
 	routeTypeErrors := model.Data.FieldErrors["routeType"]
 	assert.Len(t, routeTypeErrors, 1, "Should return a single error for invalid routeType")
 	assert.Contains(t, routeTypeErrors[0], "Invalid field value for field", "Error should use standard generic message")
+}
+
+func TestStopsForLocationHandlerRouteTypeInvalidTokens(t *testing.T) {
+	tests := []struct {
+		name      string
+		routeType string
+	}{
+		{
+			name:      "trailing letters after digit",
+			routeType: "3abc",
+		},
+		{
+			name:      "alphanumeric identifier",
+			routeType: "bus",
+		},
+		{
+			name:      "trailing letters in list",
+			routeType: "1,2,bad3",
+		},
+		{
+			name:      "trailing underscore",
+			routeType: "3_extra",
+		},
+		{
+			name:      "64-bit integer overflow exceeding int32",
+			routeType: "99999999999",
+		},
+		{
+			name:      "int32 max plus one",
+			routeType: "2147483648",
+		},
+		{
+			name:      "int32 min minus one",
+			routeType: "-2147483649",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApi(t)
+			url := "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&routeType=" + tt.routeType
+			resp, model := callAPIHandler[StopsResponse](t, api, url)
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			routeTypeErrors := model.Data.FieldErrors["routeType"]
+			require.Len(t, routeTypeErrors, 1, "Should return a single error for invalid routeType")
+			assert.Contains(t, routeTypeErrors[0], "Invalid field value for field", "Error should use standard generic message")
+		})
+	}
 }
 
 func TestStopsForLocationHandlerRouteTypeTooManyTokens(t *testing.T) {
@@ -483,6 +661,8 @@ func TestStopsForLocationQueryTruncatesToMaxCount(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
+
+	rebuildStopIndexes(t, api)
 
 	endpoint := fmt.Sprintf(
 		"/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=2000&query=%s&maxCount=1",
@@ -643,7 +823,7 @@ func TestStopsForLocationAcceptsDocumentedTimeFormats(t *testing.T) {
 	}{
 		{name: "epoch millis", timeParam: serviceDateEpochMs, expectStops: true},
 		{name: "date and time", timeParam: "2025-06-13_14-00-00", expectStops: true},
-		{name: "date only", timeParam: "2025-06-13", expectStops: true},
+		{name: "date only", timeParam: "2025-06-13", expectStops: false},
 		{name: "malformed", timeParam: "garbage", expectStops: false},
 		{name: "absent", timeParam: "", expectStops: false},
 	}
@@ -709,13 +889,15 @@ func TestStopsForLocationUsesAgencyDateForCurrentTime(t *testing.T) {
 		return stopIDs
 	}
 
-	// Both routes to the fallback have to land on the agency's date.
+	// Each route to the fallback has to land on the agency's date.
 	tests := []struct {
 		name      string
 		timeParam string
 	}{
 		{name: "absent", timeParam: ""},
 		{name: "malformed", timeParam: "garbage"},
+		{name: "zero epoch", timeParam: "0"},
+		{name: "negative epoch", timeParam: "-5"},
 	}
 
 	for _, tt := range tests {
@@ -726,4 +908,155 @@ func TestStopsForLocationUsesAgencyDateForCurrentTime(t *testing.T) {
 				"the same local service date must select the same stops on both sides of UTC midnight")
 		})
 	}
+}
+
+// TestStopsForLocationNegativeEpochFallsBackToCurrentTime verifies that passing a negative
+// epoch timestamp (e.g. time=-5) is treated as an unparseable time and falls back to the
+// current time ("now") rather than 1969/1970, matching Java reference server behavior.
+func TestStopsForLocationNegativeEpochFallsBackToCurrentTime(t *testing.T) {
+	// A mock clock on a service date when RABA has active service (2025-06-13 14:00:00 local).
+	serviceClock := clock.NewMockClock(time.Date(2025, 6, 13, 21, 0, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, serviceClock)
+
+	baseURL := "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=2500"
+
+	respDefault, modelDefault := callAPIHandler[StopsResponse](t, api, baseURL)
+	require.Equal(t, http.StatusOK, respDefault.StatusCode)
+	require.NotEmpty(t, modelDefault.Data.List, "stops must be returned for active service date")
+
+	for _, rawTime := range []string{"-5", "-1", "-0"} {
+		t.Run("time="+rawTime, func(t *testing.T) {
+			respNeg, modelNeg := callAPIHandler[StopsResponse](t, api, baseURL+"&time="+rawTime)
+			require.Equal(t, http.StatusOK, respNeg.StatusCode)
+			assert.Equal(t, modelDefault.Data.List, modelNeg.Data.List,
+				"negative epoch time=%s must fall back to current time and return identical stops", rawTime)
+			assert.Equal(t, modelDefault.Data.References, modelNeg.Data.References,
+				"negative epoch time=%s references must match current time fallback", rawTime)
+		})
+	}
+}
+
+// TestStopsForLocationStopCodeFallback tests that a stop entry with no stop_code defined in the
+// feed falls back to the raw stop entity id for stop.Code.
+func TestStopsForLocationStopCodeFallback(t *testing.T) {
+	const (
+		agencyID = "A1"
+		stopID   = "S1"
+		routeID  = "R1"
+		svcID    = "SVC1"
+		tripID   = "Trip1"
+		lat      = "40.583321"
+		lon      = "-122.426966"
+	)
+
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			agencyID + ",Agency 1,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			routeID + "," + agencyID + ",A1-R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			svcID + ",1,1,1,1,1,1,1,20240101,20241231\n",
+		// The feed defines no stop_code for the stop.
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			stopID + ",No Code Stop," + lat + "," + lon + "\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			routeID + "," + svcID + "," + tripID + "\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			tripID + ",12:00:00,12:00:00," + stopID + ",1\n" +
+			tripID + ",12:05:00,12:05:00," + stopID + ",2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, mockClock, "no-stop-code.zip", files)
+
+	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%s&lon=%s&radius=100", lat, lon)
+	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	require.Len(t, model.Data.List, 1, "expected only 1 stop returned, got: %d", len(model.Data.List))
+
+	stop := model.Data.List[0]
+
+	assert.Equal(t, stopID, stop.Code, "stop_code should fall back to the raw stop entity id when stop_code is not defined in the feed")
+}
+
+// A stop without a stop_code can be found by the id it shows as its code, as in
+// Java's stop search index. A stop with a stop_code is found only by that code.
+func TestStopsForLocationQueryMatchesStopCodeFallback(t *testing.T) {
+	const lat, lon = "40.583321", "-122.426966"
+
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A1,Agency 1,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,A1,A1-R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"SVC1,1,1,1,1,1,1,1,20240101,20241231\n",
+		"stops.txt": "stop_id,stop_code,stop_name,stop_lat,stop_lon\n" +
+			"S1,,No Code Stop," + lat + "," + lon + "\n" +
+			"S2,C2,Coded Stop,40.584,-122.427\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"R1,SVC1,Trip1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"Trip1,12:00:00,12:00:00,S1,1\n" +
+			"Trip1,12:05:00,12:05:00,S2,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, mockClock, "stop-code-query.zip", files)
+
+	for _, tt := range []struct {
+		query   string
+		wantIDs []string
+	}{
+		{"S1", []string{"A1_S1"}}, // no stop_code: matched by its id
+		{"C2", []string{"A1_S2"}}, // matched by its stop_code
+		{"S2", nil},               // has a stop_code, so its id isn't searchable
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%s&lon=%s&query=%s", lat, lon, tt.query)
+			resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			var gotIDs []string
+			for _, stop := range model.Data.List {
+				gotIDs = append(gotIDs, stop.ID)
+			}
+			assert.Equal(t, tt.wantIDs, gotIDs)
+		})
+	}
+}
+
+func TestStopsForLocation_AgencyWithUnderscore(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"AGENCY_ONE,Agency One,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"ROUTE_100,AGENCY_ONE,100,Route 100,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc1,1,1,1,1,1,1,1,20240101,20241231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Stop 1,47.6062,-122.3321\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"ROUTE_100,svc1,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,12:00:00,12:00:00,s1,1\n" +
+			"t1,12:05:00,12:05:00,s1,2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, mockClock, "agency-underscore-location.zip", files)
+
+	endpoint := "/api/where/stops-for-location.json?key=TEST&lat=47.6062&lon=-122.3321&radius=1000"
+	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+
+	assert.Equal(t, []string{"AGENCY_ONE_ROUTE_100"}, model.Data.List[0].RouteIDs)
+
+	require.Len(t, model.Data.References.Agencies, 1)
+	assert.Equal(t, "AGENCY_ONE", model.Data.References.Agencies[0].ID)
+
+	require.Len(t, model.Data.References.Routes, 1)
+	assert.Equal(t, "AGENCY_ONE_ROUTE_100", model.Data.References.Routes[0].ID)
+	assert.Equal(t, "AGENCY_ONE", model.Data.References.Routes[0].AgencyID)
 }

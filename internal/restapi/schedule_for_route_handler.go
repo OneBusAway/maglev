@@ -1,8 +1,7 @@
 package restapi
 
 import (
-	"database/sql"
-	"errors"
+	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -10,8 +9,13 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
 )
+
+// pickupDropOffNotAvailable is GTFS pickup_type and drop_off_type 1:
+// passengers cannot board, or cannot alight, at that stop.
+const pickupDropOffNotAvailable int64 = 1
 
 // scheduleForRouteHandler returns the full schedule for a route on a given date,
 // organized by stop-trip groupings with associated service IDs.
@@ -24,23 +28,29 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	dateParam := r.URL.Query().Get("date")
 	ctx := r.Context()
 
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			api.sendNotFound(w, r)
+	// An unparseable date is a field error even when the ID resolves to nothing, so it has
+	// to be caught before the route/agency lookup below. Resolving the date to a service date
+	// needs that agency's timezone, so the parse itself stays where it is.
+	if dateParam != "" {
+		if err := utils.ValidateServiceDate(dateParam); err != nil {
+			api.validationErrorResponse(w, r, map[string][]string{"date": {err.Error()}})
 			return
 		}
-		api.serverErrorResponse(w, r, err)
+	}
+
+	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	if err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
+	if route.ID == "" || route.AgencyID != agencyID {
+		api.sendNotFound(w, r)
 		return
 	}
 
 	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			api.sendNotFound(w, r)
-			return
-		}
-		api.serverErrorResponse(w, r, err)
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 	loc, err := loadAgencyLocation(agency.ID, agency.Timezone)
@@ -49,45 +59,24 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var targetDate string
-	var scheduleDate int64
-	if dateParam != "" {
-		parsedDate, parseErr := time.ParseInLocation("2006-01-02", dateParam, loc)
-		if parseErr != nil {
-			epochMs, numErr := strconv.ParseInt(dateParam, 10, 64)
-			if numErr != nil {
-				api.validationErrorResponse(w, r, map[string][]string{
-					"date": {"Invalid date format. Use YYYY-MM-DD"},
-				})
-				return
-			}
-			t := time.UnixMilli(epochMs).In(loc)
-			y, m, d := t.Date()
-			parsedDate = time.Date(y, m, d, 0, 0, 0, 0, loc)
-		}
-		y, m, d := parsedDate.Date()
-		startOfDay := time.Date(y, m, d, 0, 0, 0, 0, loc)
-		targetDate = startOfDay.Format("20060102")
-		scheduleDate = startOfDay.UnixMilli()
-	} else {
-		now := api.Clock.Now().In(loc)
-		y, m, d := now.Date()
-		startOfDay := time.Date(y, m, d, 0, 0, 0, 0, loc)
-		targetDate = startOfDay.Format("20060102")
-		scheduleDate = startOfDay.UnixMilli()
-	}
+	now := api.Clock.Now().In(loc)
+	serviceDay := serviceDayFromQueryDate(dateParam, loc, now)
+	// scheduleDate is the base clients add stop-time durations to. That base is
+	// the service-day start, which is not local midnight on a DST transition day.
+	targetDate := serviceDay.String()
+	scheduleDate := serviceDay.Start(loc).UnixMilli()
 
 	agencyModel := models.AgencyReferenceFromDatabase(&agency)
 	routeModel := models.NewRoute(
 		utils.FormCombinedID(agencyID, route.ID),
 		route.AgencyID,
-		route.ShortName.String,
-		route.LongName.String,
-		route.Desc.String,
+		nulls.StringOrEmpty(route.ShortName),
+		nulls.StringOrEmpty(route.LongName),
+		nulls.StringOrEmpty(route.Desc),
 		models.RouteType(route.Type),
-		route.Url.String,
-		route.Color.String,
-		route.TextColor.String)
+		nulls.StringOrEmpty(route.Url),
+		nulls.StringOrEmpty(route.Color),
+		nulls.StringOrEmpty(route.TextColor))
 
 	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, targetDate)
 	if err != nil {
@@ -95,20 +84,25 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// noTripsResponse distinguishes the two no-service cases for this route: if the
-	// route has no service on any date after the requested one, the reason is
-	// ServiceDateOutOfRange; otherwise the route simply has no service that day
-	// (NoServiceThatDay). Both return body code 200 with an empty-schedule body.
+	// noTripsResponse distinguishes the two empty-schedule cases for this route
+	// using the planned service span (wiki SD-01): outside [first, last] is
+	// ServiceDateOutOfRange; inside with no trips that day is NoServiceThatDay.
+	// Both return body code 200 with an empty-schedule body.
 	noTripsResponse := func() (models.ResponseModel, error) {
-		hasFuture, err := api.GtfsManager.GtfsDB.Queries.RouteHasFutureService(ctx, gtfsdb.RouteHasFutureServiceParams{
-			RouteID: routeID,
-			RefDate: targetDate,
-		})
+		span, err := api.GtfsManager.GtfsDB.Queries.GetRouteServiceSpan(ctx, routeID)
+		if err != nil {
+			return models.ResponseModel{}, err
+		}
+		first, err := gtfsdb.CoalesceYYYYMMDD(span.FirstDate)
+		if err != nil {
+			return models.ResponseModel{}, err
+		}
+		last, err := gtfsdb.CoalesceYYYYMMDD(span.LastDate)
 		if err != nil {
 			return models.ResponseModel{}, err
 		}
 		text := "NoServiceThatDay"
-		if hasFuture == 0 {
+		if first == "" || last == "" || targetDate < first || targetDate > last {
 			text = "ServiceDateOutOfRange"
 		}
 		return buildNoServiceResponse(agencyID, routeID, scheduleDate, agencyModel, routeModel, text, api.Clock), nil
@@ -170,36 +164,6 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 
 		tripsInGroup := group.Trips
 
-		seenDirSvcIDs := make(map[string]bool)
-		var dirServiceIDs []string
-		for _, trip := range tripsInGroup {
-			if !seenDirSvcIDs[trip.ServiceID] {
-				seenDirSvcIDs[trip.ServiceID] = true
-				dirServiceIDs = append(dirServiceIDs, trip.ServiceID)
-			}
-		}
-
-		var orderedStopIDs []string
-		var err error
-		if !group.DirectionID.Valid {
-			orderedStopIDs, err = api.GtfsManager.GtfsDB.Queries.GetOrderedStopIDsForTrip(ctx, tripsInGroup[0].ID)
-		} else {
-			orderedStopIDs, err = api.GtfsManager.GtfsDB.Queries.GetOrderedStopIDsForRouteDirection(ctx,
-				gtfsdb.GetOrderedStopIDsForRouteDirectionParams{
-					RouteID:     routeID,
-					DirectionID: group.DirectionID,
-					ServiceIds:  dirServiceIDs,
-				})
-		}
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
-
-		for _, stopID := range orderedStopIDs {
-			globalStopIDSet[stopID] = struct{}{}
-		}
-
 		rawTripIDs := make([]string, 0, len(tripsInGroup))
 		for _, trip := range tripsInGroup {
 			rawTripIDs = append(rawTripIDs, trip.ID)
@@ -216,6 +180,15 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			stopTimesByTrip[st.TripID] = append(stopTimesByTrip[st.TripID], st)
 		}
 
+		orderedStopIDs, err := api.orderGroupStops(ctx, tripsInGroup, stopTimesByTrip)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
+		for _, stopID := range orderedStopIDs {
+			globalStopIDSet[stopID] = struct{}{}
+		}
+
 		// Collect headsigns; fall back to the last stop's name when a trip has no
 		// recorded headsign, matching the Java reference behavior.
 		seenHeadsigns := make(map[string]bool)
@@ -223,7 +196,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		var fallbackStopIDs []string
 		seenFallbackStops := make(map[string]bool)
 		for _, trip := range tripsInGroup {
-			hs := trip.TripHeadsign.String
+			hs := nulls.StringOrEmpty(trip.TripHeadsign)
 			if hs != "" {
 				if !seenHeadsigns[hs] {
 					seenHeadsigns[hs] = true
@@ -244,7 +217,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			for _, s := range lastStops {
-				name := s.Name.String
+				name := nulls.StringOrEmpty(s.Name)
 				if name != "" && !seenHeadsigns[name] {
 					seenHeadsigns[name] = true
 					headsigns = append(headsigns, name)
@@ -267,13 +240,18 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			for _, st := range stopTimes {
 				arrivalDur := time.Duration(st.ArrivalTime)
 				departureDur := time.Duration(st.DepartureTime)
+				// Passengers may alight unless drop_off_type is 1, and may
+				// board unless pickup_type is 1. An absent type is stored as
+				// NULL, which is the GTFS default of 0. Types 0, 2, and 3
+				// allow service. Java compares the clock time with > 0, so a
+				// midnight stop looks unavailable and these columns are ignored.
 				stopTimesList = append(stopTimesList, models.RouteStopTime{
-					ArrivalEnabled:   arrivalDur > 0,
+					ArrivalEnabled:   nulls.Int64OrDefault(st.DropOffType, 0) != pickupDropOffNotAvailable,
 					ArrivalTime:      models.NewModelDuration(arrivalDur),
-					DepartureEnabled: departureDur > 0,
+					DepartureEnabled: nulls.Int64OrDefault(st.PickupType, 0) != pickupDropOffNotAvailable,
 					DepartureTime:    models.NewModelDuration(departureDur),
 					ServiceID:        utils.FormCombinedID(agencyID, trip.ServiceID),
-					StopHeadsign:     st.StopHeadsign.String,
+					StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),
 					StopID:           utils.FormCombinedID(agencyID, st.StopID),
 					TripID:           combinedTripID,
 				})
@@ -321,11 +299,11 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				combinedTripID,
 				utils.FormCombinedID(agencyID, t.RouteID),
 				utils.FormCombinedID(agencyID, t.ServiceID),
-				t.TripHeadsign.String,
-				t.TripShortName.String,
+				nulls.StringOrEmpty(t.TripHeadsign),
+				nulls.StringOrEmpty(t.TripShortName),
 				strconv.FormatInt(t.DirectionID.Int64, 10),
-				utils.FormCombinedID(agencyID, t.BlockID.String),
-				utils.FormCombinedID(agencyID, t.ShapeID.String),
+				utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
+				utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
 			)
 			references.Trips = append(references.Trips, *tripRef)
 		}
@@ -337,12 +315,25 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	if len(uniqueStopIDs) > 0 {
-		modelStops, _, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, agencyID, uniqueStopIDs)
+		modelStops, stopRoutes, err := stopModelsByIDs(api, ctx, agencyID, uniqueStopIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
 		references.Stops = append(references.Stops, modelStops...)
+
+		// Every routeId a stop reference lists must resolve in references.routes.
+		for combinedID, row := range stopRoutes {
+			if _, ok := routeRefs[combinedID]; ok {
+				continue
+			}
+			references.Routes = append(references.Routes, routeReferenceFromStopRow(row))
+			api.appendRouteAgencyReference(ctx, references, row.AgencyID, agencyID)
+		}
+		if err := api.mergeParentStopsIntoReferences(ctx, references, modelStops, agencyID); err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 	}
 
 	for _, sref := range stopTimesRefs {
@@ -368,6 +359,7 @@ func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agency
 	refs := models.NewEmptyReferences()
 	refs.Agencies = append(refs.Agencies, agencyModel)
 	refs.Routes = append(refs.Routes, routeModel)
+	refs.Normalize()
 	entry := models.ScheduleForRouteEntry{
 		RouteID:           utils.FormCombinedID(agencyID, routeID),
 		ScheduleDate:      scheduleDate,
@@ -379,4 +371,35 @@ func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agency
 		"references": *refs,
 	}
 	return models.NewResponse(200, data, text, clk)
+}
+
+func (api *RestAPI) orderGroupStops(ctx context.Context, trips []gtfsdb.Trip, stopTimesByTrip map[string][]gtfsdb.StopTime) ([]string, error) {
+	sequences := make([][]string, 0, len(trips))
+	var stopIDs []string
+	seen := make(map[string]bool)
+	for _, trip := range trips {
+		stopTimes := stopTimesByTrip[trip.ID]
+		if len(stopTimes) == 0 {
+			continue
+		}
+		sequence := make([]string, len(stopTimes))
+		for i, st := range stopTimes {
+			sequence[i] = st.StopID
+			if !seen[st.StopID] {
+				seen[st.StopID] = true
+				stopIDs = append(stopIDs, st.StopID)
+			}
+		}
+		sequences = append(sequences, sequence)
+	}
+
+	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	if err != nil {
+		return nil, err
+	}
+	coordinates := make(map[string]models.Location, len(stops))
+	for _, stop := range stops {
+		coordinates[stop.ID] = models.Location{Lat: stop.Lat, Lon: stop.Lon}
+	}
+	return utils.OrderStopsAlongRoute(sequences, coordinates), nil
 }

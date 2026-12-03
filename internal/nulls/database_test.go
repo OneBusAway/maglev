@@ -6,6 +6,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNullStringOrEmpty(t *testing.T) {
@@ -17,6 +18,13 @@ func TestNullStringOrDefault(t *testing.T) {
 	assert.Equal(t, "test", StringOrDefault(sql.NullString{String: "test", Valid: true}, "fallback"))
 	assert.Equal(t, "", StringOrDefault(sql.NullString{String: "", Valid: true}, "fallback"))
 	assert.Equal(t, "fallback", StringOrDefault(sql.NullString{String: "test", Valid: false}, "fallback"))
+}
+
+func TestStringOrNonEmpty(t *testing.T) {
+	assert.Equal(t, "S1", StringOrNonEmpty(sql.NullString{String: "S1", Valid: true}, "raw"))
+	assert.Equal(t, " S1 ", StringOrNonEmpty(sql.NullString{String: " S1 ", Valid: true}, "raw"))
+	assert.Equal(t, "raw", StringOrNonEmpty(sql.NullString{String: "", Valid: true}, "raw"))
+	assert.Equal(t, "raw", StringOrNonEmpty(sql.NullString{}, "raw"))
 }
 
 func TestNullInt64OrDefault(t *testing.T) {
@@ -32,4 +40,28 @@ func TestNonEmptyString(t *testing.T) {
 func TestNullWheelchairBoardingOrUnknown(t *testing.T) {
 	assert.Equal(t, gtfs.WheelchairBoarding_Possible, WheelchairBoardingOrUnknown(sql.NullInt64{Int64: int64(gtfs.WheelchairBoarding_Possible), Valid: true}))
 	assert.Equal(t, gtfs.WheelchairBoarding_NotSpecified, WheelchairBoardingOrUnknown(sql.NullInt64{Int64: 0, Valid: false}))
+}
+
+func TestFloat64Ptr(t *testing.T) {
+	assert.Nil(t, Float64Ptr(sql.NullFloat64{Valid: false}), "invalid NullFloat64 returns nil")
+
+	got := Float64Ptr(sql.NullFloat64{Float64: 0.0, Valid: true})
+	require.NotNil(t, got, "valid NullFloat64 with zero value returns a pointer, not nil")
+	assert.Equal(t, 0.0, *got)
+}
+
+func TestFloat64FromPtr(t *testing.T) {
+	zero := 0.0
+	value := 1500.5
+
+	// The case this exists for: 0 is a real distance, not a missing one.
+	got := Float64FromPtr(&zero)
+	assert.True(t, got.Valid, "a pointer to 0 is a supplied value")
+	assert.Equal(t, 0.0, got.Float64)
+
+	got = Float64FromPtr(&value)
+	assert.True(t, got.Valid)
+	assert.Equal(t, 1500.5, got.Float64)
+
+	assert.False(t, Float64FromPtr(nil).Valid, "only a nil pointer is null")
 }

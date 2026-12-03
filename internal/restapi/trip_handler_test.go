@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/utils"
@@ -29,6 +31,20 @@ func TestTripHandlerRequiresValidApiKey(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	assert.Equal(t, http.StatusUnauthorized, model.Code)
 	assert.Equal(t, "permission denied", model.Text)
+}
+
+// GTFS IDs are free text. RABA has trips such as "Route 15 Southbound",
+// and Maglev returns those IDs from other endpoints (schedule-for-route),
+// so /trip must accept them back.
+func TestTripHandlerAcceptsTripIDWithSpaces(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	tripID := utils.FormCombinedID(testdata.Raba.ID, "Route 15 Southbound")
+	resp, model := callAPIHandler[TripEntryResponse](t, api, tripURL(url.PathEscape(tripID)))
+
+	require.Equal(t, http.StatusOK, resp.StatusCode, model.Text)
+	assert.Equal(t, tripID, model.Data.Entry.ID)
 }
 
 func TestTripHandlerEndToEnd(t *testing.T) {
@@ -149,4 +165,20 @@ func TestTripHandler_NotFoundAndMalformed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTripHandler_BlocklessTripUsesTripIDAsBlockID(t *testing.T) {
+	files := basicTripsForRouteFiles()
+	files["trips.txt"] = "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+		tripsForRouteRouteID + ",tfr-svc," + tripsForRouteTripID + "," + tripsForRouteHeadsign + ",0,\n"
+	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "blockless.zip", files)
+
+	combinedTripID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteTripID)
+
+	_, trip := callAPIHandler[TripEntryResponse](t, api, tripURL(combinedTripID))
+	assert.Equal(t, combinedTripID, trip.Data.Entry.BlockID)
+
+	_, details := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-details/"+combinedTripID+".json?key=TEST")
+	require.Len(t, details.Data.References.Trips, 1)
+	assert.Equal(t, combinedTripID, details.Data.References.Trips[0].BlockID)
 }

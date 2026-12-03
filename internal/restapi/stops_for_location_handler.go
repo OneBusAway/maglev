@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,13 +22,12 @@ import (
 // stopsForLocationHandler returns stops near a geographic location, specified by
 // lat/lon coordinates with an optional radius or latSpan/lonSpan bounding box.
 func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Request) {
+	includeReferences, fieldErrors := ShouldIncludeReferences(r, nil)
 	queryParams := r.URL.Query()
 
-	var fieldErrors map[string][]string
 	loc, fieldErrors := api.parseLocationParams(r, fieldErrors)
 	maxCount, fieldErrors := utils.ParseMaxCountClamped(queryParams, models.DefaultMaxCountForStops, fieldErrors)
 	query := queryParams.Get("query")
-	includeReferences := ShouldIncludeReferences(r)
 
 	var routeTypes []int
 	if routeTypeStr := queryParams.Get("routeType"); routeTypeStr != "" {
@@ -45,8 +46,8 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 			for _, rtStr := range routeTypeStrs {
 				rtStr = strings.TrimSpace(rtStr)
 				if rtStr != "" {
-					var rt int
-					if _, err := fmt.Sscanf(rtStr, "%d", &rt); err != nil {
+					rt, err := strconv.ParseInt(rtStr, 10, 32)
+					if err != nil {
 						if fieldErrors == nil {
 							fieldErrors = make(map[string][]string)
 						}
@@ -56,7 +57,7 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 							}
 						}
 					} else {
-						routeTypes = append(routeTypes, rt)
+						routeTypes = append(routeTypes, int(rt))
 					}
 				}
 			}
@@ -98,12 +99,14 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	var stops []gtfsdb.Stop
 	var limitExceeded bool
 	if !outOfRange {
-		stops, limitExceeded = api.GtfsManager.GetStopsForLocation(ctx, loc, query, maxCount, routeTypes)
+		stops, limitExceeded, err = api.GtfsManager.GetStopsForLocation(ctx, loc, query, maxCount, routeTypes)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 	}
 
 	results := []models.Stop{}
-	routeIDs := map[string]bool{}
-	agencyIDs := map[string]bool{}
 
 	stopIDs := make([]string, 0, len(stops))
 	stopMap := make(map[string]gtfsdb.Stop)
@@ -114,20 +117,8 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	if len(stopIDs) == 0 {
 		// Return empty response if no stops found
-		agencies := utils.FilterAgencies(allAgencies, agencyIDs)
-		if agencies == nil {
-			agencies = []models.AgencyReference{}
-		}
-
-		routes := utils.FilterRoutes(api.GtfsManager.GtfsDB.Queries, ctx, routeIDs)
-		if routes == nil {
-			routes = []models.Route{}
-		}
-
 		// This response has no situationIds, so situation references remain empty.
 		references := models.NewEmptyReferences()
-		references.Agencies = agencies
-		references.Routes = routes
 		response := models.NewListResponseWithRange(results, *references, outOfRange, api.Clock, false)
 		api.sendResponse(w, r, response)
 		return
@@ -184,21 +175,11 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 		resultRawStopIDs = append(resultRawStopIDs, stopID)
 
-		direction := api.DirectionCalculator.CalculateStopDirection(ctx, stop.ID, stop.Direction)
-
-		results = append(results, models.NewStop(
-			nulls.StringOrEmpty(stop.Code),
-			direction,
-			utils.FormCombinedID(agency.ID, stop.ID),
-			nulls.StringOrEmpty(stop.Name),
-			"",
-			utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
-			stop.Lat,
-			stop.Lon,
-			0,
-			rids,
-			rids,
-		))
+		combinedRouteIDs := make([]string, 0, len(rids))
+		for _, r := range rids {
+			combinedRouteIDs = append(combinedRouteIDs, utils.FormCombinedID(r.agencyID, r.routeID))
+		}
+		results = append(results, api.buildSearchStopModel(ctx, agency.ID, stop, combinedRouteIDs))
 	}
 
 	if ctx.Err() != nil {
@@ -225,25 +206,28 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	// When includeReferences=false the references block is present but empty.
 	if includeReferences {
 		// References describe the returned stops, so they are collected after capping.
+		parentStops, parentRouteIDs, err := api.parentStationReferences(ctx, resultRawStopIDs, stopMap, stopAgency)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
+		references.Stops = parentStops
+
+		routeIDs := map[string]bool{}
+		agencyIDs := map[string]bool{}
+
 		for _, stopID := range resultRawStopIDs {
-			for _, routeID := range stopRouteIDs[stopID] {
-				agencyID, _, err := utils.ExtractAgencyIDAndCodeID(routeID)
-				if err != nil {
-					continue
-				}
-				agencyIDs[agencyID] = true
-				routeIDs[routeID] = true
-			}
+			collectRouteReferenceIDs(stopRouteIDs[stopID], routeIDs, agencyIDs)
+		}
+		for _, stationRouteIDs := range parentRouteIDs {
+			collectRouteReferenceIDs(stationRouteIDs, routeIDs, agencyIDs)
 		}
 
 		agencies := utils.FilterAgencies(allAgencies, agencyIDs)
-		routes := utils.FilterRoutes(api.GtfsManager.GtfsDB.Queries, ctx, routeIDs)
-
-		if agencies == nil {
-			agencies = []models.AgencyReference{}
-		}
-		if routes == nil {
-			routes = []models.Route{}
+		routes, err := utils.FilterRoutes(api.GtfsManager.GtfsDB.Queries, ctx, routeIDs)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
 		}
 
 		references.Agencies = agencies
@@ -252,6 +236,62 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	response := models.NewListResponseWithRange(results, *references, outOfRange, api.Clock, isLimitExceeded)
 	api.sendResponse(w, r, response)
+}
+
+// parentStationID returns the combined ID of the stop's parent station under
+// agencyID, or "" when the stop has no parent station.
+func parentStationID(agencyID string, stop gtfsdb.Stop) string {
+	parentStation := nulls.StringOrEmpty(stop.ParentStation)
+	if parentStation == "" {
+		return ""
+	}
+	return utils.FormCombinedID(agencyID, parentStation)
+}
+
+// parentStationReferences builds stop references for the parent stations of
+// the given stops, labelled with the same combined IDs the stops' parent
+// fields carry. It also returns the stopRoute pairs serving each station,
+// keyed by bare station ID, so their routes can be referenced too.
+func (api *RestAPI) parentStationReferences(
+	ctx context.Context,
+	stopIDs []string,
+	stopMap map[string]gtfsdb.Stop,
+	stopAgency map[string]*gtfsdb.GetAgenciesForStopsRow,
+) ([]models.Stop, map[string][]stopRoute, error) {
+	parentIDsByBareID := make(map[string][]string)
+	for _, stopID := range stopIDs {
+		stop := stopMap[stopID]
+		parentID := parentStationID(stopAgency[stopID].ID, stop)
+		bareParentID := nulls.StringOrEmpty(stop.ParentStation)
+		if parentID == "" || slices.Contains(parentIDsByBareID[bareParentID], parentID) {
+			continue
+		}
+		parentIDsByBareID[bareParentID] = append(parentIDsByBareID[bareParentID], parentID)
+	}
+	if len(parentIDsByBareID) == 0 {
+		return []models.Stop{}, nil, nil
+	}
+
+	bareParentIDs := slices.Sorted(maps.Keys(parentIDsByBareID))
+	parents, err := utils.QueryInBatches(ctx, bareParentIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	parentStops, routesByStop, err := api.stopReferences(ctx, parents, parentIDsByBareID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build parent stop references: %w", err)
+	}
+	return parentStops, routesByStop, nil
+}
+
+// collectRouteReferenceIDs marks each route ID, and the agency that
+// owns it, for inclusion in the references block.
+func collectRouteReferenceIDs(routes []stopRoute, routeIDs, agencyIDs map[string]bool) {
+	for _, r := range routes {
+		agencyIDs[r.agencyID] = true
+		routeIDs[utils.FormCombinedID(r.agencyID, r.routeID)] = true
+	}
 }
 
 // queryTimeForStops resolves the time that selects which service date's routes are
@@ -272,7 +312,7 @@ func (api *RestAPI) queryTimeForStops(ctx context.Context, timeParam string, age
 		return api.Clock.Now()
 	}
 
-	_, parsedTime, _, ok := utils.ParseTimeParameter(timeParam, location, api.Clock)
+	_, parsedTime, _, ok := utils.ParseTimeParameterOrNow(timeParam, location, api.Clock)
 	if !ok {
 		return api.Clock.Now().In(location)
 	}
@@ -287,19 +327,10 @@ func (api *RestAPI) routeIDsByStop(
 	stopIDs []string,
 	stopCodeQuery string,
 	activeServiceIDs []string,
-) (map[string][]string, error) {
-	reqLogger := logging.ForComponent(ctx, "http_server")
-	byStop := make(map[string][]string)
-	collect := func(stopID string, routeID interface{}) {
-		routeIDStr, ok := routeID.(string)
-		if !ok {
-			reqLogger.Warn("unexpected RouteID type", "stopID", stopID, "routeID", routeID)
-			return
-		}
-		if _, _, err := utils.ExtractAgencyIDAndCodeID(routeIDStr); err != nil {
-			return
-		}
-		byStop[stopID] = append(byStop[stopID], routeIDStr)
+) (map[string][]stopRoute, error) {
+	byStop := make(map[string][]stopRoute)
+	collect := func(stopID, agencyID, routeID string) {
+		byStop[stopID] = append(byStop[stopID], stopRoute{agencyID: agencyID, routeID: routeID})
 	}
 
 	if stopCodeQuery != "" {
@@ -307,8 +338,9 @@ func (api *RestAPI) routeIDsByStop(
 		if err != nil {
 			return nil, err
 		}
+		utils.SortRouteIDsForStopsRowsByName(rows)
 		for _, row := range rows {
-			collect(row.StopID, row.RouteID)
+			collect(row.StopID, row.AgencyID, row.RouteID)
 		}
 		return byStop, nil
 	}
@@ -324,8 +356,9 @@ func (api *RestAPI) routeIDsByStop(
 	if err != nil {
 		return nil, err
 	}
+	utils.SortActiveRouteIDsForStopsRowsByName(rows)
 	for _, row := range rows {
-		collect(row.StopID, row.RouteID)
+		collect(row.StopID, row.AgencyID, row.RouteID)
 	}
 	return byStop, nil
 }

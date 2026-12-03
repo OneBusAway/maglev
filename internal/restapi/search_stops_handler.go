@@ -66,14 +66,14 @@ func extractFTS5Terms(sanitizedQuery string) []string {
 // searchStopsHandler searches for stops matching a user-provided query string
 // using full-text search, with optional geographic bounds filtering.
 func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
+	includeReferences, referenceErrors := ShouldIncludeReferences(r, nil)
+
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 	ctx := r.Context()
 
 	// 1. Parse Parameters
 	queryParams := r.URL.Query()
-	fieldErrors := make(map[string][]string)
-
-	includeReferences := ShouldIncludeReferences(r)
+	fieldErrors := referenceErrors
 
 	// Standardized parameter parsing
 	query, fieldErrors := utils.ParseRequiredStringParam(queryParams, "input", fieldErrors)
@@ -147,6 +147,12 @@ func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
 
 	stops, isLimitExceeded := utils.PaginateSlice(stops, 0, limit)
 
+	if len(stops) == 0 {
+		response := models.NewListResponseWithRange([]models.Stop{}, *models.NewEmptyReferences(), false, api.Clock, false)
+		api.sendResponse(w, r, response)
+		return
+	}
+
 	// 4. Batch Fetch Related Data
 	stopIDs := make([]string, len(stops))
 	for i, s := range stops {
@@ -158,6 +164,7 @@ func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
 		api.serverErrorResponse(w, r, fmt.Errorf("failed to fetch routes for stops: %w", err))
 		return
 	}
+	utils.SortRoutesForStopsRowsByName(routesRows)
 
 	agencyRows, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, stopIDs)
 	if err != nil {
@@ -276,12 +283,9 @@ func stopFromSearchRow(row gtfsdb.SearchStopsByNameRow) gtfsdb.Stop {
 	}
 }
 
-// buildSearchStopModel builds a stop model for a search result, adding the parent
-// station field that the shared buildStopModel does not set.
+// buildSearchStopModel builds a stop model for a search result.
 func (api *RestAPI) buildSearchStopModel(ctx context.Context, agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
-	stopModel := api.buildStopModel(ctx, agencyID, stop, combinedRouteIDs)
-	stopModel.Parent = utils.FormCombinedID(agencyID, nulls.StringOrEmpty(stop.ParentStation))
-	return stopModel
+	return api.buildStopModel(ctx, agencyID, stop, combinedRouteIDs)
 }
 
 // buildSearchParentStationReferences resolves parent stations into references, emitting one

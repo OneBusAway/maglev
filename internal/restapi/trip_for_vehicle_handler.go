@@ -6,32 +6,46 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 
+	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
 // tripForVehicleHandler returns trip details for the trip currently being served by a given vehicle.
 func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request) {
+	// A trip-update vehicle positions its block several times: to find the
+	// active trip, its service date, and its status. They share snapshots.
+	r = r.WithContext(WithSnapshotCache(r.Context(), newSnapshotCache()))
+	includeReferences, referenceErrors := ShouldIncludeReferences(r, nil)
+	if len(referenceErrors) > 0 {
+		api.validationErrorResponse(w, r, referenceErrors)
+		return
+	}
+
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 	agencyID, vehicleID, ok := api.extractAndValidateAgencyCodeID(w, r)
 	if !ok {
 		return
 	}
 
-	tripID, ok := api.getVehicleTripIDOr404(w, r, agencyID, vehicleID)
+	resolved, ok := api.getVehicleTripOr404(w, r, agencyID, vehicleID)
 	if !ok {
 		return
 	}
+	agencyID, tripID := resolved.agencyID, resolved.tripID
 
-	ctx := r.Context()
+	// BuildTripStatus and BuildTripSchedule look up the same trip, stop-time,
+	// shape and frequency rows; the read memo fetches each once.
+	ctx := gtfsdb.WithReadMemo(r.Context())
 
 	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
 	if err != nil {
-		api.serverErrorResponse(w, r, err)
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 
@@ -49,17 +63,28 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var currentTime time.Time
-	if params.Time != nil {
-		currentTime = *params.Time
+	currentTime := api.resolveTripQueryTime(params.Time, loc)
+
+	var date servicedate.Date
+	if params.ServiceDate != nil {
+		date = servicedate.FromInstant(*params.ServiceDate, loc)
 	} else {
-		currentTime = api.Clock.Now().In(loc)
+		date = api.tripUpdateVehicleServiceDate(ctx, tripID, currentTime, loc)
+	}
+	serviceDate := date.Midnight(loc)
+	serviceStart := date.Start(loc)
+
+	vehicle := resolved.positionVehicle
+	if vehicle != nil {
+		vehicle = api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
+		if vehicle == nil {
+			api.sendNotFound(w, r)
+			return
+		}
 	}
 
-	serviceDate, midnight := utils.ServiceDateMidnight(params.ServiceDate, currentTime)
-
-	// Fetch the trip's frequency rows once and share them with BuildTripStatus.
-	freqRows, err := api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrip(ctx, tripID)
+	// Fetch the trip's frequency rows once and share them with the status builder.
+	freqRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -69,13 +94,19 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
 	if params.IncludeStatus {
+		if vehicle == nil {
+			vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
+		}
 		var statusErr error
-		status, statusExtras, statusErr = api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, freqMap)
+		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
 		if statusErr != nil {
 			reqLogger.Warn("BuildTripStatus failed",
 				"tripID", tripID,
 				"error", statusErr)
 			status = nil
+		}
+		if status != nil {
+			startTripStatusAtServiceStart(status, freqMap, tripID, serviceStart, currentTime)
 		}
 	}
 
@@ -101,13 +132,13 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
 		// TripDetails has one frequency field; take the window-matched row.
-		converted := models.NewFrequencyFromDB(*selectFrequency(freqRows, serviceDate, currentTime), serviceDate)
+		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
 		frequency = &converted
 	}
 
 	entry := &models.TripDetails{
 		TripID:       utils.FormCombinedID(agencyID, tripID),
-		ServiceDate:  models.NewModelTime(midnight),
+		ServiceDate:  models.NewModelTime(serviceStart),
 		Frequency:    frequency,
 		Status:       status,
 		Schedule:     schedule,
@@ -116,7 +147,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	references := models.NewEmptyReferences()
 	// When includeReferences=false the references block is present but empty.
-	if ShouldIncludeReferences(r) {
+	if includeReferences {
 		references, err = api.buildTripForVehicleReferences(ctx, agencyID, agency, trip, status, schedule, params.IncludeTrip)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
@@ -183,16 +214,33 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 			utils.FormCombinedID(agencyID, trip.ID),
 			combinedRouteID,
 			utils.FormCombinedID(agencyID, trip.ServiceID),
-			trip.TripHeadsign.String,
-			trip.TripShortName.String,
+			nulls.StringOrEmpty(trip.TripHeadsign),
+			nulls.StringOrEmpty(trip.TripShortName),
 			strconv.FormatInt(trip.DirectionID.Int64, 10),
-			utils.FormCombinedID(agencyID, trip.BlockID.String),
-			utils.FormCombinedID(agencyID, trip.ShapeID.String),
+			utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
+			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 		)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 
+	{
+		linkedTripIDs := scheduleLinkedTripIDs(schedule)
+		if len(linkedTripIDs) > 0 {
+			linkedTrips, err := api.buildReferencedTrips(ctx, agencyID, linkedTripIDs)
+			if err != nil {
+				return nil, err
+			}
+			for _, linked := range linkedTrips {
+				references.Trips = append(references.Trips, *linked)
+			}
+		}
+	}
+
 	references.Routes = utils.MapValues(routeRefs)
+
+	if err := api.appendTripRouteReferences(ctx, references, agencyID); err != nil {
+		return nil, err
+	}
 
 	return references, nil
 }
@@ -229,11 +277,27 @@ func referencedStopIDs(status *models.TripStatus, schedule *models.Schedule) ([]
 	return stopIDs, nil
 }
 
-func (api *RestAPI) getVehicleTripIDOr404(w http.ResponseWriter, r *http.Request, agencyID, vehicleID string) (string, bool) {
-	vehicle, err := api.GtfsManager.GetVehicleByID(vehicleID)
-	if err != nil {
-		api.sendNotFound(w, r)
-		return "", false
+type vehicleTripLookup struct {
+	agencyID        string
+	tripID          string
+	positionVehicle *gtfs.Vehicle
+}
+
+// getVehicleTripOr404 returns the vehicle's trip and the agency that trip
+// belongs to. The agency differs from the requested one only for a raw
+// trip-update vehicle ID, whose first part is not an agency: see responseVehicleID.
+//
+// A vehicle known only from a trip update, including one go-gtfs lists when a
+// feed serves trip updates at its vehicle positions URL, is found through its
+// block record, so it gets the same record checks as the arrivals reporting it.
+func (api *RestAPI) getVehicleTripOr404(w http.ResponseWriter, r *http.Request, agencyID, vehicleID string) (vehicleTripLookup, bool) {
+	vehicle, err := api.GtfsManager.GetVehicleByID(agencyID, vehicleID)
+	if err != nil || isTripUpdateVehicle(vehicle) {
+		tripAgencyID, tripID, found := api.tripUpdateVehicleTrip(r.Context(), agencyID, vehicleID)
+		if !found {
+			api.sendNotFound(w, r)
+		}
+		return vehicleTripLookup{agencyID: tripAgencyID, tripID: tripID}, found
 	}
 
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
@@ -243,14 +307,14 @@ func (api *RestAPI) getVehicleTripIDOr404(w http.ResponseWriter, r *http.Request
 		reqLogger.Debug("vehicle has no current trip (idle)",
 			"vehicleID", vehicleID, "agencyID", agencyID)
 		api.sendNotFound(w, r)
-		return "", false
+		return vehicleTripLookup{}, false
 	}
-	return vehicle.Trip.ID.ID, true
+	return vehicleTripLookup{agencyID: agencyID, tripID: vehicle.Trip.ID.ID, positionVehicle: vehicle}, true
 }
 
 func (api *RestAPI) getTripOr404(ctx context.Context, w http.ResponseWriter, r *http.Request, agencyID, vehicleID, tripID string) (gtfsdb.Trip, bool) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
 	if err != nil {
 		// If the trip doesn't exist in our DB (sql.ErrNoRows), return 404 instead of 500
 		if errors.Is(err, sql.ErrNoRows) {

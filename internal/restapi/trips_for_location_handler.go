@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -15,13 +15,16 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
 // tripsForLocationHandler returns active trips near a geographic location, specified by
 // lat/lon coordinates with latSpan/lonSpan bounds, including real-time status and schedule data.
 func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	// Trip status for trips on one block repeats the block's trip and service
+	// lookups; the read memo fetches each once.
+	ctx := gtfsdb.WithReadMemo(r.Context())
 
 	parsedReq, fieldErrors, err := api.parseAndValidateRequest(r)
 	if len(fieldErrors) > 0 {
@@ -35,7 +38,11 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	// Uncapped: this stop set only narrows the candidate trips, and a cap here
 	// silently drops trips the spec says should all be returned.
-	stopsInBounds := api.GtfsManager.GetStopsInBounds(ctx, parsedReq.LocationParams, 0, true)
+	stopsInBounds, err := api.GtfsManager.GetStopsInBounds(ctx, parsedReq.LocationParams, 0, true)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
 	stopIDs := extractStopIDs(stopsInBounds)
 	candidateTripIDs, err := api.candidateTripIDsForStops(ctx, stopIDs)
 	if err != nil {
@@ -93,7 +100,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 		visibleTripIDs = append(visibleTripIDs, tripID)
 	}
 
-	trips, err := queryInBatches(ctx, visibleTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	trips, err := utils.QueryInBatches(ctx, visibleTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -108,7 +115,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	var routes []gtfsdb.Route
 	if len(routeIDs) > 0 {
-		routes, err = queryInBatches(ctx, routeIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+		routes, err = utils.QueryInBatches(ctx, routeIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -140,9 +147,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	references := *models.NewEmptyReferences()
 
-	includeReferences := ShouldIncludeReferences(r)
-
-	if includeReferences {
+	if parsedReq.IncludeReferences {
 		tripSchedulesAndStatuses := make([]tripScheduleAndStatus, 0, len(result))
 
 		for _, trip := range result {
@@ -158,13 +163,17 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		references = api.BuildReference(w, r, ctx, ReferenceParams{
+		references, err = api.BuildReference(ctx, ReferenceParams{
 			IncludeTrip:     parsedReq.IncludeTrip,
 			Stops:           referencedStops,
 			StopIDsByBareID: stopIDsByBareID,
 			Trips:           result,
 			Situations:      situations,
 		})
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 	}
 
 	// The search clamped its bounds, so outOfRange has to be reported against
@@ -177,12 +186,13 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 // tripsForLocationRequest holds the parsed and validated query parameters for
 // the trips-for-location endpoint.
 type tripsForLocationRequest struct {
-	LocationParams  *internalgtfs.LocationParams
-	IncludeTrip     bool
-	IncludeSchedule bool
-	IncludeStatus   bool
-	CurrentTime     time.Time
-	AgencyLocations map[string]*time.Location
+	LocationParams    *internalgtfs.LocationParams
+	IncludeTrip       bool
+	IncludeSchedule   bool
+	IncludeStatus     bool
+	IncludeReferences bool
+	CurrentTime       time.Time
+	AgencyLocations   map[string]*time.Location
 }
 
 func (api *RestAPI) parseAndValidateRequest(r *http.Request) (*tripsForLocationRequest, map[string][]string, error) {
@@ -190,11 +200,10 @@ func (api *RestAPI) parseAndValidateRequest(r *http.Request) (*tripsForLocationR
 
 	queryParams := r.URL.Query()
 
-	includeTrip := parseIncludeTrip(queryParams)
-	includeSchedule, _ := strconv.ParseBool(queryParams.Get("includeSchedule"))
-	// Intentionally defaulting includeStatus to false to align with includeSchedule
-	// behavior for this endpoint, even though trips-for-route defaults to true.
-	includeStatus, _ := strconv.ParseBool(queryParams.Get("includeStatus"))
+	includeTrip, fieldErrors := utils.ParseBoolParam(queryParams, "includeTrip", true, fieldErrors)
+	includeSchedule, fieldErrors := utils.ParseBoolParam(queryParams, "includeSchedule", false, fieldErrors)
+	includeStatus, fieldErrors := utils.ParseBoolParam(queryParams, "includeStatus", false, fieldErrors)
+	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
 
 	agencies, agenciesErr := api.GtfsManager.GetAgencies(r.Context())
 
@@ -206,13 +215,9 @@ func (api *RestAPI) parseAndValidateRequest(r *http.Request) (*tripsForLocationR
 		return nil, nil, errors.New("no agencies configured in GTFS manager")
 	}
 
-	agencyLocations := make(map[string]*time.Location, len(agencies))
-	for _, agency := range agencies {
-		location, locationErr := loadAgencyLocation(agency.ID, agency.Timezone)
-		if locationErr != nil {
-			return nil, nil, locationErr
-		}
-		agencyLocations[agency.ID] = location
+	agencyLocations, locationErr := agencyLocationsByID(agencies)
+	if locationErr != nil {
+		return nil, nil, locationErr
 	}
 	currentLocation := agencyLocations[agencies[0].ID]
 
@@ -224,24 +229,15 @@ func (api *RestAPI) parseAndValidateRequest(r *http.Request) (*tripsForLocationR
 	}
 
 	parsedReq := &tripsForLocationRequest{
-		LocationParams:  loc,
-		IncludeTrip:     includeTrip,
-		IncludeSchedule: includeSchedule,
-		IncludeStatus:   includeStatus,
-		CurrentTime:     currentTime,
-		AgencyLocations: agencyLocations,
+		LocationParams:    loc,
+		IncludeTrip:       includeTrip,
+		IncludeSchedule:   includeSchedule,
+		IncludeStatus:     includeStatus,
+		IncludeReferences: includeReferences,
+		CurrentTime:       currentTime,
+		AgencyLocations:   agencyLocations,
 	}
 	return parsedReq, nil, nil
-}
-
-// parseIncludeTrip parses the includeTrip query parameter, defaulting to true when omitted
-// and to false when present but not a valid boolean.
-func parseIncludeTrip(queryParams url.Values) bool {
-	if !queryParams.Has("includeTrip") {
-		return true
-	}
-	includeTrip, _ := strconv.ParseBool(queryParams.Get("includeTrip"))
-	return includeTrip
 }
 
 // resolveCurrentTime resolves the query time: the explicit time parameter if supplied,
@@ -250,7 +246,7 @@ func (api *RestAPI) resolveCurrentTime(timeParam string, currentLocation *time.L
 	if timeParam == "" {
 		return api.Clock.Now().In(currentLocation), nil
 	}
-	_, currentTime, timeFieldErrors, _ := utils.ParseTimeParameter(timeParam, currentLocation, api.Clock)
+	_, currentTime, timeFieldErrors, _ := utils.ParseTimeParameterOrNow(timeParam, currentLocation, api.Clock)
 	return currentTime, timeFieldErrors
 }
 
@@ -320,7 +316,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 		return nil, err
 	}
 
-	trips, err := queryInBatches(ctx, candidateIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	trips, err := utils.QueryInBatches(ctx, candidateIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +331,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 	}
 	// One lookup for the union of every candidate's stops. Fetching per trip
 	// would be a query per candidate, and the candidate set runs to hundreds.
-	stopsByID, err := api.fetchStopCoordsForStopTimes(ctx, unionStopTimes(stopTimesByTrip))
+	stopsByID, err := api.fetchStopCoords(ctx, unionStopIDs(stopTimesByTrip))
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +347,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 
 		position := api.scheduledPositionAtTime(
 			stopTimesByTrip[trip.ID],
-			shapesByID[trip.ShapeID.String],
+			shapesByID[nulls.StringOrEmpty(trip.ShapeID)],
 			stopsByID,
 			currentTime,
 			serviceDates.Resolve(trip),
@@ -363,17 +359,19 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 	return visible, nil
 }
 
-// unionStopTimes flattens per-trip stop times into one slice, so their stops can
-// be fetched in a single query.
-func unionStopTimes(stopTimesByTrip map[string][]gtfsdb.StopTime) []gtfsdb.StopTime {
+// unionStopIDs flattens per-trip stop times into one slice of stop IDs, so
+// their stops can be fetched in a single query.
+func unionStopIDs(stopTimesByTrip map[string][]gtfsdb.StopTime) []string {
 	total := 0
 	for _, stopTimes := range stopTimesByTrip {
 		total += len(stopTimes)
 	}
 
-	union := make([]gtfsdb.StopTime, 0, total)
+	union := make([]string, 0, total)
 	for _, stopTimes := range stopTimesByTrip {
-		union = append(union, stopTimes...)
+		for _, stopTime := range stopTimes {
+			union = append(union, stopTime.StopID)
+		}
 	}
 	return union
 }
@@ -397,14 +395,14 @@ func (api *RestAPI) inServiceTripIDs(
 			continue
 		}
 
-		windowStart := day.sinceMidnightNs - int64(runningLate)
-		windowEnd := day.sinceMidnightNs + int64(runningEarly)
+		windowStart := day.sinceStartNs - int64(runningLate)
+		windowEnd := day.sinceStartNs + int64(runningEarly)
 		// Reserve room for the two window scalars and the ServiceIds slice this
-		// statement also binds — queryInBatches alone would size the StopIds
+		// statement also binds — utils.QueryInBatches alone would size the StopIds
 		// batch as if it were the only bind, and a day with enough active
 		// service IDs could still push the statement over the limit.
 		reserved := len(day.serviceIDs) + 2
-		tripIDs, err := queryInBatchesReserving(ctx, stopIDs, reserved, func(ctx context.Context, batch []string) ([]string, error) {
+		tripIDs, err := utils.QueryInBatchesReserving(ctx, stopIDs, reserved, func(ctx context.Context, batch []string) ([]string, error) {
 			return api.GtfsManager.GtfsDB.Queries.GetInServiceTripIDsForStops(ctx, gtfsdb.GetInServiceTripIDsForStopsParams{
 				StopIds:     batch,
 				ServiceIds:  day.serviceIDs,
@@ -494,7 +492,7 @@ func selectAnchorInGroup(group []gtfsdb.GetTripSpansForBlocksRow, windowStart, w
 	if spanStart > windowEnd || spanEnd < windowStart {
 		return blockAnchor{}, false
 	}
-	return blockAnchor{blockID: anchor.BlockID.String, tripID: anchor.ID}, true
+	return blockAnchor{blockID: nulls.StringOrEmpty(anchor.BlockID), tripID: anchor.ID}, true
 }
 
 // blockedScheduledTripIDsInBounds returns, per service day, the in-bounds
@@ -523,7 +521,7 @@ func (api *RestAPI) blockedScheduledTripIDsInBounds(
 		seenActiveTrip:    make(map[string]struct{}),
 	}
 	ctx = WithSnapshotCache(ctx, newSnapshotCache())
-	serviceDateForDay := []time.Time{serviceDates.queryDayMidnight, serviceDates.queryDayMidnight.AddDate(0, 0, -1)}
+	serviceDateForDay := []time.Time{serviceDates.queryDayMidnight, serviceDates.previousDayMidnight}
 
 	var visible []string
 	for dayIndex, day := range serviceDates.ServiceDays() {
@@ -565,8 +563,8 @@ func (api *RestAPI) blockedTripIDsForServiceDay(
 		return nil, err
 	}
 
-	windowStart := day.sinceMidnightNs - int64(runningLate)
-	windowEnd := day.sinceMidnightNs + int64(runningEarly)
+	windowStart := day.sinceStartNs - int64(runningLate)
+	windowEnd := day.sinceStartNs + int64(runningEarly)
 
 	var visible []string
 	for _, anchor := range selectBlockAnchors(spans, windowStart, windowEnd) {
@@ -591,7 +589,7 @@ func (api *RestAPI) tripSpansForBlocksServingStops(
 	stopIDs []string,
 	day serviceDay,
 ) ([]gtfsdb.GetTripSpansForBlocksRow, error) {
-	blockIDs, err := queryInBatchesReserving(ctx, stopIDs, len(day.serviceIDs),
+	blockIDs, err := utils.QueryInBatchesReserving(ctx, stopIDs, len(day.serviceIDs),
 		func(ctx context.Context, batch []string) ([]sql.NullString, error) {
 			return api.GtfsManager.GtfsDB.Queries.GetBlockIDsForStops(ctx, gtfsdb.GetBlockIDsForStopsParams{
 				StopIds:    batch,
@@ -604,10 +602,10 @@ func (api *RestAPI) tripSpansForBlocksServingStops(
 
 	blockIDStrings := make([]string, len(blockIDs))
 	for i, blockID := range blockIDs {
-		blockIDStrings[i] = blockID.String
+		blockIDStrings[i] = nulls.StringOrEmpty(blockID)
 	}
 
-	return queryInBatchesReserving(ctx, blockIDStrings, len(day.serviceIDs),
+	return utils.QueryInBatchesReserving(ctx, blockIDStrings, len(day.serviceIDs),
 		func(ctx context.Context, batch []string) ([]gtfsdb.GetTripSpansForBlocksRow, error) {
 			nullableBatch := make([]sql.NullString, len(batch))
 			for i, blockID := range batch {
@@ -641,8 +639,7 @@ func (api *RestAPI) activeTripInBoundsForAnchor(
 		return "", false
 	}
 
-	pos, _ := positionAndOrientationAtDistance(
-		snap.ActiveTripShape, snap.ActiveTripCumulativeDistances, snap.ActiveTripScheduledDistance)
+	pos, _ := snap.scheduledPosition()
 	if pos == nil || !utils.BoundsContain(scan.bounds, pos.Lat, pos.Lon) {
 		return "", false
 	}
@@ -650,7 +647,7 @@ func (api *RestAPI) activeTripInBoundsForAnchor(
 }
 
 func (api *RestAPI) stopTimesByTrip(ctx context.Context, tripIDs []string) (map[string][]gtfsdb.StopTime, error) {
-	stopTimes, err := queryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
+	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -669,19 +666,26 @@ func (api *RestAPI) shapePointsForTrips(ctx context.Context, trips []gtfsdb.Trip
 		if !trip.ShapeID.Valid {
 			continue
 		}
-		if _, ok := seen[trip.ShapeID.String]; ok {
+		shapeID := nulls.StringOrEmpty(trip.ShapeID)
+		if _, ok := seen[shapeID]; ok {
 			continue
 		}
-		seen[trip.ShapeID.String] = struct{}{}
-		shapeIDs = append(shapeIDs, trip.ShapeID.String)
+		seen[shapeID] = struct{}{}
+		shapeIDs = append(shapeIDs, shapeID)
 	}
 
+	return api.shapePointsByShapeIDs(ctx, shapeIDs)
+}
+
+// shapePointsByShapeIDs returns the points of each shape, keyed by shape ID.
+// A shape with no points is absent.
+func (api *RestAPI) shapePointsByShapeIDs(ctx context.Context, shapeIDs []string) (map[string][]gtfs.ShapePoint, error) {
 	byID := make(map[string][]gtfs.ShapePoint, len(shapeIDs))
 	if len(shapeIDs) == 0 {
 		return byID, nil
 	}
 
-	shapePoints, err := queryInBatches(ctx, shapeIDs, api.GtfsManager.GtfsDB.Queries.GetShapePointsByIDs)
+	shapePoints, err := utils.QueryInBatches(ctx, shapeIDs, api.GtfsManager.GtfsDB.Queries.GetShapePointsByIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +701,7 @@ func (api *RestAPI) shapePointsForTrips(ctx context.Context, trips []gtfsdb.Trip
 // candidateTripIDsForStops returns the IDs of the trips serving any of these
 // stops. IDs may repeat across batches; the caller sets them.
 func (api *RestAPI) candidateTripIDsForStops(ctx context.Context, stopIDs []string) ([]string, error) {
-	return queryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetTripIDsForStops)
+	return utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetTripIDsForStops)
 }
 
 func extractStopIDs(stops []gtfsdb.Stop) []string {
@@ -769,7 +773,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 				agencyBlockIDs = make(map[string]struct{})
 				blockIDsByAgency[agencyID] = agencyBlockIDs
 			}
-			agencyBlockIDs[trip.BlockID.String] = struct{}{}
+			agencyBlockIDs[nulls.StringOrEmpty(trip.BlockID)] = struct{}{}
 		}
 	}
 
@@ -787,15 +791,15 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	serviceDatesByAgency := make(map[string]*serviceDateResolver, len(agencyIDs))
 	for agencyID := range agencyIDs {
 		agencyLocation := request.AgencyLocations[agencyID]
-		queryDayMidnight := serviceDateMidnight(request.CurrentTime, agencyLocation)
-		days, err := api.serviceIDsForDays(ctx, queryDayMidnight)
+		queryDay := servicedate.FromInstant(request.CurrentTime, agencyLocation)
+		days, err := api.serviceIDsForDays(ctx, queryDay)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return nil, nil
 		}
 		services[agencyID] = days
 		serviceDatesByAgency[agencyID] = newServiceDateResolverFor(
-			queryDayMidnight, request.CurrentTime.In(agencyLocation), days)
+			queryDay, agencyLocation, request.CurrentTime.In(agencyLocation), days)
 	}
 
 	stopTimesMap := make(map[string][]gtfsdb.StopTime)
@@ -844,7 +848,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 				}
 				for _, bt := range blockTripsRaw {
 					if bt.BlockID.Valid && routeAgencyMap[bt.RouteID] == agencyID {
-						key := blockTripsKey{agencyID: agencyID, blockID: bt.BlockID.String}
+						key := blockTripsKey{agencyID: agencyID, blockID: nulls.StringOrEmpty(bt.BlockID)}
 						blockTripsMap[key] = append(blockTripsMap[key], bt)
 					}
 				}
@@ -909,12 +913,12 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		if request.IncludeSchedule {
 			var shapePoints []gtfs.ShapePoint
 			if tripData.ShapeID.Valid {
-				shapePoints = shapesMap[tripData.ShapeID.String]
+				shapePoints = shapesMap[nulls.StringOrEmpty(tripData.ShapeID)]
 			}
 
 			var blockTrips []gtfsdb.GetTripsByBlockIDsRow
 			if tripData.BlockID.Valid {
-				blockTrips = blockTripsMap[blockTripsKey{agencyID: agencyID, blockID: tripData.BlockID.String}]
+				blockTrips = blockTripsMap[blockTripsKey{agencyID: agencyID, blockID: nulls.StringOrEmpty(tripData.BlockID)}]
 			}
 
 			schedule = api.buildScheduleFromMemory(scheduleData{
@@ -935,6 +939,11 @@ func (api *RestAPI) buildTripsForLocationEntries(
 				reqLogger.Warn("BuildTripStatus failed", "tripID", tripID, "error", statusErr)
 				status = nil
 			}
+			// BuildTripStatus still reports local midnight. The entry reports the
+			// service-day start, so keep status.serviceDate on that same instant.
+			if status != nil {
+				startTripStatusAtServiceStart(status, freqMap, tripID, servicedate.OffsetBase(serviceDate), request.CurrentTime)
+			}
 		}
 
 		// The trip's route and agency are already resolved here, so the alerts
@@ -947,8 +956,8 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			Frequency:    frequency,
 			Schedule:     schedule,
 			Status:       status,
-			ServiceDate:  serviceDate.UnixMilli(),
-			SituationIds: situations.add(alerts, agencyID),
+			ServiceDate:  servicedate.OffsetBase(serviceDate).UnixMilli(),
+			SituationIds: situations.add(alerts, api.GtfsManager.FirstStaticAgencyID()),
 			TripId:       utils.FormCombinedID(agencyID, tripID),
 		}
 		result = append(result, entry)
@@ -961,10 +970,24 @@ type blockTripsKey struct {
 	blockID  string
 }
 
-// serviceDateMidnight returns the start of the service day in an agency's timezone.
+// serviceDateMidnight returns local midnight of the service date currentTime falls on.
+// Callers that add GTFS offsets use servicedate.OffsetBase; this midnight keeps the
+// calendar date BuildTripStatus still reads off the instant.
 func serviceDateMidnight(currentTime time.Time, agencyLocation *time.Location) time.Time {
-	_, midnight := utils.ServiceDateMidnight(nil, currentTime.In(agencyLocation))
-	return midnight
+	return servicedate.FromInstant(currentTime, agencyLocation).Midnight(agencyLocation)
+}
+
+// agencyLocationsByID maps each agency ID to the agency's time zone.
+func agencyLocationsByID(agencies []gtfsdb.Agency) (map[string]*time.Location, error) {
+	locations := make(map[string]*time.Location, len(agencies))
+	for _, agency := range agencies {
+		location, err := loadAgencyLocation(agency.ID, agency.Timezone)
+		if err != nil {
+			return nil, err
+		}
+		locations[agency.ID] = location
+	}
+	return locations, nil
 }
 
 // serviceDateResolversByZone builds one serviceDateResolver per distinct agency
@@ -984,12 +1007,12 @@ func (api *RestAPI) serviceDateResolversByZone(
 		if _, ok := resolvers[zoneName]; ok {
 			continue
 		}
-		queryDayMidnight := serviceDateMidnight(currentTime, location)
-		days, err := api.serviceIDsForDays(ctx, queryDayMidnight)
+		queryDay := servicedate.FromInstant(currentTime, location)
+		days, err := api.serviceIDsForDays(ctx, queryDay)
 		if err != nil {
 			return nil, err
 		}
-		resolvers[zoneName] = newServiceDateResolverFor(queryDayMidnight, currentTime.In(location), days)
+		resolvers[zoneName] = newServiceDateResolverFor(queryDay, location, currentTime.In(location), days)
 	}
 	return resolvers, nil
 }
@@ -1000,7 +1023,17 @@ func (api *RestAPI) buildScheduleForTrip(
 	currentLocation *time.Location,
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*models.TripsSchedule, error) {
-	shapeRows, _ := api.GtfsManager.GtfsDB.Queries.GetShapePointsByTripID(ctx, tripID)
+	reqLogger := logging.ForComponent(ctx, "http_server")
+
+	shapeRows, err := api.GtfsManager.GtfsDB.Queries.GetShapePointsByTripID(ctx, tripID)
+	if err != nil {
+		reqLogger.Warn(
+			"failed to get shape points for schedule",
+			"trip_id", tripID,
+			"error", err,
+		)
+	}
+
 	var shapePoints []gtfs.ShapePoint
 	if len(shapeRows) > 1 {
 		shapePoints = shapeRowsToPoints(shapeRows)
@@ -1073,7 +1106,7 @@ type ReferenceParams struct {
 	Situations      []situationRef
 }
 
-func (api *RestAPI) BuildReference(w http.ResponseWriter, r *http.Request, ctx context.Context, params ReferenceParams) models.ReferencesModel {
+func (api *RestAPI) BuildReference(ctx context.Context, params ReferenceParams) (models.ReferencesModel, error) {
 	refs := &referenceBuilder{
 		api:           api,
 		ctx:           ctx,
@@ -1082,11 +1115,10 @@ func (api *RestAPI) BuildReference(w http.ResponseWriter, r *http.Request, ctx c
 	}
 
 	if err := refs.build(params); err != nil {
-		api.serverErrorResponse(w, r, err)
-		return models.ReferencesModel{}
+		return models.ReferencesModel{}, err
 	}
 
-	return refs.toReferencesModel(r.Context())
+	return refs.toReferencesModel(ctx), nil
 }
 
 type referenceBuilder struct {
@@ -1103,9 +1135,13 @@ type referenceBuilder struct {
 func (rb *referenceBuilder) build(params ReferenceParams) error {
 	rb.situations = params.Situations
 	rb.collectTripIDs(params.Trips)
-	rb.buildStopList(params.Stops, params.StopIDsByBareID)
+	if err := rb.buildStopList(params.Stops, params.StopIDsByBareID); err != nil {
+		return err
+	}
 
-	rb.enrichTripsData()
+	if err := rb.enrichTripsData(); err != nil {
+		return err
+	}
 
 	if err := rb.collectAgenciesAndRoutes(); err != nil {
 		return err
@@ -1146,37 +1182,37 @@ func (rb *referenceBuilder) collectTripIDs(trips []models.TripsForLocationListEn
 }
 
 // buildStopList emits the stop references and registers the routes serving them.
-func (rb *referenceBuilder) buildStopList(stops []gtfsdb.Stop, stopIDsByBareID map[string][]string) {
-	stopList, routeIDsByStop := rb.api.stopReferences(rb.ctx, stops, stopIDsByBareID)
+func (rb *referenceBuilder) buildStopList(stops []gtfsdb.Stop, stopIDsByBareID map[string][]string) error {
+	stopList, routesByStop, err := rb.api.stopReferences(rb.ctx, stops, stopIDsByBareID)
+	if err != nil {
+		return err
+	}
 	rb.stopList = stopList
 
 	// Register the raw route ID (e.g. "100479") rather than the combined one, so
 	// that collectAgenciesAndRoutes can fetch full route details via
 	// GetRoutesByIDs, which queries WHERE routes.id IN (?) using raw IDs.
-	for _, combinedRouteIDs := range routeIDsByStop {
-		for _, combinedID := range combinedRouteIDs {
-			if rawID, err := utils.ExtractCodeID(combinedID); err == nil {
-				rb.presentRoutes[rawID] = models.Route{}
-			}
+	for _, routes := range routesByStop {
+		for _, r := range routes {
+			rb.presentRoutes[r.routeID] = models.Route{}
 		}
 	}
+	return nil
 }
 
-func (rb *referenceBuilder) enrichTripsData() {
+func (rb *referenceBuilder) enrichTripsData() error {
 	var tripIDs []string
 	for id := range rb.presentTrips {
 		tripIDs = append(tripIDs, id)
 	}
 
 	if len(tripIDs) == 0 {
-		return
+		return nil
 	}
 
-	reqLogger := logging.ForComponent(rb.ctx, "http_server")
 	trips, err := rb.api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(rb.ctx, tripIDs)
 	if err != nil {
-		reqLogger.Error("failed to batch fetch trips for references", "error", err)
-		return
+		return fmt.Errorf("failed to batch fetch trips for references: %w", err)
 	}
 
 	for _, trip := range trips {
@@ -1185,6 +1221,7 @@ func (rb *referenceBuilder) enrichTripsData() {
 			rb.presentRoutes[trip.RouteID] = models.Route{}
 		}
 	}
+	return nil
 }
 
 func (rb *referenceBuilder) createTrip(trip gtfsdb.Trip) models.Trip {
@@ -1192,11 +1229,11 @@ func (rb *referenceBuilder) createTrip(trip gtfsdb.Trip) models.Trip {
 		ID:            trip.ID,
 		RouteID:       trip.RouteID,
 		ServiceID:     trip.ServiceID,
-		TripHeadsign:  trip.TripHeadsign.String,
-		TripShortName: trip.TripShortName.String,
+		TripHeadsign:  nulls.StringOrEmpty(trip.TripHeadsign),
+		TripShortName: nulls.StringOrEmpty(trip.TripShortName),
 		DirectionID:   strconv.FormatInt(trip.DirectionID.Int64, 10),
-		BlockID:       trip.BlockID.String,
-		ShapeID:       trip.ShapeID.String,
+		BlockID:       nulls.StringOrEmpty(trip.BlockID),
+		ShapeID:       nulls.StringOrEmpty(trip.ShapeID),
 		PeakOffPeak:   0,
 		TimeZone:      "",
 	}
@@ -1245,13 +1282,13 @@ func (rb *referenceBuilder) createRoute(route gtfsdb.Route) models.Route {
 	return models.NewRoute(
 		utils.FormCombinedID(route.AgencyID, route.ID),
 		route.AgencyID,
-		route.ShortName.String,
-		route.LongName.String,
-		route.Desc.String,
+		nulls.StringOrEmpty(route.ShortName),
+		nulls.StringOrEmpty(route.LongName),
+		nulls.StringOrEmpty(route.Desc),
 		models.RouteType(route.Type),
-		route.Url.String,
-		route.Color.String,
-		route.TextColor.String)
+		nulls.StringOrEmpty(route.Url),
+		nulls.StringOrEmpty(route.Color),
+		nulls.StringOrEmpty(route.TextColor))
 
 }
 
@@ -1284,7 +1321,7 @@ func (rb *referenceBuilder) createTripReference(trip models.Trip, currentAgency 
 		TripHeadsign:  trip.TripHeadsign,
 		TripShortName: trip.TripShortName,
 		DirectionID:   trip.DirectionID,
-		BlockID:       utils.FormCombinedID(currentAgency, trip.BlockID),
+		BlockID:       utils.FormBlockID(currentAgency, trip.BlockID, trip.ID),
 		ShapeID:       utils.FormCombinedID(currentAgency, trip.ShapeID),
 		PeakOffPeak:   0,
 		TimeZone:      "",
@@ -1292,23 +1329,13 @@ func (rb *referenceBuilder) createTripReference(trip models.Trip, currentAgency 
 }
 
 func (rb *referenceBuilder) toReferencesModel(ctx context.Context) models.ReferencesModel {
-	trips := rb.tripsRefList
-	if trips == nil {
-		trips = []models.Trip{}
+	return models.ReferencesModel{
+		Agencies:   rb.getAgenciesList(),
+		Routes:     rb.getRoutesList(),
+		Stops:      rb.stopList,
+		Trips:      rb.tripsRefList,
+		Situations: rb.getSituationsList(ctx),
 	}
-	stops := rb.stopList
-	if stops == nil {
-		stops = []models.Stop{}
-	}
-
-	references := models.NewEmptyReferences()
-	references.Agencies = rb.getAgenciesList()
-	references.Routes = rb.getRoutesList()
-	references.Stops = stops
-	references.Trips = trips
-	references.Situations = rb.getSituationsList(ctx)
-
-	return *references
 }
 
 func (rb *referenceBuilder) getSituationsList(ctx context.Context) []models.Situation {

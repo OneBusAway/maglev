@@ -45,8 +45,10 @@ func main() {
 
 	var cfg appconf.Config
 	var gtfsCfg gtfs.Config
+	var roleFlag string
 	var apiKeysFlag string
 	var exemptApiKeysFlag string
+	var protectedApiKeysFlag string
 	var envFlag string
 	var configFile string
 	var dumpConfig bool
@@ -61,11 +63,13 @@ func main() {
 	// Parse command-line flags
 	flag.StringVar(&configFile, "f", "", "Path to JSON configuration file (mutually exclusive with other flags)")
 	flag.BoolVar(&dumpConfig, "dump-config", false, "Dump current configuration as JSON and exit")
+	flag.StringVar(&roleFlag, "role", appconf.RoleAll, "Server role (all|ingester|server)")
 	flag.IntVar(&cfg.Port, "port", 4000, "API server port")
 	flag.StringVar(&cfg.Host, "host", "", "Address to bind the server to (default: all interfaces)")
 	flag.StringVar(&envFlag, "env", "development", "Environment (development|test|production)")
 	flag.StringVar(&apiKeysFlag, "api-keys", "test", "Comma Separated API Keys (test, etc)")
 	flag.StringVar(&exemptApiKeysFlag, "exempt-api-keys", "org.onebusaway.iphone", "Comma separated list of API keys exempt from rate limiting")
+	flag.StringVar(&protectedApiKeysFlag, "protected-api-keys", "", "Comma separated API keys for protected endpoints (default: GTFS_PROTECTED_API_KEYS, or a test key in development and test)")
 	flag.IntVar(&cfg.RateLimit, "rate-limit", 100, "Requests per second across the entire service (global shared bucket; exempt keys bypass it)")
 	flag.StringVar(&gtfsCfg.GtfsURL, "gtfs-url", "https://www.soundtransit.org/GTFS-rail/40_gtfs.zip", "URL for a static GTFS zip file")
 	flag.StringVar(&gtfsCfg.StaticAuthHeaderKey, "gtfs-static-auth-header-name", "", "Optional header name for static GTFS feed auth")
@@ -108,6 +112,14 @@ func main() {
 			slog.Error("failed to convert config", "error", err)
 			os.Exit(1)
 		}
+		// -dump-config prints the manifest URL, not its feeds, so it does
+		// not need the network.
+		if !dumpConfig {
+			if err := resolveBundleInputs(ctx, &gtfsCfgData); err != nil {
+				startupLogger.Error("failed to resolve static feeds", "error", err)
+				os.Exit(1)
+			}
+		}
 		gtfsCfg = gtfsConfigFromData(gtfsCfgData)
 
 	} else {
@@ -116,17 +128,23 @@ func main() {
 		// Pack the CLI flags into a temporary JSONConfig struct
 		// This allows us to run the exact same robust validation logic as the JSON path!
 		cliConfig := appconf.JSONConfig{
+			Role:          roleFlag,
 			Port:          cfg.Port,
 			Host:          cfg.Host,
 			Env:           envFlag,
 			ApiKeys:       ParseAPIKeys(apiKeysFlag),
 			ExemptApiKeys: ParseAPIKeys(exemptApiKeysFlag),
-			RateLimit:     cfg.RateLimit,
-			GtfsStaticFeed: appconf.GtfsStaticFeed{
+			// Logging has no flags, and protected keys may come from the
+			// environment, so set them here before validation.
+			ProtectedApiKeys: cliProtectedAPIKeys(protectedApiKeysFlag, envFlag),
+			LogLevel:         "info",
+			LogFormat:        "text",
+			RateLimit:        cfg.RateLimit,
+			GtfsStaticFeeds: []appconf.GtfsStaticFeed{{
 				URL:             gtfsCfg.GtfsURL,
 				AuthHeaderName:  gtfsCfg.StaticAuthHeaderKey,
 				AuthHeaderValue: gtfsCfg.StaticAuthHeaderValue,
-			},
+			}},
 			GtfsRtFeeds: []appconf.GtfsRtFeed{
 				{
 					ID:                      "feed-0",
@@ -141,6 +159,25 @@ func main() {
 			DataPath:    gtfsCfg.GTFSDataPath,
 			TLSCertPath: cfg.TLSCertPath,
 			TLSKeyPath:  cfg.TLSKeyPath,
+		}
+
+		// Apply GTFS_API_KEYS and feed-auth env vars (same as -f). Skip a
+		// group when its CLI flag was visited so an explicit flag beats env;
+		// unset defaults (including -api-keys=test) are not Visited.
+		if err := cliConfig.ApplyEnvironmentOverrides(appconf.EnvOverrideOptions{
+			SkipAPIKeys: apiKeysFlagExplicit(),
+			SkipStaticAuth: flagVisited(
+				"gtfs-static-auth-header-name",
+				"gtfs-static-auth-header-value",
+			),
+			SkipRealtimeAuth: flagVisited(
+				"realtime-auth-header-name",
+				"realtime-auth-header-value",
+			),
+		}); err != nil {
+			logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+			logger.Error("invalid command-line configuration", "error", err)
+			os.Exit(1)
 		}
 
 		// Run the shared validation logic
@@ -160,10 +197,6 @@ func main() {
 			os.Exit(1)
 		}
 		gtfsCfg = gtfsConfigFromData(gtfsCfgData)
-
-		// Set verbosity flags (CLI specific)
-		cfg.LogLevel = "info"
-		cfg.LogFormat = "text"
 	}
 
 	// Handle dump-config flag
@@ -175,6 +208,11 @@ func main() {
 	level := parseLogLevel(cfg.LogLevel)
 	logger := slog.New(newLogHandler(cfg.LogFormat, level))
 	slog.SetDefault(logger)
+
+	if cfg.Role != appconf.RoleAll {
+		logger.Warn("role isolation is pending phase 2 runtime support; running in monolithic mode",
+			slog.String("configured_role", cfg.Role))
+	}
 
 	// Build application with dependencies
 	coreApp, err := BuildApplication(ctx, cfg, gtfsCfg, logger)

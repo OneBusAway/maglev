@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/clock"
 )
 
@@ -195,6 +196,23 @@ func TestNewArrivalsAndDepartureResponseEmptyArrays(t *testing.T) {
 	assert.Equal(t, stopID, entryData["stopId"])
 }
 
+func TestNewArrivalsAndDepartureResponseNilSlicesEncodeAsEmptyArrays(t *testing.T) {
+	response := NewArrivalsAndDepartureResponse(nil, *NewEmptyReferences(), nil, nil, "stop_1", clock.RealClock{})
+
+	body, err := json.Marshal(response)
+	require.NoError(t, err)
+
+	var decoded struct {
+		Data struct {
+			Entry map[string]json.RawMessage `json:"entry"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(body, &decoded))
+	for _, key := range []string{"arrivalsAndDepartures", "nearbyStopIds", "situationIds"} {
+		assert.JSONEq(t, "[]", string(decoded.Data.Entry[key]), key)
+	}
+}
+
 func TestResponseModelJSON(t *testing.T) {
 	// Create a response model with test data
 	response := ResponseModel{
@@ -244,5 +262,60 @@ func TestResponseModelJSON(t *testing.T) {
 		if testValue, ok := responseData["test"].(string); !ok || testValue != "data" {
 			t.Errorf("Expected response data {\"test\": \"data\"}, got %v", responseData)
 		}
+	}
+}
+
+func TestResponseConstructors_NormalizeZeroValueReferences(t *testing.T) {
+	c := clock.RealClock{}
+	var zeroRefs ReferencesModel
+
+	tests := []struct {
+		name string
+		resp ResponseModel
+	}{
+		{
+			name: "NewListResponse",
+			resp: NewListResponse([]string{}, zeroRefs, false, c),
+		},
+		{
+			name: "NewListResponseWithRange",
+			resp: NewListResponseWithRange([]string{}, zeroRefs, false, c, false),
+		},
+		{
+			name: "NewEntryResponse",
+			resp: NewEntryResponse(map[string]string{}, zeroRefs, c),
+		},
+		{
+			name: "NewArrivalsAndDepartureResponse",
+			resp: NewArrivalsAndDepartureResponse(nil, zeroRefs, nil, nil, "stop1", c),
+		},
+		{
+			name: "NewArrivalsAndDeparturesForLocationResponse",
+			resp: NewArrivalsAndDeparturesForLocationResponse(nil, zeroRefs, nil, nil, nil, false, c),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jsonData, err := json.Marshal(tt.resp)
+			require.NoError(t, err)
+
+			var unmarshaled struct {
+				Data struct {
+					References map[string]any `json:"references"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(jsonData, &unmarshaled))
+
+			refs := unmarshaled.Data.References
+			require.NotNil(t, refs, "references must be present")
+
+			expectedLists := []string{"agencies", "routes", "situations", "stopTimes", "stops", "trips"}
+			for _, listName := range expectedLists {
+				val, exists := refs[listName]
+				assert.True(t, exists, "references.%s should exist", listName)
+				assert.NotNil(t, val, "references.%s must serialize as [] and not null", listName)
+			}
+		})
 	}
 }

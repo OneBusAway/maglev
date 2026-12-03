@@ -158,6 +158,33 @@ func TestStopsForRouteIncludePolylinesFalse(t *testing.T) {
 	}
 }
 
+func TestStopsForRouteEmptyBooleanFlags(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	for _, flag := range []string{"includeReferences", "includePolylines"} {
+		t.Run(flag, func(t *testing.T) {
+			endpoint := "/api/where/stops-for-route/" + testdata.Route1.ID + ".json?key=TEST&" + flag + "="
+			resp, model := callAPIHandler[StopsForRouteResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.NotEmpty(t, model.Data.Entry.StopIds)
+			if flag == "includeReferences" {
+				assert.Empty(t, model.Data.References.Agencies)
+				assert.Empty(t, model.Data.References.Routes)
+				assert.Empty(t, model.Data.References.Stops)
+				assert.NotEmpty(t, model.Data.Entry.Polylines)
+				return
+			}
+			assert.NotEmpty(t, model.Data.References.Agencies)
+			assert.Empty(t, model.Data.Entry.Polylines)
+			require.NotEmpty(t, model.Data.Entry.StopGroupings)
+			for _, group := range model.Data.Entry.StopGroupings[0].StopGroups {
+				assert.Empty(t, group.Polylines)
+			}
+		})
+	}
+}
+
 // TestStopsForRouteTimeFilter_ActiveDate verifies that supplying a time parameter
 // restricts results to trips active on that service date.
 func TestStopsForRouteTimeFilter_ActiveDate(t *testing.T) {
@@ -189,6 +216,36 @@ func TestStopsForRouteTimeFilter_NoServiceDate(t *testing.T) {
 	assert.Empty(t, entry.StopIds, "no-service date should return empty stop list")
 	require.Len(t, entry.StopGroupings, 1, "direction grouping element must still be present")
 	assert.Empty(t, entry.StopGroupings[0].StopGroups, "no-service date should return empty direction groups")
+}
+
+// TestStopsForRouteTimeFilter_EpochMillis verifies that supplying an epoch millisecond
+// timestamp resolves to the service date in the agency's timezone.
+func TestStopsForRouteTimeFilter_EpochMillis(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	// 2025-01-06 noon in America/Los_Angeles (1736193600000). RABA route 151 has weekday service.
+	_, model := callAPIHandler[StopsForRouteResponse](t, api,
+		"/api/where/stops-for-route/"+testdata.Route1.ID+".json?key=TEST&time=1736193600000")
+
+	entry := model.Data.Entry
+	assert.NotEmpty(t, entry.StopIds, "weekday epoch timestamp should return stops")
+	require.Len(t, entry.StopGroupings, 1)
+	assert.NotEmpty(t, entry.StopGroupings[0].StopGroups, "weekday epoch timestamp should produce direction groups")
+}
+
+// TestStopsForRouteTimeFilter_InvalidTime verifies that unparseable time parameters
+// return HTTP 400 Bad Request with a "time" field error.
+func TestStopsForRouteTimeFilter_InvalidTime(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[StopsForRouteResponse](t, api,
+		"/api/where/stops-for-route/"+testdata.Route1.ID+".json?key=TEST&time=garbage")
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Equal(t, http.StatusBadRequest, model.Code)
+	assert.Equal(t, `Invalid field value for field "time".`, model.Text)
 }
 
 // TestStopsForRouteNoDuplicateStopGroups guards against the regression where
@@ -351,34 +408,60 @@ func TestStopsForRouteNullDirectionID(t *testing.T) {
 	require.Len(t, entry.StopGroupings, 1)
 	stopGroups := entry.StopGroupings[0].StopGroups
 	require.Len(t, stopGroups, 1, "expected one stop group for the single NULL direction_id")
+	assert.Equal(t, "0", stopGroups[0].ID)
 	assert.ElementsMatch(t, wantStops, stopGroups[0].StopIds,
 		"the group must contain every stop served across all trips")
 }
 
 func TestDisambiguateGroupNames(t *testing.T) {
-	group := func(id, name string) models.StopGroup {
-		return models.StopGroup{ID: id, Name: models.StopGroupName{Name: name, Names: []string{name}}}
+	group := func(id, name string) routeStopGroup {
+		return routeStopGroup{StopGroup: models.StopGroup{ID: id, Name: models.StopGroupName{Name: name, Names: []string{name}}}}
+	}
+	noDirectionGroup := func(id, name string) routeStopGroup {
+		g := group(id, name)
+		g.noDirection = true
+		return g
 	}
 
 	tests := []struct {
 		name      string
-		groups    []models.StopGroup
+		groups    []routeStopGroup
 		wantNames []string
 	}{
 		{
 			name:      "distinct names are left untouched",
-			groups:    []models.StopGroup{group("0", "Downtown"), group("1", "Airport")},
+			groups:    []routeStopGroup{group("0", "Downtown"), group("1", "Airport")},
 			wantNames: []string{"Downtown", "Airport"},
 		},
 		{
 			name:      "shared name is disambiguated with the direction id",
-			groups:    []models.StopGroup{group("0", "Shasta Lake"), group("1", "Shasta Lake")},
+			groups:    []routeStopGroup{group("0", "Shasta Lake"), group("1", "Shasta Lake")},
 			wantNames: []string{"Shasta Lake - 0", "Shasta Lake - 1"},
 		},
 		{
 			name:      "only colliding groups are suffixed, unique name is left alone",
-			groups:    []models.StopGroup{group("0", "Loop"), group("1", "Loop"), group("2", "Express")},
+			groups:    []routeStopGroup{group("0", "Loop"), group("1", "Loop"), group("2", "Express")},
 			wantNames: []string{"Loop - 0", "Loop - 1", "Express"},
+		},
+		{
+			name:      "group without a direction id is labelled, direction group keeps its name",
+			groups:    []routeStopGroup{group("1", "Northbound"), noDirectionGroup("2", "Northbound")},
+			wantNames: []string{"Northbound", "Northbound - no direction"},
+		},
+		{
+			name:      "group without a direction id keeps a unique name",
+			groups:    []routeStopGroup{group("0", "Southbound"), noDirectionGroup("1", "Northbound")},
+			wantNames: []string{"Southbound", "Northbound"},
+		},
+		{
+			name:      "direction groups sharing a name with each other and the group without a direction",
+			groups:    []routeStopGroup{group("0", "Loop"), group("1", "Loop"), noDirectionGroup("2", "Loop")},
+			wantNames: []string{"Loop - 0", "Loop - 1", "Loop - no direction"},
+		},
+		{
+			name:      "label of the group without a direction collides with a direction group's name",
+			groups:    []routeStopGroup{group("1", "A"), group("2", "A - no direction"), noDirectionGroup("3", "A")},
+			wantNames: []string{"A", "A - no direction", "A - no direction - no direction"},
 		},
 	}
 
@@ -393,17 +476,47 @@ func TestDisambiguateGroupNames(t *testing.T) {
 	}
 }
 
+func TestNoDirectionStopGroupID(t *testing.T) {
+	tests := []struct {
+		name   string
+		groups []directionGroup
+		want   string
+	}{
+		{
+			name:   "no direction groups at all",
+			groups: []directionGroup{{DirectionID: nullDir()}},
+			want:   "0",
+		},
+		{
+			name:   "follows the last of directions 0 and 1",
+			groups: []directionGroup{{DirectionID: dir(0)}, {DirectionID: dir(1)}, {DirectionID: nullDir()}},
+			want:   "2",
+		},
+		{
+			name:   "follows the highest direction id, not the count",
+			groups: []directionGroup{{DirectionID: dir(1)}, {DirectionID: nullDir()}},
+			want:   "2",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, noDirectionStopGroupID(tt.groups))
+		})
+	}
+}
+
 // TestDisambiguateGroupNamesCollidesWithUniqueName covers the case where suffixing
 // a duplicated name produces a string that already exists as another group's
 // unique name ("A", "A", "A - 0"): the generated "A - 0" must be pushed further
 // so every final name stays unique. It also asserts the outcome is independent of
 // input order, which is what makes the later name-based sort stable.
 func TestDisambiguateGroupNamesCollidesWithUniqueName(t *testing.T) {
-	newGroups := func() []models.StopGroup {
-		mk := func(id, name string) models.StopGroup {
-			return models.StopGroup{ID: id, Name: models.StopGroupName{Name: name, Names: []string{name}}}
+	newGroups := func() []routeStopGroup {
+		mk := func(id, name string) routeStopGroup {
+			return routeStopGroup{StopGroup: models.StopGroup{ID: id, Name: models.StopGroupName{Name: name, Names: []string{name}}}}
 		}
-		return []models.StopGroup{mk("0", "A"), mk("1", "A"), mk("2", "A - 0")}
+		return []routeStopGroup{mk("0", "A"), mk("1", "A"), mk("2", "A - 0")}
 	}
 
 	// Final name per direction id, regardless of the order groups arrive in.
@@ -413,7 +526,7 @@ func TestDisambiguateGroupNamesCollidesWithUniqueName(t *testing.T) {
 		"2": "A - 0 - 2",
 	}
 
-	assertResolved := func(t *testing.T, groups []models.StopGroup) {
+	assertResolved := func(t *testing.T, groups []routeStopGroup) {
 		seen := make(map[string]bool)
 		for _, g := range groups {
 			assert.Equal(t, wantByID[g.ID], g.Name.Name, "group %s", g.ID)
@@ -456,7 +569,9 @@ func TestStopsForRouteIncludesCrossAgencyRouteOwner(t *testing.T) {
 			"r300,svc1,t2,A2 Headsign,0\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			"t1,08:00:00,08:00:00,s1,1\n" +
-			"t2,09:00:00,09:00:00,s1,1\n",
+			"t1,08:05:00,08:05:00,s1,2\n" +
+			"t2,09:00:00,09:00:00,s1,1\n" +
+			"t2,09:05:00,09:05:00,s1,2\n",
 	}
 
 	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "cross-agency-stops-for-route.zip", files)
@@ -477,4 +592,100 @@ func TestStopsForRouteIncludesCrossAgencyRouteOwner(t *testing.T) {
 		assert.True(t, agencyIDs[route.AgencyID],
 			"route %s has agencyId %s which is not present in references.agencies", route.ID, route.AgencyID)
 	}
+}
+
+// TestStopsForRouteKeepsStopsOfTripsWithoutDirection guards against dropping
+// stops that only trips with a NULL direction_id serve.
+func TestStopsForRouteKeepsStopsOfTripsWithoutDirection(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[StopsForRouteResponse](t, api, "/api/where/stops-for-route/25_15.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	entry := model.Data.Entry
+	assert.Contains(t, entry.StopIds, "25_1504")
+
+	require.Len(t, entry.StopGroupings, 1)
+	stopIDsByGroup := make(map[string][]string)
+	namesByGroup := make(map[string]string)
+	for _, group := range entry.StopGroupings[0].StopGroups {
+		stopIDsByGroup[group.ID] = group.StopIds
+		namesByGroup[group.ID] = group.Name.Name
+	}
+	require.Len(t, stopIDsByGroup, 3)
+	require.Contains(t, stopIDsByGroup, "2", "trips without a direction_id get the id after directions 0 and 1")
+	assert.Equal(t, []string{"25_2000", "25_1801", "25_1501", "25_1505", "25_1504"}, stopIDsByGroup["2"])
+	assert.Equal(t, "Northbound - no direction", namesByGroup["2"])
+	assert.Equal(t, "Northbound", namesByGroup["1"])
+	assert.NotContains(t, stopIDsByGroup["0"], "25_1504")
+	assert.Equal(t, "Southbound", namesByGroup["0"])
+}
+
+// TestStopsForRouteNoDirectionGroupHasIDZero covers a route none of whose trips
+// carry a direction_id (RABA 44X): its single stop group keeps the numeric id
+// "0", as Java's clustering fallback assigns, so clients that parse group ids
+// as integers do not drop it.
+func TestStopsForRouteNoDirectionGroupHasIDZero(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[StopsForRouteResponse](t, api, "/api/where/stops-for-route/25_44X.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	require.Len(t, model.Data.Entry.StopGroupings, 1)
+	stopGroups := model.Data.Entry.StopGroupings[0].StopGroups
+	require.Len(t, stopGroups, 1)
+	assert.Equal(t, "0", stopGroups[0].ID)
+	assert.NotEmpty(t, stopGroups[0].StopIds)
+}
+
+// TestStopsForRouteOrdersStopsAcrossTripVariants guards the canonical stop
+// order of a direction group when trip variants number stop_sequence
+// differently. The full trip runs A→E numbered 1–5; the short-turn variant
+// starts at C, is numbered from 1 again, and continues past E to F. Ordering
+// by the largest stop_sequence seen per stop puts F (4) before E (5) even
+// though every trip that serves both reaches E first. The order must instead
+// follow the stop adjacency of the trips themselves.
+func TestStopsForRouteOrdersStopsAcrossTripVariants(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A1,Agency One,http://agency1.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r1,A1,1,Route One,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc1,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"sA,Stop A,37.7000,-122.4000\n" +
+			"sB,Stop B,37.7100,-122.4000\n" +
+			"sC,Stop C,37.7200,-122.4000\n" +
+			"sD,Stop D,37.7300,-122.4000\n" +
+			"sE,Stop E,37.7400,-122.4000\n" +
+			"sF,Stop F,37.7500,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"r1,svc1,full,Downtown,0\n" +
+			"r1,svc1,short,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"full,08:00:00,08:00:00,sA,1\n" +
+			"full,08:05:00,08:05:00,sB,2\n" +
+			"full,08:10:00,08:10:00,sC,3\n" +
+			"full,08:15:00,08:15:00,sD,4\n" +
+			"full,08:20:00,08:20:00,sE,5\n" +
+			"short,09:00:00,09:00:00,sC,1\n" +
+			"short,09:05:00,09:05:00,sD,2\n" +
+			"short,09:10:00,09:10:00,sE,3\n" +
+			"short,09:15:00,09:15:00,sF,4\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "stop-order-variants.zip", files)
+
+	resp, model := callAPIHandler[StopsForRouteResponse](t, api, "/api/where/stops-for-route/A1_r1.json?key=TEST")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.Entry.StopGroupings, 1)
+	require.Len(t, model.Data.Entry.StopGroupings[0].StopGroups, 1)
+
+	wantOrder := []string{"A1_sA", "A1_sB", "A1_sC", "A1_sD", "A1_sE", "A1_sF"}
+	assert.Equal(t, wantOrder, model.Data.Entry.StopGroupings[0].StopGroups[0].StopIds)
+	assert.Equal(t, wantOrder, model.Data.Entry.StopIds, "flat stopIds sort lexicographically")
 }

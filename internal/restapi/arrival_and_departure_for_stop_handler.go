@@ -2,8 +2,6 @@ package restapi
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -13,6 +11,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -20,6 +19,7 @@ type ArrivalAndDepartureParams struct {
 	MinutesAfter  int
 	MinutesBefore int
 	Time          *time.Time
+	TimeParam     string
 	TripID        string
 	ServiceDate   *time.Time
 	VehicleID     string
@@ -45,13 +45,13 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 
 	// Validate minutesAfter
 	if minutesAfterStr := r.URL.Query().Get("minutesAfter"); minutesAfterStr != "" {
-		if minutesAfter, err := strconv.Atoi(minutesAfterStr); err == nil {
+		if minutesAfter, err := strconv.ParseInt(minutesAfterStr, 10, 32); err == nil {
 			if minutesAfter < 0 {
 				fieldErrors["minutesAfter"] = []string{"must be a non-negative integer"}
 			} else if minutesAfter > maxMinutesAfter {
 				params.MinutesAfter = maxMinutesAfter
 			} else {
-				params.MinutesAfter = minutesAfter
+				params.MinutesAfter = int(minutesAfter)
 			}
 		} else {
 			fieldErrors["minutesAfter"] = []string{"must be a valid integer"}
@@ -60,13 +60,13 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 
 	// Validate minutesBefore
 	if minutesBeforeStr := r.URL.Query().Get("minutesBefore"); minutesBeforeStr != "" {
-		if minutesBefore, err := strconv.Atoi(minutesBeforeStr); err == nil {
+		if minutesBefore, err := strconv.ParseInt(minutesBeforeStr, 10, 32); err == nil {
 			if minutesBefore < 0 {
 				fieldErrors["minutesBefore"] = []string{"must be a non-negative integer"}
 			} else if minutesBefore > maxMinutesBefore {
 				params.MinutesBefore = maxMinutesBefore
 			} else {
-				params.MinutesBefore = minutesBefore
+				params.MinutesBefore = int(minutesBefore)
 			}
 		} else {
 			fieldErrors["minutesBefore"] = []string{"must be a valid integer"}
@@ -74,12 +74,11 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 	}
 
 	// Validate time
-	if timeStr := r.URL.Query().Get("time"); timeStr != "" {
-		if timeMs, err := strconv.ParseInt(timeStr, 10, 64); err == nil {
-			timeParam := time.Unix(timeMs/1000, 0)
-			params.Time = &timeParam
-		} else {
-			fieldErrors["time"] = []string{"must be a valid Unix timestamp in milliseconds"}
+	params.TimeParam, fieldErrors = utils.ParseArrivalTimeParam(r.URL.Query().Get("time"), fieldErrors)
+	if params.TimeParam != "" {
+		if ms, ok := utils.ParseEpochMillis(params.TimeParam); ok {
+			t := time.UnixMilli(ms)
+			params.Time = &t
 		}
 	}
 
@@ -88,15 +87,7 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 		params.TripID = tripIDStr
 	}
 
-	// Validate serviceDate
-	if serviceDateStr := r.URL.Query().Get("serviceDate"); serviceDateStr != "" {
-		if serviceDateMs, err := strconv.ParseInt(serviceDateStr, 10, 64); err == nil {
-			serviceDate := time.Unix(serviceDateMs/1000, 0)
-			params.ServiceDate = &serviceDate
-		} else {
-			fieldErrors["serviceDate"] = []string{"must be a valid Unix timestamp in milliseconds"}
-		}
-	}
+	params.ServiceDate = parseServiceDateField(r.URL.Query(), resolveLocation(loc...), fieldErrors)
 
 	// Optional vehicleId parameter
 	if vehicleIDStr := r.URL.Query().Get("vehicleId"); vehicleIDStr != "" {
@@ -105,8 +96,9 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 
 	// Validate stopSequence
 	if stopSequenceStr := r.URL.Query().Get("stopSequence"); stopSequenceStr != "" {
-		if stopSequence, err := strconv.Atoi(stopSequenceStr); err == nil {
-			params.StopSequence = &stopSequence
+		if stopSequence, err := strconv.ParseInt(stopSequenceStr, 10, 32); err == nil {
+			seq := int(stopSequence)
+			params.StopSequence = &seq
 		} else {
 			fieldErrors["stopSequence"] = []string{"must be a valid integer"}
 		}
@@ -127,9 +119,9 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 			localized := params.ServiceDate.In(loc[0])
 			params.ServiceDate = &localized
 		}
-		if params.Time != nil {
-			localized := params.Time.In(loc[0])
-			params.Time = &localized
+		if params.TimeParam != "" {
+			resolved := utils.ResolveArrivalTime(params.TimeParam, loc[0], time.Time{})
+			params.Time = &resolved
 		}
 	}
 
@@ -146,12 +138,17 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	stopID := utils.FormCombinedID(stopAgencyID, stopCode)
 
-	ctx := r.Context()
+	// The vehicle lookup, cancellation check, predictions and status each build
+	// the same block trip list and snapshot, so they share one request cache.
+	// The read memo fetches the trip, route, stop-time and frequency rows they
+	// look up once.
+	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
 	// Capture parsing errors (syntax validation only — localization happens below
 	// once we know the agency timezone).
 	params, fieldErrors := parseArrivalAndDepartureParams(r)
+	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
@@ -176,7 +173,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	_, tripID, err := utils.ExtractAgencyIDAndCodeID(params.TripID)
 	if err != nil {
 		fieldErrors := map[string][]string{
-			"id": {err.Error()},
+			"tripId": {err.Error()},
 		}
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
@@ -184,126 +181,113 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	stop, err := api.GtfsManager.GtfsDB.Queries.GetStop(ctx, stopCode)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			api.sendNotFound(w, r)
-		} else {
-			api.serverErrorResponse(w, r, err)
-		}
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 
 	stopAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, stopAgencyID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			api.sendNotFound(w, r)
-		} else {
-			api.serverErrorResponse(w, r, err)
-		}
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	// Localize serviceDate and time to the agency's timezone now that we know it.
-	// This ensures Year()/Month()/Day()/Format() extract the correct local date.
+	// Interpret a timezone-less query time in the stop agency's timezone.
 	loc, err := loadAgencyLocation(stopAgency.ID, stopAgency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
 	}
-	if params.ServiceDate != nil {
-		localized := params.ServiceDate.In(loc)
-		params.ServiceDate = &localized
-	}
-	if params.Time != nil {
-		localized := params.Time.In(loc)
-		params.Time = &localized
+	if params.TimeParam != "" {
+		resolved := utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
+		params.Time = &resolved
 	}
 
-	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			api.sendNotFound(w, r)
-		} else {
-			api.serverErrorResponse(w, r, err)
-		}
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, trip.RouteID)
+	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, trip.RouteID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
 	}
 
-	var targetRow gtfsdb.GetTargetStopTimeWithTotalStopsRow
-
-	if params.StopSequence != nil {
-		seqRow, seqErr := api.GtfsManager.GtfsDB.Queries.GetTargetStopTimeWithTotalStopsBySequence(ctx, gtfsdb.GetTargetStopTimeWithTotalStopsBySequenceParams{
-			TripID:       tripID,
-			StopID:       stopCode,
-			StopSequence: int64(*params.StopSequence),
-		})
-		if seqErr != nil {
-			if errors.Is(seqErr, sql.ErrNoRows) {
-				api.sendNotFound(w, r)
-			} else {
-				api.serverErrorResponse(w, r, seqErr)
-			}
+	// If the trip belongs to an agency with a different timezone than the stop's agency,
+	// use the trip agency's timezone to compute its schedule.
+	// A lookup failure here must not silently fall back to the stop agency's timezone:
+	// that returns 200 with times computed from the wrong midnight.
+	if route.AgencyID != "" && route.AgencyID != stopAgency.ID {
+		routeAgency, agencyErr := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
+		if agencyErr != nil {
+			api.dbErrorResponse(w, r, agencyErr)
 			return
 		}
-
-		targetRow = gtfsdb.GetTargetStopTimeWithTotalStopsRow(seqRow)
-	} else {
-		targetRow, err = api.GtfsManager.GtfsDB.Queries.GetTargetStopTimeWithTotalStops(ctx, gtfsdb.GetTargetStopTimeWithTotalStopsParams{
-			TripID: tripID,
-			StopID: stopCode,
-		})
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				api.sendNotFound(w, r)
-			} else {
-				api.serverErrorResponse(w, r, err)
-			}
+		tripLoc, locErr := loadAgencyLocation(routeAgency.ID, routeAgency.Timezone)
+		if locErr != nil {
+			api.serverErrorResponse(w, r, locErr)
 			return
+		}
+		loc = tripLoc
+		if params.Time != nil {
+			localized := params.Time.In(loc)
+			params.Time = &localized
 		}
 	}
 
-	targetStopTime := struct {
-		ArrivalTime   int64
-		DepartureTime int64
-		StopSequence  int64
-		StopHeadsign  string
-	}{
-		ArrivalTime:   targetRow.ArrivalTime,
-		DepartureTime: targetRow.DepartureTime,
-		StopSequence:  targetRow.StopSequence,
-	}
-
-	// Set current time
+	// Java treats time=0 as not supplied on this endpoint only
+	// (ArrivalAndDepartureForStopAction.java:105-106) and uses the current
+	// time. The plural arrivals-and-departures-for-stop endpoint does not:
+	// a supplied 0 stays 1970.
 	var currentTime time.Time
-	if params.Time != nil {
+	if params.Time != nil && params.Time.UnixMilli() != 0 {
 		currentTime = *params.Time
 	} else {
 		currentTime = api.Clock.Now().In(loc)
 	}
 
-	// serviceDate is already localized above; extract midnight in agency's TZ.
-	serviceDate := *params.ServiceDate
-	serviceMidnight := time.Date(
-		serviceDate.Year(),
-		serviceDate.Month(),
-		serviceDate.Day(),
-		0, 0, 0, 0,
-		loc,
-	)
+	// Interpret the validated calendar date at trip-local midnight. Converting
+	// the initial UTC parse to loc could put it on the previous service day.
+	params.ServiceDate = parseServiceDateField(r.URL.Query(), loc, fieldErrors)
+	if len(fieldErrors) > 0 {
+		api.validationErrorResponse(w, r, fieldErrors)
+		return
+	}
+	serviceDate := servicedate.FromInstant(*params.ServiceDate, loc)
+	serviceMidnight := serviceDate.Midnight(loc)
+	active, err := api.serviceActiveOn(ctx, trip.ServiceID, serviceMidnight)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
+	if !active {
+		api.sendNotFound(w, r)
+		return
+	}
+	serviceStart := serviceDate.Start(loc)
+
+	orderedStopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
+
+	queryOffset := int64(currentTime.Sub(serviceStart))
+
+	matchedStopTime, matchedIdx, found := findStopTimeForTripStop(orderedStopTimes, stopCode, params.StopSequence, queryOffset)
+	if !found {
+		api.sendNotFound(w, r)
+		return
+	}
 
 	// Arrival time is stored in nanoseconds since midnight → convert to duration
 	// arrival and departure time is stored in nanoseconds (sqlite)
-	arrivalOffset := time.Duration(targetStopTime.ArrivalTime)
-	departureOffset := time.Duration(targetStopTime.DepartureTime)
+	arrivalOffset := time.Duration(matchedStopTime.ArrivalTime)
+	departureOffset := time.Duration(matchedStopTime.DepartureTime)
 
-	// Add offsets to midnight
-	scheduledArrivalTime := serviceMidnight.Add(arrivalOffset)
-	scheduledDepartureTime := serviceMidnight.Add(departureOffset)
+	scheduledArrivalTime := serviceStart.Add(arrivalOffset)
+	scheduledDepartureTime := serviceStart.Add(departureOffset)
 
 	// Get real-time data for this trip if available.
 	//
@@ -322,42 +306,36 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		numberOfStopsAway int
 	)
 
-	// If vehicleId is provided, validate it matches the trip
+	// If vehicleId is provided, validate it matches the trip's block instance:
+	// the plural endpoint reports a vehicle that is still on an earlier trip.
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		_, providedVehicleID, err := utils.ExtractAgencyIDAndCodeID(params.VehicleID)
-		if err == nil {
-			v, err := api.GtfsManager.GetVehicleByID(providedVehicleID)
-			// If vehicle is found, validate it matches the trip
-			if err == nil && v != nil && v.Trip != nil && v.Trip.ID.ID == tripID {
-				vehicle = v
-			}
-		} else {
-			reqLogger.Warn("malformed vehicleId provided",
-				"vehicleId", params.VehicleID,
-				"error", err)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight, positionOnBlockInstance)
+		if vehicle == nil {
+			api.sendNotFound(w, r)
+			return
 		}
 	} else {
 		// If vehicleId is not provided, get the vehicle for the trip
-		vehicle = api.GtfsManager.GetVehicleForTrip(ctx, tripID)
+		vehicle = api.vehicleForTrip(ctx, tripID, serviceMidnight)
+	}
+
+	// Java returns no arrival for a canceled trip by default (hideCanceledTrips,
+	// ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
+	if api.arrivalCanceled(ctx, tripID, vehicle, serviceMidnight) {
+		api.sendNotFound(w, r)
+		return
 	}
 
 	if vehicle != nil && vehicle.Trip != nil {
-		if vehicle.ID != nil {
-			// Combined {agencyId}_{vehicleId} form per spec; matches
-			// tripStatus.vehicleId (set by BuildTripStatus below) and lets
-			// clients round-trip this value into /trip-for-vehicle/{id} and
-			// /trip-details/{id}?vehicleId=... which both extract the agency
-			// prefix before doing GetVehicleByID on the raw id.
-			vehicleID = utils.FormCombinedID(route.AgencyID, vehicle.ID.ID)
-		} else {
-			reqLogger.Warn("vehicle with nil ID descriptor found for trip", "tripID", tripID)
-		}
+		// Matches tripStatus.vehicleId (set by BuildTripStatus below), and clients
+		// round-trip it into /trip-for-vehicle/{id} and /trip-details/{id}?vehicleId=...
+		vehicleID = api.combinedVehicleID(ctx, vehicle, route.AgencyID, tripID)
 		predicted = true
 	}
 
 	// Fetch the trip's frequency rows once and share them with BuildTripStatus.
-	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrip(ctx, tripID)
+	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
 	if freqErr != nil {
 		api.serverErrorResponse(w, r, freqErr)
 		return
@@ -368,7 +346,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// carry a wall-clock time portion) for all schedule math — matches Java's
 	// BlockInstance contract ("midnight time relative to stop times"; see
 	// BlockInstance.java:69-72) and the plural handler's convention.
-	status, statusExtras, statusErr := api.BuildTripStatus(ctx, route.AgencyID, tripID, nil, serviceMidnight, currentTime, freqMap)
+	status, statusExtras, statusErr := api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, freqMap)
 	if statusErr != nil {
 		reqLogger.Warn("BuildTripStatus failed",
 			"tripID", tripID, "error", statusErr)
@@ -376,47 +354,60 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	var predictedArrivalTime, predictedDepartureTime time.Time
 	if status != nil {
+		startTripStatusAtServiceStart(status, freqMap, tripID, serviceStart, currentTime)
 		tripStatus = status
 
 		// getPredictedTimes now returns 3 values (arr, dep, isPredicted)
 		// and includes trip-level Delay fallback for consistency with the plural handler
-		predictedArrival, predictedDeparture, isPredicted := api.getPredictedTimes(ctx, tripID, stopCode, targetStopTime.StopSequence, scheduledArrivalTime, scheduledDepartureTime)
+		predictedArrival, predictedDeparture, isPredicted := api.getPredictedTimes(ctx, tripID, serviceMidnight, stopCode, matchedStopTime.StopSequence, scheduledArrivalTime, scheduledDepartureTime)
 
 		if isPredicted {
 			predictedArrivalTime = predictedArrival
 			predictedDepartureTime = predictedDeparture
 			predicted = true
 		} else {
-			predicted = false
+			predictedArrivalTime, predictedDepartureTime, predicted = api.predictedTimesFromScheduleDeviation(ctx, scheduleDeviationFallback{
+				status:             status,
+				extras:             statusExtras,
+				tripID:             tripID,
+				stopSequence:       matchedStopTime.StopSequence,
+				stopArrivalSeconds: utils.NanosToSeconds(matchedStopTime.ArrivalTime),
+				serviceMidnight:    serviceMidnight,
+				currentTime:        currentTime,
+				scheduledArrival:   scheduledArrivalTime,
+				scheduledDeparture: scheduledDepartureTime,
+			})
 		}
 
 		// Reuse the snapshot BuildTripStatus already computed for this trip.
 		// It applies the same schedule-deviation shift internally, so
 		// recomputing here just to run metricsForStop was duplicating work.
 		if statusExtras.snapshot != nil {
-			if d, n, ok := statusExtras.snapshot.metricsForStop(tripID, int(targetStopTime.StopSequence)); ok {
+			if d, n, ok := statusExtras.snapshot.metricsForStop(tripID, int(matchedStopTime.StopSequence)); ok {
 				distanceFromStop = d
 				numberOfStopsAway = n
 			}
 		}
 	}
 
-	totalStopsInTrip := int(targetRow.TotalStops)
+	totalStopsInTrip := len(orderedStopTimes)
 
 	blockTripSequence := api.calculateBlockTripSequence(ctx, tripID, serviceMidnight)
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 	situationIDs, situationRefs := api.situationsFromRefs(ctx, statusExtras.situations)
 
+	tripHeadsignAtStop := nulls.StringOrNonEmpty(matchedStopTime.StopHeadsign, nulls.StringOrEmpty(trip.TripHeadsign))
+
 	arrival := models.NewArrivalAndDeparture(
 		utils.FormCombinedID(route.AgencyID, route.ID), // routeID
-		route.ShortName.String,                         // routeShortName
-		route.LongName.String,                          // routeLongName
+		nulls.StringOrEmpty(route.ShortName),           // routeShortName
+		nulls.StringOrEmpty(route.LongName),            // routeLongName
 		utils.FormCombinedID(route.AgencyID, tripID),   // tripID
-		trip.TripHeadsign.String,                       // tripHeadsign
+		tripHeadsignAtStop,                             // tripHeadsign
 		stopID,                                         // stopID
 		vehicleID,                                      // vehicleID
-		serviceMidnight,                                // serviceDate
+		serviceStart,                                   // serviceDate
 		scheduledArrivalTime,                           // scheduledArrivalTime
 		scheduledDepartureTime,                         // scheduledDepartureTime
 		predictedArrivalTime,                           // predictedArrivalTime
@@ -425,7 +416,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		predicted,                                      // predicted
 		true,                                           // arrivalEnabled
 		true,                                           // departureEnabled
-		int(targetStopTime.StopSequence)-1,             // stopSequence (Zero-based index)
+		matchedIdx,                                     // stopSequence (Zero-based position in the trip's stop list)
 		totalStopsInTrip,                               // totalStopsInTrip
 		numberOfStopsAway,                              // numberOfStopsAway
 		blockTripSequence,                              // blockTripSequence
@@ -437,10 +428,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		tripStatus,                                     // tripStatus
 		situationIDs,                                   // situationIds
 	)
+	applyVehicleRecordUpdateTime(arrival, status, statusExtras)
 
 	// The arrival's frequency uses the window-matched row fetched above.
 	if len(freqRows) > 0 {
-		converted := models.NewFrequencyFromDB(*selectFrequency(freqRows, serviceMidnight, currentTime), serviceMidnight)
+		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
 		arrival.Frequency = &converted
 	}
 
@@ -463,11 +455,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormCombinedID(route.AgencyID, tripID),
 		utils.FormCombinedID(route.AgencyID, trip.RouteID),
 		utils.FormCombinedID(route.AgencyID, trip.ServiceID),
-		trip.TripHeadsign.String,
+		nulls.StringOrEmpty(trip.TripHeadsign),
 		"", // trip short name
 		strconv.FormatInt(trip.DirectionID.Int64, 10),
-		utils.FormCombinedID(route.AgencyID, trip.BlockID.String),
-		utils.FormCombinedID(route.AgencyID, trip.ShapeID.String),
+		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
+		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
 	references.Trips = append(references.Trips, *tripRef)
 
@@ -475,9 +467,9 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if tripStatus != nil && tripStatus.ActiveTripID != "" {
 		_, activeTripID, err := utils.ExtractAgencyIDAndCodeID(tripStatus.ActiveTripID)
 		if err == nil && activeTripID != tripID {
-			activeTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, activeTripID)
+			activeTrip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, activeTripID)
 			if err == nil {
-				activeRoute, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, activeTrip.RouteID)
+				activeRoute, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, activeTrip.RouteID)
 				if err != nil {
 					reqLogger.Warn("failed to fetch route for active trip reference", "tripID", activeTripID, "error", err)
 				} else {
@@ -485,11 +477,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormCombinedID(activeRoute.AgencyID, activeTripID),
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.RouteID),
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.ServiceID),
-						activeTrip.TripHeadsign.String,
+						nulls.StringOrEmpty(activeTrip.TripHeadsign),
 						"", // trip short name
 						strconv.FormatInt(activeTrip.DirectionID.Int64, 10),
-						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.BlockID.String),
-						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.ShapeID.String),
+						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
+						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
 					references.Trips = append(references.Trips, *activeTripRef)
 				}
@@ -507,7 +499,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if tripStatus != nil {
 		if tripStatus.NextStop != "" {
 			_, nextStopID, err := utils.ExtractAgencyIDAndCodeID(tripStatus.NextStop)
-
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
@@ -517,7 +508,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		}
 		if tripStatus.ClosestStop != "" {
 			_, closestStopID, err := utils.ExtractAgencyIDAndCodeID(tripStatus.ClosestStop)
-
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
@@ -547,6 +537,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		reqLogger.Warn("failed to batch fetch routes for stops", "error", err)
 		batchedRoutesForStops = nil
 	}
+	utils.SortRoutesForStopsRowsByName(batchedRoutesForStops)
 
 	routesByStopID := make(map[string][]gtfsdb.GetRoutesForStopsRow)
 	for _, routeRow := range batchedRoutesForStops {
@@ -563,33 +554,41 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		combinedRouteIDs := make([]string, len(routesForThisStop))
 		for i, route := range routesForThisStop {
 			combinedRouteIDs[i] = utils.FormCombinedID(route.AgencyID, route.ID)
-			routeCopy := gtfsdb.Route{
-				ID:        route.ID,
-				AgencyID:  route.AgencyID,
-				ShortName: route.ShortName,
-				LongName:  route.LongName,
-				Desc:      route.Desc,
-				Type:      route.Type,
-				Url:       route.Url,
-				Color:     route.Color,
-				TextColor: route.TextColor,
+			if _, exists := routeIDSet[route.ID]; exists {
+				continue
 			}
+			routeCopy := routeFromStopRow(route)
 			routeIDSet[route.ID] = &routeCopy
 		}
 
 		stopRef := models.Stop{
 			ID:                 utils.FormCombinedID(stopAgencyID, stopData.ID),
-			Name:               stopData.Name.String,
+			Name:               nulls.StringOrEmpty(stopData.Name),
 			Lat:                stopData.Lat,
 			Lon:                stopData.Lon,
-			Code:               stopData.Code.String,
-			Direction:          api.DirectionCalculator.CalculateStopDirection(r.Context(), stopData.ID, stopData.Direction),
+			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
+			Parent:             parentStationID(stopAgencyID, stopData),
+			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			RouteIDs:           combinedRouteIDs,
 			StaticRouteIDs:     combinedRouteIDs,
 		}
 		references.Stops = append(references.Stops, stopRef)
+	}
+
+	addedParents, parentRoutes, err := api.missingParentStops(ctx, references.Stops)
+	if err != nil {
+		reqLogger.Warn("failed to resolve parent stops", "error", err)
+	} else {
+		references.Stops = append(references.Stops, addedParents...)
+		for _, route := range parentRoutes {
+			if _, exists := routeIDSet[route.ID]; exists {
+				continue
+			}
+			routeCopy := routeFromStopRow(route)
+			routeIDSet[route.ID] = &routeCopy
+		}
 	}
 
 	// Build routes references
@@ -599,17 +598,21 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		routeRefs[combinedID] = models.NewRoute(
 			combinedID,
 			route.AgencyID,
-			route.ShortName.String,
-			route.LongName.String,
-			route.Desc.String,
+			nulls.StringOrEmpty(route.ShortName),
+			nulls.StringOrEmpty(route.LongName),
+			nulls.StringOrEmpty(route.Desc),
 			models.RouteType(route.Type),
-			route.Url.String,
-			route.Color.String,
-			route.TextColor.String)
+			nulls.StringOrEmpty(route.Url),
+			nulls.StringOrEmpty(route.Color),
+			nulls.StringOrEmpty(route.TextColor))
 	}
 	references.Routes = utils.MapValues(routeRefs)
 
 	references.Situations = append(references.Situations, situationRefs...)
+
+	if !includeReferences {
+		references = models.NewEmptyReferences()
+	}
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)
@@ -623,15 +626,22 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 //
 // Returns (predictedArrivalMs, predictedDepartureMs, isPredicted).
 // Returns (time.Time{}, time.Time{}, false) if no prediction can be made.
+//
+// The update expires with its vehicle's record. A later update from the same
+// vehicle can refresh it, but another vehicle's update cannot.
 func (api *RestAPI) getPredictedTimes(
 	ctx context.Context,
 	tripID string,
+	serviceDate time.Time,
 	stopCode string,
 	targetStopSequence int64,
 	scheduledArrivalTime, scheduledDepartureTime time.Time,
 ) (predictedArrivalTime, predictedDepartureTime time.Time, predicted bool) {
 	realTimeTrip, _ := api.GtfsManager.GetTripUpdateByID(tripID)
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, serviceDate)) {
 		return time.Time{}, time.Time{}, false
 	}
 
@@ -754,22 +764,100 @@ func (api *RestAPI) getPredictedTimes(
 	// through. Block-level scheduleDeviation may still be gated upstream
 	// by GetScheduleDeviationForBlock — that's the appropriate location.
 
-	// Rule 1: arrival == departure (Simplified Logic)
-	if scheduledArrivalTime.Equal(scheduledDepartureTime) {
-		offset := *arrivalOffset
-
-		if *departureOffset != propagatedDelay && *departureOffset != *arrivalOffset {
-			offset = *departureOffset
-		}
-
-		predictedArrival := scheduledArrivalTime.Add(offset)
-		predictedDeparture := scheduledDepartureTime.Add(offset)
-		return predictedArrival, predictedDeparture, true
-	}
-
-	// Rule 2: arrival < departure
+	// Arrival and departure each take their own offset, matching Java's
+	// setPredictedTimesFromTimepointPredictionRecords.
 	predictedArrival := scheduledArrivalTime.Add(*arrivalOffset)
 	predictedDeparture := scheduledDepartureTime.Add(*departureOffset)
 
 	return predictedArrival, predictedDeparture, true
+}
+
+// findStopTimeForTripStop locates the stop_time row for stopCode within an
+// already-ordered (by stop_sequence) slice of a trip's stop_times.
+//
+// If requestedIndex is nil, it mirrors Java's ArrivalAndDepartureServiceImpl
+// .getBlockStopTime (no-stopSequence branch): among all visits of stopCode
+// on this trip, pick the one whose arrival or departure time is closest to
+// queryOffset (nanoseconds since the service day start).
+//
+// If requestedIndex is non-nil, it is treated as the 0-based position of the
+// stop within the trip's stop list (per the OBA API spec — NOT the raw GTFS
+// stop_sequence value), We return whichever visit sits closest to that position, so a slightly
+// stale position (a stop added/removed since the client last saw this
+// trip) still resolves instead of 404ing.
+func findStopTimeForTripStop(stopTimes []gtfsdb.StopTime, stopCode string, requestedIndex *int, queryOffset int64) (gtfsdb.StopTime, int, bool) {
+	// when no position is given: a stop can appear twice on a loop trip, so pick
+	// whichever visit's arrival/departure is closest to the query time
+	// (matches Java's behavior , not just "first match").
+	if requestedIndex == nil || *requestedIndex < 0 {
+		return findClosestStopTime(stopTimes, stopCode, queryOffset)
+	}
+
+	return findStopTimeByPosition(stopTimes, stopCode, *requestedIndex)
+}
+
+func findClosestStopTime(stopTimes []gtfsdb.StopTime, stopCode string, queryOffset int64) (gtfsdb.StopTime, int, bool) {
+	found := false
+	var best gtfsdb.StopTime
+	var bestDelta int64
+	var bestIdx int
+
+	for i, st := range stopTimes {
+		if st.StopID != stopCode {
+			continue
+		}
+		a := absInt64(queryOffset - st.ArrivalTime)
+		b := absInt64(queryOffset - st.DepartureTime)
+		delta := min(a, b)
+		if !found || delta < bestDelta {
+			found = true
+			best = st
+			bestIdx = i
+			bestDelta = delta
+		}
+	}
+	return best, bestIdx, found
+}
+
+// findStopTimeByPosition returns the visit of stopCode whose index is
+// closest to requestedIndex, and that index. Ties go to the lower index,
+// since delta only improves strictly as we scan left to right. One pass
+// over stopTimes, so a wildly out-of-range requestedIndex costs no more
+// than a valid one.
+func findStopTimeByPosition(stopTimes []gtfsdb.StopTime, stopCode string, requestedIndex int) (gtfsdb.StopTime, int, bool) {
+	n := len(stopTimes)
+	if n == 0 {
+		return gtfsdb.StopTime{}, 0, false
+	}
+	idx := requestedIndex
+
+	// Clamp oversized indexes to the last position.
+	idx = min(idx, n-1)
+
+	// Exact hit at the requested position can't be beaten by any other
+	// occurrence, so return immediately without scanning the rest.
+	if stopTimes[idx].StopID == stopCode {
+		return stopTimes[idx], idx, true
+	}
+
+	found := false
+	bestIdx := 0
+	bestDist := 0
+
+	for i, st := range stopTimes {
+		if st.StopID != stopCode {
+			continue
+		}
+		dist := int(absInt64(int64(i - idx)))
+		if !found || dist < bestDist {
+			found = true
+			bestIdx = i
+			bestDist = dist
+		}
+	}
+
+	if !found {
+		return gtfsdb.StopTime{}, 0, false
+	}
+	return stopTimes[bestIdx], bestIdx, true
 }

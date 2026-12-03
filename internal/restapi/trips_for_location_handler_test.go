@@ -18,6 +18,7 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -286,7 +287,9 @@ func multiTimezoneTripsForLocationFiles() map[string]string {
 			"chicago-route,shared-service,chicago-trip,Chicago,shared-block\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			"la-trip,05:00:00,05:00:00,la-stop,1\n" +
-			"chicago-trip,07:00:00,07:00:00,chicago-stop,1\n",
+			"la-trip,05:05:00,05:05:00,la-stop,2\n" +
+			"chicago-trip,07:00:00,07:00:00,chicago-stop,1\n" +
+			"chicago-trip,07:05:00,07:05:00,chicago-stop,2\n",
 	}
 }
 
@@ -386,13 +389,14 @@ func TestTripsForLocationHandler_StatusInclusion(t *testing.T) {
 		name           string
 		statusParam    string
 		expectedStatus bool
+		wantStatus     int
 	}{
-		{name: "With Status (Explicit true)", statusParam: "includeStatus=true", expectedStatus: true},
-		{name: "With Status (Integer 1)", statusParam: "includeStatus=1", expectedStatus: true},
-		{name: "With Status (Uppercase TRUE)", statusParam: "includeStatus=TRUE", expectedStatus: true},
-		{name: "Without Status (Explicit false)", statusParam: "includeStatus=false", expectedStatus: false},
-		{name: "Without Status (Invalid value)", statusParam: "includeStatus=invalid_value", expectedStatus: false},
-		{name: "Without Status (Default/Omitted)", statusParam: "", expectedStatus: false},
+		{name: "With Status (Explicit true)", statusParam: "includeStatus=true", expectedStatus: true, wantStatus: http.StatusOK},
+		{name: "With Status (Integer 1)", statusParam: "includeStatus=1", expectedStatus: true, wantStatus: http.StatusBadRequest},
+		{name: "With Status (Uppercase TRUE)", statusParam: "includeStatus=TRUE", expectedStatus: true, wantStatus: http.StatusOK},
+		{name: "Without Status (Explicit false)", statusParam: "includeStatus=false", expectedStatus: false, wantStatus: http.StatusOK},
+		{name: "Without Status (Invalid value)", statusParam: "includeStatus=invalid_value", expectedStatus: false, wantStatus: http.StatusBadRequest},
+		{name: "Without Status (Default/Omitted)", statusParam: "", expectedStatus: false, wantStatus: http.StatusOK},
 	}
 
 	for _, tt := range tests {
@@ -404,16 +408,19 @@ func TestTripsForLocationHandler_StatusInclusion(t *testing.T) {
 
 			resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
 
-			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, tt.wantStatus, resp.StatusCode)
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
 			require.NotEmpty(t, model.Data.List, "expected at least one trip in the response to verify status behavior")
 
 			for _, entry := range model.Data.List {
 				if tt.expectedStatus {
-					if assert.NotNil(t, entry.Status, "expected status when includeStatus=true/1/TRUE") {
+					if assert.NotNil(t, entry.Status, "expected status when includeStatus=true/TRUE") {
 						assert.NotEmpty(t, entry.Status.Phase)
 					}
 				} else {
-					assert.Nil(t, entry.Status, "expected status to be omitted when includeStatus=false/invalid/omitted")
+					assert.Nil(t, entry.Status, "expected status to be omitted when includeStatus=false/omitted")
 				}
 			}
 		})
@@ -454,6 +461,7 @@ func TestTripsForLocationHandler_ParseAndValidateRequest(t *testing.T) {
 		name                string
 		queryString         string
 		expectedIncludeTrip bool
+		wantFieldError      bool
 	}{
 		{
 			name:                "includeTrip omitted defaults to true",
@@ -471,7 +479,8 @@ func TestTripsForLocationHandler_ParseAndValidateRequest(t *testing.T) {
 			expectedIncludeTrip: true,
 		},
 		{
-			name:                "includeTrip=invalid_value safely defaults to false",
+			name:                "includeTrip=invalid_value returns field error",
+			wantFieldError:      true,
 			queryString:         "lat=40.5865&lon=-122.3917&latSpan=0.1&lonSpan=0.1&includeTrip=invalid_value",
 			expectedIncludeTrip: false,
 		},
@@ -483,8 +492,12 @@ func TestTripsForLocationHandler_ParseAndValidateRequest(t *testing.T) {
 
 			parsedReq, fieldErrors, err := api.parseAndValidateRequest(req)
 
-			assert.Empty(t, fieldErrors)
 			assert.NoError(t, err)
+			if tt.wantFieldError {
+				assert.NotEmpty(t, fieldErrors["includeTrip"])
+				return
+			}
+			require.Empty(t, fieldErrors)
 			assert.Equal(t, tt.expectedIncludeTrip, parsedReq.IncludeTrip)
 		})
 	}
@@ -500,11 +513,12 @@ func TestTripsForLocationHandler_TripInclusion(t *testing.T) {
 		name         string
 		includeParam string
 		expected     bool
+		wantStatus   int
 	}{
-		{name: "With Trip (Default/Omitted)", includeParam: "", expected: true},
-		{name: "With Trip (Explicit true)", includeParam: "includeTrip=true", expected: true},
-		{name: "Without Trip (Explicit false)", includeParam: "includeTrip=false", expected: false},
-		{name: "Without Trip (Invalid value)", includeParam: "includeTrip=invalid_value", expected: false},
+		{name: "With Trip (Default/Omitted)", includeParam: "", expected: true, wantStatus: http.StatusOK},
+		{name: "With Trip (Explicit true)", includeParam: "includeTrip=true", expected: true, wantStatus: http.StatusOK},
+		{name: "Without Trip (Explicit false)", includeParam: "includeTrip=false", expected: false, wantStatus: http.StatusOK},
+		{name: "Without Trip (Invalid value)", includeParam: "includeTrip=invalid_value", expected: false, wantStatus: http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
@@ -516,11 +530,14 @@ func TestTripsForLocationHandler_TripInclusion(t *testing.T) {
 
 			resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
 
-			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, tt.wantStatus, resp.StatusCode)
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
 			if tt.expected {
 				assert.NotEmpty(t, model.Data.References.Trips, "trips should be present in references when includeTrip is true or omitted")
 			} else {
-				assert.Empty(t, model.Data.References.Trips, "trips should be omitted when includeTrip=false or invalid")
+				assert.Empty(t, model.Data.References.Trips, "trips should be omitted when includeTrip=false")
 			}
 		})
 	}
@@ -619,6 +636,24 @@ func TestTripsForLocationHandler_TimeParameter(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 		assert.Equal(t, http.StatusBadRequest, model.Code)
 	})
+
+	t.Run("Zero Time Means Now", func(t *testing.T) {
+		loc, err := time.LoadLocation("America/Los_Angeles")
+		require.NoError(t, err)
+		// Pin the clock to a date with service so the comparison cannot pass on two empty lists.
+		mockAPI, cleanupMock := createTestApiWithRealTimeData(t, clock.NewMockClock(time.Date(2025, 6, 15, 14, 30, 0, 0, loc)))
+		defer cleanupMock()
+
+		_, omittedModel := callAPIHandler[TripsForLocationResponse](t, mockAPI, tripsForLocationURL(1.0, 1.0, "includeStatus=true"))
+		require.NotEmpty(t, omittedModel.Data.List, "the fixture date must have trips in range")
+		resp, zeroModel := callAPIHandler[TripsForLocationResponse](t, mockAPI, tripsForLocationURL(1.0, 1.0, "includeStatus=true&time=0"))
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, zeroModel.Data.List, len(omittedModel.Data.List), "time=0 must return the same entries as an omitted time")
+		for i, entry := range zeroModel.Data.List {
+			assert.Equal(t, omittedModel.Data.List[i].ServiceDate, entry.ServiceDate, "entry %d ServiceDate must match the omitted-time request", i)
+		}
+	})
 }
 
 func TestTripsForLocationHandler_RadiusAndPrecedence(t *testing.T) {
@@ -698,12 +733,12 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 
 	time.Sleep(500 * time.Millisecond)
 
-	t.Run("Date String YYYY-MM-DD", func(t *testing.T) {
+	t.Run("Date String YYYY-MM-DD_HH-mm-ss", func(t *testing.T) {
 		loc, err := time.LoadLocation("America/Los_Angeles")
 		require.NoError(t, err)
 
-		dateStr := "2025-06-15"
-		parsedDate, err := time.ParseInLocation("2006-01-02", dateStr, loc)
+		dateStr := "2025-06-15_00-00-00"
+		parsedDate, err := time.ParseInLocation("2006-01-02_15-04-05", dateStr, loc)
 		require.NoError(t, err)
 		targetMidnight := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 0, 0, 0, 0, loc)
 
@@ -718,6 +753,15 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 				assert.Equal(t, targetMidnight.UnixMilli(), entry.Status.ServiceDate.UnixMilli())
 			}
 		}
+	})
+
+	t.Run("Date String YYYY-MM-DD Rejected", func(t *testing.T) {
+		url := tripsForLocationURL(1.0, 1.0, "time=2025-06-15")
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
+
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		assert.Equal(t, http.StatusBadRequest, model.Code)
+		assert.Equal(t, `Invalid field value for field "time".`, model.Text)
 	})
 
 	t.Run("Query Time Far Outside Service Window", func(t *testing.T) {
@@ -1017,7 +1061,8 @@ func TestTripsForLocationHandler_CandidateStopsAreNotCapped(t *testing.T) {
 		LonSpan: 3.0,
 	}
 
-	uncapped := api.GtfsManager.GetStopsInBounds(ctx, params, 0, true)
+	uncapped, err := api.GtfsManager.GetStopsInBounds(ctx, params, 0, true)
+	require.NoError(t, err)
 	require.Greater(t, len(uncapped), models.DefaultMaxCountForStops,
 		"fixture must hold more in-bounds stops than the old cap for this test to mean anything")
 
@@ -1127,13 +1172,13 @@ func TestCandidateTripIDsForStops_BatchesLargeStopSets(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, stops)
 
-	stopIDs := make([]string, 0, idsPerBatchedQuery+len(stops))
-	for len(stopIDs) <= idsPerBatchedQuery {
+	stopIDs := make([]string, 0, utils.IDsPerBatchedQuery+len(stops))
+	for len(stopIDs) <= utils.IDsPerBatchedQuery {
 		for _, stop := range stops {
 			stopIDs = append(stopIDs, stop.ID)
 		}
 	}
-	require.Greater(t, len(stopIDs), idsPerBatchedQuery,
+	require.Greater(t, len(stopIDs), utils.IDsPerBatchedQuery,
 		"the input must span more than one batch for this test to mean anything")
 
 	batched, err := api.candidateTripIDsForStops(ctx, stopIDs)
@@ -1302,19 +1347,19 @@ func TestInServiceTripIDs_BatchesLargeStopSets(t *testing.T) {
 		0, 0, 0, 0, currentTime.Location())
 	// PreviousDay is left empty so inServiceTripIDs' second service-day layer is
 	// skipped, isolating this test to the one query being batched.
-	resolver := newServiceDateResolverFor(queryDayMidnight, currentTime, serviceIDsByDay{QueryDay: serviceIDs})
+	resolver := newServiceDateResolverFor(servicedate.Of(queryDayMidnight), currentTime.Location(), currentTime, serviceIDsByDay{QueryDay: serviceIDs})
 
 	stops, err := api.GtfsManager.GtfsDB.Queries.ListStops(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, stops)
 
-	stopIDs := make([]string, 0, idsPerBatchedQuery+len(stops))
-	for len(stopIDs) <= idsPerBatchedQuery {
+	stopIDs := make([]string, 0, utils.IDsPerBatchedQuery+len(stops))
+	for len(stopIDs) <= utils.IDsPerBatchedQuery {
 		for _, stop := range stops {
 			stopIDs = append(stopIDs, stop.ID)
 		}
 	}
-	require.Greater(t, len(stopIDs), idsPerBatchedQuery,
+	require.Greater(t, len(stopIDs), utils.IDsPerBatchedQuery,
 		"the input must span more than one batch for this test to mean anything")
 
 	batched, err := api.inServiceTripIDs(ctx, stopIDs, resolver, map[string]struct{}{})
@@ -1630,4 +1675,29 @@ func TestTripsForLocationHandler_ResolvesCandidatesPerAgencyZone(t *testing.T) {
 	}
 	assert.True(t, found,
 		"a trip near midnight in its own agency's zone must be discovered even though another agency's zone reads mid-morning")
+}
+
+// A trip with no shape is placed on the straight line between the stops it
+// is scheduled between, by time, as Java's ScheduledBlockLocationServiceImpl
+// does, so trips-for-location finds it without a vehicle.
+func TestTripsForLocation_PlacesShapelessScheduledTrips(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "agency-prefix.zip", agencyPrefixFiles())
+
+	_, model := serveApiAndRetrieveEndpoint(t, api,
+		"/api/where/trips-for-location.json?key=TEST&lat=37.78&lon=-122.414&latSpan=0.05&lonSpan=0.05&includeStatus=true")
+	require.Equal(t, http.StatusOK, model.Code)
+
+	var found map[string]any
+	for _, entry := range model.Data.(map[string]any)["list"].([]any) {
+		if entry.(map[string]any)["tripId"] == "other_other-trip" {
+			found = entry.(map[string]any)
+		}
+	}
+	require.NotNil(t, found, "the shapeless trip running at 10:10 is listed")
+
+	// A third of the way from stop-1 (37.7749,-122.4194) to stop-2 (37.7849,-122.4094).
+	position := found["status"].(map[string]any)["position"].(map[string]any)
+	assert.InDelta(t, 37.7749+0.01/3, position["lat"], 1e-6)
+	assert.InDelta(t, -122.4194+0.01/3, position["lon"], 1e-6)
 }

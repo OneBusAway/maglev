@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"maglev.onebusaway.org/internal/appconf"
 	logging "maglev.onebusaway.org/internal/logging"
 )
 
@@ -65,7 +67,7 @@ func TestGetAlertsForStop(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	alerts := manager.GetAlertsForStop("stop123")
+	alerts := manager.GetAlertsForStop("stop123", "")
 
 	assert.Len(t, alerts, 1)
 	assert.Equal(t, "alert1", alerts[0].ID)
@@ -146,8 +148,8 @@ func TestRebuildRealTimeVehicleLookupByVehicle(t *testing.T) {
 
 	assert.NotNil(t, manager.mergedRealtime().vehicleLookupByVehicle)
 	assert.Len(t, manager.mergedRealtime().vehicleLookupByVehicle, 2)
-	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle["vehicle1"])
-	assert.Equal(t, 1, manager.mergedRealtime().vehicleLookupByVehicle["vehicle2"])
+	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle1"}])
+	assert.Equal(t, 1, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle2"}])
 }
 
 func TestRebuildRealTimeVehicleLookupByVehicle_WithInvalidIDs(t *testing.T) {
@@ -175,8 +177,37 @@ func TestRebuildRealTimeVehicleLookupByVehicle_WithInvalidIDs(t *testing.T) {
 
 	assert.NotNil(t, manager.mergedRealtime().vehicleLookupByVehicle)
 	assert.Len(t, manager.mergedRealtime().vehicleLookupByVehicle, 2)
-	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle["vehicle1"])
-	assert.Equal(t, 3, manager.mergedRealtime().vehicleLookupByVehicle["vehicle3"])
+	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle1"}])
+	assert.Equal(t, 3, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle3"}])
+}
+
+func TestLoadRealtimeData_RedactsQueryFromHTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	secretURL := server.URL + "/feed.pb?token=REALTIME_ERROR_SECRET"
+	_, err := loadRealtimeData(context.Background(), secretURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "REALTIME_ERROR_SECRET")
+	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestLoadRealtimeData_RedactsQueryFromTransportError(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	secretURL := server.URL + "/feed.pb?token=REALTIME_TRANSPORT_SECRET"
+	server.Close() // Force the HTTP client to return a *url.Error.
+
+	_, err := loadRealtimeData(context.Background(), secretURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "REALTIME_TRANSPORT_SECRET")
+	assert.Contains(t, err.Error(), appconf.RedactedValue)
+
+	var urlErr *url.Error
+	require.ErrorAs(t, err, &urlErr)
+	assert.NotContains(t, urlErr.URL, "REALTIME_TRANSPORT_SECRET")
+	assert.Contains(t, urlErr.URL, appconf.RedactedValue)
 }
 
 func TestLoadRealtimeData_Non200StatusCode(t *testing.T) {
@@ -280,6 +311,19 @@ func TestEnabledFeeds(t *testing.T) {
 	}
 }
 
+func TestConfigFeedAgencyFilters(t *testing.T) {
+	cfg := Config{RTFeeds: []RTFeedConfig{
+		{ID: "filtered", AgencyIDs: []string{"A", "B"}, TripUpdatesURL: "http://example.com/tu", Enabled: true},
+		{ID: "unfiltered", TripUpdatesURL: "http://example.com/tu", Enabled: true},
+		{ID: "disabled", AgencyIDs: []string{"A"}, TripUpdatesURL: "http://example.com/tu", Enabled: false},
+		{ID: "no-urls", AgencyIDs: []string{"A"}, Enabled: true},
+	}}
+
+	assert.Equal(t, map[string]map[string]bool{
+		"filtered": {"A": true, "B": true},
+	}, cfg.feedAgencyFilters(), "only enabled feeds with agency-ids get a filter")
+}
+
 func TestClearFeedData(t *testing.T) {
 	manager := &Manager{
 		realTimeMutex: sync.RWMutex{},
@@ -291,6 +335,9 @@ func TestClearFeedData(t *testing.T) {
 		},
 		feedAlerts: map[string][]gtfs.Alert{
 			"test_feed": {{ID: "alert1"}},
+		},
+		feedUnattributedTrips: map[string][]gtfs.Trip{
+			"test_feed": {{ID: gtfs.TripID{ID: "ghost"}}},
 		},
 		feedLastUpdate: map[string]time.Time{
 			"test_feed": time.Now(),
@@ -308,9 +355,256 @@ func TestClearFeedData(t *testing.T) {
 	assert.Empty(t, manager.feedTrips["test_feed"], "feedTrips should be empty after clearing")
 	assert.Empty(t, manager.feedVehicles["test_feed"], "feedVehicles should be empty after clearing")
 	assert.Empty(t, manager.feedAlerts["test_feed"], "feedAlerts should be empty after clearing")
+	assert.NotContains(t, manager.feedUnattributedTrips, "test_feed", "feedUnattributedTrips should be removed after clearing")
 	assert.NotContains(t, manager.feedLastUpdate, "test_feed", "feedLastUpdate should be removed after clearing")
 	assert.Len(t, manager.GetRealTimeTrips(), 0, "Global trip lookup should be empty")
 	assert.Len(t, manager.GetRealTimeVehicles(), 0, "Global vehicle lookup should be empty")
+}
+
+func TestClearFeedData_StalePayloadStaysRejected(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+
+	freshAt := time.Unix(1_700_000_000, 0).UTC()
+	payload := encodeVehicleFeed(freshAt, []*gtfsrt.VehiclePosition{{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-fresh")},
+		Timestamp: proto.Uint64(uint64(freshAt.Unix())),
+	}})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	feed := RTFeedConfig{
+		ID:                  "cleared-feed",
+		VehiclePositionsURL: server.URL,
+	}
+
+	require.True(t, manager.updateFeedRealtime(ctx, feed))
+	require.NotEmpty(t, manager.GetRealTimeVehicles())
+
+	manager.realTimeMutex.RLock()
+	stamp := manager.feedVehicleTimestamp[feed.ID]
+	manager.realTimeMutex.RUnlock()
+	require.NotZero(t, stamp)
+
+	manager.clearFeedData(feed.ID)
+	assert.Empty(t, manager.GetRealTimeVehicles())
+
+	manager.realTimeMutex.RLock()
+	kept := manager.feedVehicleTimestamp[feed.ID]
+	manager.realTimeMutex.RUnlock()
+	assert.Equal(t, stamp, kept, "clearing a feed should keep the vehicle freshness watermark")
+
+	assert.False(t, manager.updateFeedRealtime(ctx, feed), "the same payload must stay stale after the feed is cleared")
+	assert.Empty(t, manager.GetRealTimeVehicles(), "a rejected stale payload must not republish vehicles")
+}
+
+func TestDecideVehicleFeedTimestamp(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	prevAt := now.Add(-time.Minute)
+	prev := uint64(prevAt.UnixNano())
+	futureWatermark := uint64(now.Add(time.Hour).UnixNano())
+
+	tests := []struct {
+		name          string
+		prev          uint64
+		createdAt     time.Time
+		wantApply     bool
+		wantWatermark uint64
+		wantReason    vehicleFeedTimestampReason
+	}{
+		{
+			name:          "missing header applies without moving the watermark",
+			prev:          prev,
+			wantApply:     true,
+			wantWatermark: prev,
+			wantReason:    vehicleFeedAccept,
+		},
+		{
+			name:          "explicit epoch header applies without moving the watermark",
+			prev:          prev,
+			createdAt:     time.Unix(0, 0).UTC(),
+			wantApply:     true,
+			wantWatermark: prev,
+			wantReason:    vehicleFeedAccept,
+		},
+		{
+			name:          "newer header applies",
+			prev:          prev,
+			createdAt:     now,
+			wantApply:     true,
+			wantWatermark: uint64(now.UnixNano()),
+			wantReason:    vehicleFeedAccept,
+		},
+		{
+			name:          "equal header is stale",
+			prev:          prev,
+			createdAt:     prevAt,
+			wantApply:     false,
+			wantWatermark: prev,
+			wantReason:    vehicleFeedSkipStale,
+		},
+		{
+			name:          "older header is stale",
+			prev:          prev,
+			createdAt:     now.Add(-2 * time.Minute),
+			wantApply:     false,
+			wantWatermark: prev,
+			wantReason:    vehicleFeedSkipStale,
+		},
+		{
+			name:          "header at the future skew bound applies",
+			createdAt:     now.Add(maxVehicleFeedFutureSkew),
+			wantApply:     true,
+			wantWatermark: uint64(now.Add(maxVehicleFeedFutureSkew).UnixNano()),
+			wantReason:    vehicleFeedAccept,
+		},
+		{
+			name:          "header beyond the future skew applies without moving the watermark",
+			prev:          prev,
+			createdAt:     now.Add(maxVehicleFeedFutureSkew + time.Second),
+			wantApply:     true,
+			wantWatermark: prev,
+			wantReason:    vehicleFeedSkipFuture,
+		},
+		{
+			name:          "first future header applies and leaves a zero watermark",
+			createdAt:     now.Add(time.Hour),
+			wantApply:     true,
+			wantWatermark: 0,
+			wantReason:    vehicleFeedSkipFuture,
+		},
+		{
+			name:          "millisecond header applies without becoming the watermark",
+			createdAt:     time.Unix(now.UnixMilli(), 0),
+			wantApply:     true,
+			wantWatermark: 0,
+			wantReason:    vehicleFeedSkipFuture,
+		},
+		{
+			name:          "header behind an existing watermark is stale",
+			prev:          futureWatermark,
+			createdAt:     now,
+			wantApply:     false,
+			wantWatermark: futureWatermark,
+			wantReason:    vehicleFeedSkipStale,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := decideVehicleFeedTimestamp(tt.prev, tt.createdAt, now)
+			assert.Equal(t, tt.wantApply, got.apply)
+			assert.Equal(t, tt.wantWatermark, got.watermark)
+			assert.Equal(t, tt.wantReason, got.reason)
+		})
+	}
+}
+
+func TestUpdateFeedRealtime_FutureHeaderThenClearAcceptsCorrectedHeader(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	var payload []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	feed := RTFeedConfig{
+		ID:                  "clock-correction",
+		VehiclePositionsURL: server.URL,
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	futureAt := now.Add(time.Hour)
+	mu.Lock()
+	payload = encodeVehicleFeed(futureAt, []*gtfsrt.VehiclePosition{{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-future")},
+		Timestamp: proto.Uint64(uint64(futureAt.Unix())),
+	}})
+	mu.Unlock()
+
+	var buf bytes.Buffer
+	futureCtx := logging.WithLogger(ctx, logging.NewStructuredLogger(&buf, slog.LevelDebug))
+	assert.True(t, manager.updateFeedRealtime(futureCtx, feed), "a future vehicle header still publishes its vehicles")
+	vehicles := manager.GetRealTimeVehicles()
+	require.Len(t, vehicles, 1)
+	require.NotNil(t, vehicles[0].ID)
+	assert.Equal(t, "veh-future", vehicles[0].ID.ID)
+	manager.realTimeMutex.RLock()
+	assert.Zero(t, manager.feedVehicleTimestamp[feed.ID], "a future header must not become the watermark")
+	manager.realTimeMutex.RUnlock()
+	assert.Contains(t, buf.String(), "ignoring_future_vehicle_feed_timestamp")
+	assert.NotContains(t, buf.String(), "realtime feed update failed")
+
+	manager.clearFeedData(feed.ID)
+
+	correctedAt := now
+	mu.Lock()
+	payload = encodeVehicleFeed(correctedAt, []*gtfsrt.VehiclePosition{{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-corrected")},
+		Timestamp: proto.Uint64(uint64(correctedAt.Unix())),
+	}})
+	mu.Unlock()
+
+	require.True(t, manager.updateFeedRealtime(ctx, feed), "a corrected header must apply after a future header")
+	vehicles = manager.GetRealTimeVehicles()
+	require.Len(t, vehicles, 1)
+	require.NotNil(t, vehicles[0].ID)
+	assert.Equal(t, "veh-corrected", vehicles[0].ID.ID)
+	manager.realTimeMutex.RLock()
+	correctedStamp := manager.feedVehicleTimestamp[feed.ID]
+	manager.realTimeMutex.RUnlock()
+	assert.Equal(t, correctedAt.Unix(), time.Unix(0, int64(correctedStamp)).Unix())
+
+	manager.clearFeedData(feed.ID)
+	assert.Empty(t, manager.GetRealTimeVehicles())
+	assert.False(t, manager.updateFeedRealtime(ctx, feed), "the same corrected payload must stay stale after clearing")
+	assert.Empty(t, manager.GetRealTimeVehicles(), "a rejected stale payload must not republish vehicles")
+	manager.realTimeMutex.RLock()
+	assert.Equal(t, correctedStamp, manager.feedVehicleTimestamp[feed.ID])
+	manager.realTimeMutex.RUnlock()
+}
+
+func TestUpdateFeedRealtime_RouteAgencyLookupErrorPreservesFeed(t *testing.T) {
+	manager := newTestManager()
+	manager.feedAgencyFilter["lookup-fail"] = map[string]bool{"agency-A": true}
+	manager.feedVehicles["lookup-fail"] = []gtfs.Vehicle{{
+		ID: &gtfs.VehicleID{ID: "kept"},
+	}}
+	manager.rebuildMergedRealtimeLocked()
+
+	freshAt := time.Unix(1_700_000_000, 0).UTC()
+	payload := encodeVehicleFeed(freshAt, []*gtfsrt.VehiclePosition{{
+		Vehicle: &gtfsrt.VehicleDescriptor{Id: proto.String("incoming")},
+		Trip: &gtfsrt.TripDescriptor{
+			TripId:  proto.String("T1"),
+			RouteId: proto.String("R1"),
+		},
+	}})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	applied := manager.updateFeedRealtime(context.Background(), RTFeedConfig{
+		ID:                  "lookup-fail",
+		VehiclePositionsURL: server.URL,
+	})
+
+	assert.False(t, applied, "a failed route-agency lookup should not count as a successful poll")
+	vehicles := manager.GetRealTimeVehicles()
+	require.Len(t, vehicles, 1)
+	require.NotNil(t, vehicles[0].ID)
+	assert.Equal(t, "kept", vehicles[0].ID.ID, "previous vehicles should stay when the lookup fails")
 }
 
 func TestUpdateFeedRealtime_ReturnsFalseOnFailure(t *testing.T) {
@@ -326,7 +620,7 @@ func TestUpdateFeedRealtime_ReturnsFalseOnFailure(t *testing.T) {
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
 		feedAlerts:           make(map[string][]gtfs.Alert),
 		feedVehicleTimestamp: make(map[string]uint64),
-		feedVehicleLastSeen:  make(map[string]map[string]time.Time),
+		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
 	}
 
 	cfg := RTFeedConfig{
@@ -408,6 +702,159 @@ func TestStaleFeedRejected(t *testing.T) {
 			assert.True(t, firstIDs[v.ID.ID], "vehicle should come from first poll, not stale feed")
 		}
 	}
+}
+
+// TestUpdateFeedRealtime_StaleVehicleFeedReportsNoNewData verifies that a
+// vehicle feed fetched successfully with an unchanged header timestamp does
+// not report new data. That return value is what resets the poller circuit breaker.
+func TestUpdateFeedRealtime_StaleVehicleFeedReportsNoNewData(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	var payload []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	feed := RTFeedConfig{
+		ID:                  "stale-health",
+		VehiclePositionsURL: server.URL,
+	}
+
+	freshAt := time.Unix(1_700_000_000, 0).UTC()
+	freshVehicle := &gtfsrt.VehiclePosition{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-fresh")},
+		Timestamp: proto.Uint64(uint64(freshAt.Unix())),
+	}
+	mu.Lock()
+	payload = encodeVehicleFeed(freshAt, []*gtfsrt.VehiclePosition{freshVehicle})
+	mu.Unlock()
+
+	assert.True(t, manager.updateFeedRealtime(ctx, feed), "a fresh vehicle feed should count as new data")
+	require.Len(t, manager.GetRealTimeVehicles(), 1)
+
+	var buf bytes.Buffer
+	staleCtx := logging.WithLogger(ctx, logging.NewStructuredLogger(&buf, slog.LevelDebug))
+	assert.False(t, manager.updateFeedRealtime(staleCtx, feed), "an unchanged vehicle feed timestamp should not count as new data")
+	vehicles := manager.GetRealTimeVehicles()
+	require.Len(t, vehicles, 1)
+	require.NotNil(t, vehicles[0].ID)
+	assert.Equal(t, "veh-fresh", vehicles[0].ID.ID)
+	logOutput := buf.String()
+	assert.Contains(t, logOutput, "skipping_stale_vehicle_realtime_feed")
+	assert.NotContains(t, logOutput, "realtime feed update failed")
+
+	newerAt := freshAt.Add(time.Minute)
+	newerVehicle := &gtfsrt.VehiclePosition{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-newer")},
+		Timestamp: proto.Uint64(uint64(newerAt.Unix())),
+	}
+	mu.Lock()
+	payload = encodeVehicleFeed(newerAt, []*gtfsrt.VehiclePosition{newerVehicle})
+	mu.Unlock()
+
+	assert.True(t, manager.updateFeedRealtime(ctx, feed), "a newer vehicle feed timestamp should count as new data")
+	foundNewer := false
+	for _, vehicle := range manager.GetRealTimeVehicles() {
+		if vehicle.ID != nil && vehicle.ID.ID == "veh-newer" {
+			foundNewer = true
+		}
+	}
+	assert.True(t, foundNewer, "a newer vehicle feed timestamp should be applied")
+}
+
+// TestUpdateFeedRealtime_StaleVehiclesWithSuccessfulTripsStillSucceed verifies
+// that a stale vehicle feed does not hide a trip update that was actually stored.
+func TestUpdateFeedRealtime_StaleVehiclesWithSuccessfulTripsStillSucceed(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+
+	freshAt := time.Unix(1_700_000_000, 0).UTC()
+	var mu sync.Mutex
+	vehiclePayload := encodeVehicleFeed(freshAt, []*gtfsrt.VehiclePosition{{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-fresh")},
+		Timestamp: proto.Uint64(uint64(freshAt.Unix())),
+	}})
+	vehicleServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(vehiclePayload)
+	}))
+	defer vehicleServer.Close()
+
+	tripServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(encodeTripFeed(freshAt.Add(time.Minute), "trip-kept", "route-1"))
+	}))
+	defer tripServer.Close()
+
+	feed := RTFeedConfig{
+		ID:                  "mixed-stale-vehicles",
+		TripUpdatesURL:      tripServer.URL,
+		VehiclePositionsURL: vehicleServer.URL,
+	}
+
+	assert.True(t, manager.updateFeedRealtime(ctx, feed), "the first poll should store both sub-feeds")
+
+	staleOnly := &gtfsrt.VehiclePosition{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-should-not-apply")},
+		Timestamp: proto.Uint64(uint64(freshAt.Add(time.Minute).Unix())),
+	}
+	mu.Lock()
+	vehiclePayload = encodeVehicleFeed(freshAt, []*gtfsrt.VehiclePosition{staleOnly})
+	mu.Unlock()
+
+	assert.True(t, manager.updateFeedRealtime(ctx, feed), "successful trip updates should still count when vehicles are stale")
+
+	vehicles := manager.GetRealTimeVehicles()
+	require.Len(t, vehicles, 1)
+	require.NotNil(t, vehicles[0].ID)
+	assert.Equal(t, "veh-fresh", vehicles[0].ID.ID, "stale vehicle payload should not replace stored vehicles")
+
+	trips := manager.GetRealTimeTrips()
+	require.Len(t, trips, 1)
+	assert.Equal(t, "trip-kept", trips[0].ID.ID)
+}
+
+// TestUpdateFeedRealtime_StaleVehiclesWithFailedTripsStillFail verifies that a
+// stale vehicle skip does not hide a trip-update fetch that actually failed.
+func TestUpdateFeedRealtime_StaleVehiclesWithFailedTripsStillFail(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+
+	freshAt := time.Unix(1_700_000_000, 0).UTC()
+	vehicleServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(encodeVehicleFeed(freshAt, []*gtfsrt.VehiclePosition{{
+			Vehicle:   &gtfsrt.VehicleDescriptor{Id: proto.String("veh-fresh")},
+			Timestamp: proto.Uint64(uint64(freshAt.Unix())),
+		}}))
+	}))
+	defer vehicleServer.Close()
+
+	tripServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer tripServer.Close()
+
+	feed := RTFeedConfig{
+		ID:                  "stale-vehicles-failed-trips",
+		TripUpdatesURL:      tripServer.URL,
+		VehiclePositionsURL: vehicleServer.URL,
+	}
+
+	assert.True(t, manager.updateFeedRealtime(ctx, feed), "the first vehicle poll should count before the feed is stale")
+
+	var buf bytes.Buffer
+	staleCtx := logging.WithLogger(ctx, logging.NewStructuredLogger(&buf, slog.LevelDebug))
+	assert.False(t, manager.updateFeedRealtime(staleCtx, feed), "a failed trip update should still fail the poll when vehicles are stale")
+	assert.Contains(t, buf.String(), "realtime feed update failed")
 }
 
 // TestVehicleMerge_StaleIgnored ensures that when a feed update contains a
@@ -581,6 +1028,313 @@ func TestVehicleMerge_MissingTimestamp(t *testing.T) {
 	vehicles := manager.GetRealTimeVehicles()
 	require.Len(t, vehicles, 1)
 	assert.Nil(t, vehicles[0].Timestamp, "incoming nil timestamp should replace existing")
+}
+
+func TestVehicleMerge_EpochZeroHeaderTimestamp(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	var payload []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	feed := RTFeedConfig{
+		ID:                  "epoch-zero-feed",
+		AgencyIDs:           []string{"40"},
+		VehiclePositionsURL: server.URL,
+		RefreshInterval:     30,
+		Enabled:             true,
+	}
+	veh := &gtfsrt.VehiclePosition{
+		Vehicle:  &gtfsrt.VehicleDescriptor{Id: proto.String("epochveh")},
+		Position: &gtfsrt.Position{Latitude: proto.Float32(47.6), Longitude: proto.Float32(-122.3)},
+	}
+	mu.Lock()
+	payload = encodeVehicleFeed(time.Unix(0, 0), []*gtfsrt.VehiclePosition{veh})
+	mu.Unlock()
+
+	before := time.Now()
+	manager.updateFeedRealtime(ctx, feed)
+
+	vehicles := manager.GetRealTimeVehicles()
+	require.Len(t, vehicles, 1, "a feed whose header timestamp is 0 must still be applied")
+
+	positions := manager.VehiclePositionsForAgency("40")
+	require.Len(t, positions.Vehicles, 1, "the vehicle must be exported for its agency")
+	assert.False(t, positions.Timestamp.Before(before),
+		"export timestamp must fall back to the fetch time, not the epoch")
+}
+
+func TestNewVehicleKey(t *testing.T) {
+	tests := []struct {
+		name string
+		id   gtfs.VehicleID
+		want vehicleKey
+	}{
+		{"id only", gtfs.VehicleID{ID: "veh1"}, vehicleKey{id: "veh1"}},
+		{"id takes precedence over label", gtfs.VehicleID{ID: "veh1", Label: "101"}, vehicleKey{id: "veh1"}},
+		{"label only", gtfs.VehicleID{Label: "101"}, vehicleKey{label: "101"}},
+		{"label takes precedence over license plate", gtfs.VehicleID{Label: "101", LicensePlate: "ABC123"}, vehicleKey{label: "101"}},
+		{"license plate only", gtfs.VehicleID{LicensePlate: "ABC123"}, vehicleKey{licensePlate: "ABC123"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, newVehicleKey(&tc.id))
+		})
+	}
+}
+
+func TestNewVehicleKey_IDNeverMatchesLabel(t *testing.T) {
+	realID := newVehicleKey(&gtfs.VehicleID{ID: "label:101"})
+	labelOnly := newVehicleKey(&gtfs.VehicleID{Label: "101"})
+	sameTextLabel := newVehicleKey(&gtfs.VehicleID{Label: "label:101"})
+
+	assert.NotEqual(t, realID, labelOnly)
+	assert.NotEqual(t, realID, sameTextLabel)
+}
+
+// labelOnlyPosition builds a VehiclePosition whose descriptor has a label but no id.
+func labelOnlyPosition(label string, latitude float32, timestamp time.Time) *gtfsrt.VehiclePosition {
+	return &gtfsrt.VehiclePosition{
+		Vehicle:   &gtfsrt.VehicleDescriptor{Label: proto.String(label)},
+		Position:  &gtfsrt.Position{Latitude: proto.Float32(latitude), Longitude: proto.Float32(-122.3)},
+		Timestamp: proto.Uint64(uint64(timestamp.Unix())),
+	}
+}
+
+// labelOnlyVehicle builds the parsed form of labelOnlyPosition.
+func labelOnlyVehicle(label string, latitude float32, timestamp time.Time) gtfs.Vehicle {
+	longitude := float32(-122.3)
+	return gtfs.Vehicle{
+		ID:        &gtfs.VehicleID{Label: label},
+		Position:  &gtfs.Position{Latitude: &latitude, Longitude: &longitude},
+		Timestamp: &timestamp,
+	}
+}
+
+// vehiclesByLabel indexes the current realtime vehicles by label, failing on duplicates.
+func vehiclesByLabel(t *testing.T, manager *Manager) map[string]gtfs.Vehicle {
+	t.Helper()
+	byLabel := make(map[string]gtfs.Vehicle)
+	for _, v := range manager.GetRealTimeVehicles() {
+		require.NotContains(t, byLabel, v.ID.Label, "vehicle %q appears more than once", v.ID.Label)
+		byLabel[v.ID.Label] = v
+	}
+	return byLabel
+}
+
+// serveVehicleFeed serves the given positions as a vehicle positions feed.
+func serveVehicleFeed(t *testing.T, createdAt time.Time, positions []*gtfsrt.VehiclePosition) RTFeedConfig {
+	t.Helper()
+	payload := encodeVehicleFeed(createdAt, positions)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(server.Close)
+	return RTFeedConfig{ID: "test-feed", VehiclePositionsURL: server.URL, RefreshInterval: 30, Enabled: true}
+}
+
+// TestVehicleMerge_LabelOnlyVehicles checks that vehicles identified only by a
+// label are merged independently. Bus 101 is seeded last, so if both buses
+// shared one key, bus 102's update would be compared with bus 101's newer
+// timestamp, dropped as stale, and replaced by a copy of bus 101.
+func TestVehicleMerge_LabelOnlyVehicles(t *testing.T) {
+	manager := newTestManager()
+	now := time.Now().Truncate(time.Second)
+	manager.feedVehicles["test-feed"] = []gtfs.Vehicle{
+		labelOnlyVehicle("102", 47.2, now.Add(-90*time.Second)),
+		labelOnlyVehicle("101", 47.1, now.Add(-25*time.Second)),
+	}
+
+	bus102Timestamp := now.Add(-60 * time.Second)
+	feed := serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{
+		labelOnlyPosition("101", 47.3, now.Add(-5*time.Second)),
+		labelOnlyPosition("102", 47.4, bus102Timestamp),
+	})
+	manager.updateFeedRealtime(context.Background(), feed)
+
+	byLabel := vehiclesByLabel(t, manager)
+	require.Len(t, byLabel, 2)
+	assert.InDelta(t, 47.3, *byLabel["101"].Position.Latitude, 0.001)
+	assert.InDelta(t, 47.4, *byLabel["102"].Position.Latitude, 0.001)
+	assert.Equal(t, bus102Timestamp.Unix(), byLabel["102"].Timestamp.Unix())
+}
+
+// TestVehicleMerge_LabelOnlyVehicleRetained checks that a label-only vehicle
+// missing from one update is retained even while another label-only vehicle
+// is still reported.
+func TestVehicleMerge_LabelOnlyVehicleRetained(t *testing.T) {
+	manager := newTestManager()
+	now := time.Now().Truncate(time.Second)
+
+	firstFeed := serveVehicleFeed(t, now.Add(-30*time.Second), []*gtfsrt.VehiclePosition{
+		labelOnlyPosition("101", 47.1, now.Add(-35*time.Second)),
+		labelOnlyPosition("102", 47.2, now.Add(-40*time.Second)),
+	})
+	manager.updateFeedRealtime(context.Background(), firstFeed)
+
+	secondFeed := serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{
+		labelOnlyPosition("101", 47.3, now.Add(-5*time.Second)),
+	})
+	manager.updateFeedRealtime(context.Background(), secondFeed)
+
+	byLabel := vehiclesByLabel(t, manager)
+	require.Len(t, byLabel, 2, "bus 102 should be retained within the stale-vehicle window")
+	assert.InDelta(t, 47.3, *byLabel["101"].Position.Latitude, 0.001)
+	assert.InDelta(t, 47.2, *byLabel["102"].Position.Latitude, 0.001)
+}
+
+// positionOnTrip builds a VehiclePosition for a vehicle serving the given trip
+// on route-x. A nil timestamp leaves the optional GTFS-RT timestamp unset.
+func positionOnTrip(vehicleID, tripID string, latitude float32, timestamp *time.Time) *gtfsrt.VehiclePosition {
+	position := &gtfsrt.VehiclePosition{
+		Vehicle:  &gtfsrt.VehicleDescriptor{Id: proto.String(vehicleID)},
+		Trip:     &gtfsrt.TripDescriptor{TripId: proto.String(tripID), RouteId: proto.String("route-x")},
+		Position: &gtfsrt.Position{Latitude: proto.Float32(latitude), Longitude: proto.Float32(-122.3)},
+	}
+	if timestamp != nil {
+		position.Timestamp = proto.Uint64(uint64(timestamp.Unix()))
+	}
+	return position
+}
+
+// TestVehicleMerge_RetainedVehicleReleasesTakenTrip checks that when a vehicle
+// drops out of the feed and another vehicle takes over its trip, the trip
+// resolves to the live vehicle in every index, whatever the timestamps say,
+// while the old vehicle is still retained.
+func TestVehicleMerge_RetainedVehicleReleasesTakenTrip(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	older := now.Add(-time.Minute)
+	slightlyOlder := now.Add(-10 * time.Second)
+
+	tests := []struct {
+		name              string
+		retainedTimestamp *time.Time
+		liveTimestamp     *time.Time
+	}{
+		{"live report is newer", &older, &now},
+		{"no per-vehicle timestamps", nil, nil},
+		{"retained report is newer than the live one", &now, &slightlyOlder},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newTestManager()
+			manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, now.Add(-time.Minute), []*gtfsrt.VehiclePosition{
+				positionOnTrip("V1", "trip-x", 47.1, tc.retainedTimestamp),
+			}))
+
+			// The second update covers V1 being released; the third covers it
+			// staying released while still retained.
+			for i, feedTime := range []time.Time{now.Add(-30 * time.Second), now} {
+				manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, feedTime, []*gtfsrt.VehiclePosition{
+					positionOnTrip("V2", "trip-x", 47.4+float32(i)/10, tc.liveTimestamp),
+				}))
+
+				vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+				require.NotNil(t, vehicle)
+				assert.Equal(t, "V2", vehicle.ID.ID)
+
+				routeVehicles := manager.mergedRealtime().vehiclesByRoute["route-x"]
+				require.Len(t, routeVehicles, 1, "only the live vehicle should be listed on the route")
+				assert.Equal(t, "V2", routeVehicles[0].ID.ID)
+
+				vehicles := manager.GetRealTimeVehicles()
+				require.Len(t, vehicles, 2, "V1 should still be retained within the stale-vehicle window")
+				for _, v := range vehicles {
+					if v.ID.ID == "V1" {
+						assert.Nil(t, v.Trip, "retained V1 should no longer claim trip-x")
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestVehicleMerge_RetainedVehicleKeepsUntakenTrip checks that a retained
+// vehicle keeps its trip while no other vehicle serves it.
+func TestVehicleMerge_RetainedVehicleKeepsUntakenTrip(t *testing.T) {
+	manager := newTestManager()
+	now := time.Now().Truncate(time.Second)
+
+	manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, now.Add(-30*time.Second), []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.1, nil),
+	}))
+	previousLive := manager.GetLiveRealTimeVehicles()
+	manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V2", "trip-y", 47.4, nil),
+	}))
+
+	vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+	require.NotNil(t, vehicle)
+	assert.Equal(t, "V1", vehicle.ID.ID)
+	require.Len(t, manager.GetRealTimeVehicles(), 2, "retention must remain unchanged")
+	live := manager.GetLiveRealTimeVehicles()
+	require.Len(t, live, 1)
+	assert.Equal(t, "V2", live[0].ID.ID)
+	require.Len(t, previousLive, 1)
+	assert.Equal(t, "V1", previousLive[0].ID.ID, "publishing a feed must not mutate an earlier snapshot")
+}
+
+// TestVehicleMerge_RetainedVehicleReleasesTripTakenInAnotherFeed checks that a
+// retained vehicle loses its trip to a live vehicle from a different feed,
+// whichever feed sorts first.
+func TestVehicleMerge_RetainedVehicleReleasesTripTakenInAnotherFeed(t *testing.T) {
+	tests := []struct {
+		name          string
+		retainedFeed  string
+		liveFeed      string
+		liveTripID    string
+		takerDropsOut bool
+		wantTripOwner string
+	}{
+		{"retained feed sorts first", "feed-a", "feed-b", "trip-x", false, "V2"},
+		{"retained feed sorts last", "feed-b", "feed-a", "trip-x", false, "V2"},
+		{"live vehicle serves another trip", "feed-a", "feed-b", "trip-y", false, "V1"},
+		{"taker drops out, retained feed sorts first", "feed-a", "feed-b", "trip-x", true, "V2"},
+		{"taker drops out, retained feed sorts last", "feed-b", "feed-a", "trip-x", true, "V2"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newTestManager()
+			now := time.Now().Truncate(time.Second)
+			updateFeed := func(feedID string, feedTime time.Time, positions ...*gtfsrt.VehiclePosition) {
+				feed := serveVehicleFeed(t, feedTime, positions)
+				feed.ID = feedID
+				manager.updateFeedRealtime(context.Background(), feed)
+			}
+
+			updateFeed(tc.retainedFeed, now.Add(-time.Minute), positionOnTrip("V1", "trip-x", 47.1, nil))
+			updateFeed(tc.retainedFeed, now.Add(-30*time.Second))
+			updateFeed(tc.liveFeed, now, positionOnTrip("V2", tc.liveTripID, 47.4, nil))
+			if tc.takerDropsOut {
+				// Both vehicles are now retained; V1 must not get the trip back.
+				updateFeed(tc.liveFeed, now.Add(30*time.Second))
+			}
+
+			vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+			require.NotNil(t, vehicle)
+			assert.Equal(t, tc.wantTripOwner, vehicle.ID.ID)
+
+			var routeVehicleIDs []string
+			for _, v := range manager.mergedRealtime().vehiclesByRoute["route-x"] {
+				if v.Trip.ID.ID == "trip-x" {
+					routeVehicleIDs = append(routeVehicleIDs, v.ID.ID)
+				}
+			}
+			assert.Equal(t, []string{tc.wantTripOwner}, routeVehicleIDs, "only the trip's owner should be listed on it")
+			assert.Len(t, manager.GetRealTimeVehicles(), 2, "V1 should still be retained within the stale-vehicle window")
+		})
+	}
 }
 
 // TestIsVehicleStale verifies the isVehicleStale function correctly compares
@@ -765,7 +1519,7 @@ func TestAlertIndex_RouteTripEntityIndexedUnderByTrip(t *testing.T) {
 }
 
 // TestGetAlertsByIDs_AgencyScoping verifies that agency-wide matching only fires
-// for entities that have agencyId with no route or trip restriction.
+// for entities that have agencyId with no route, trip or stop restriction.
 func TestGetAlertsByIDs_AgencyScoping(t *testing.T) {
 	agencyID := "agency40"
 	routeID := "route123"
@@ -792,11 +1546,11 @@ func TestGetAlertsByIDs_AgencyScoping(t *testing.T) {
 			expectMatch: false,
 		},
 		{
-			// {agencyID+stopID} has no route/trip restriction, so it is filed in byAgency
-			// AND byStop. An agency-only lookup should therefore still match.
-			name:        "agency+stop entity matches agency-only query",
+			// {agencyID+stopID} is stop-specific: it is filed in byStop only, so an
+			// agency-only lookup must not match it (as in Java's AffectsAgencyKeyFactory).
+			name:        "agency+stop entity does not match agency-only query",
 			entities:    []gtfs.AlertInformedEntity{{AgencyID: &agencyID, StopID: func() *string { s := "stop99"; return &s }()}},
-			expectMatch: true,
+			expectMatch: false,
 		},
 	}
 
@@ -897,7 +1651,7 @@ func TestAlertIndex_ByStopID(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	alerts := manager.GetAlertsForStop("stop1")
+	alerts := manager.GetAlertsForStop("stop1", "")
 
 	require.Len(t, alerts, 1)
 	assert.Equal(t, "alert1", alerts[0].ID)
@@ -937,7 +1691,7 @@ func TestAlertIndex_EmptyAlerts(t *testing.T) {
 	manager.rebuildMergedRealtimeLocked()
 
 	assert.Empty(t, manager.GetAlertsByIDs("trip1", "route1", "agency1"))
-	assert.Empty(t, manager.GetAlertsForStop("stop1"))
+	assert.Empty(t, manager.GetAlertsForStop("stop1", ""))
 }
 
 func TestAlertIndex_NoDuplicatesFromRepeatedEntityKeys(t *testing.T) {
@@ -968,7 +1722,7 @@ func TestAlertIndex_NoDuplicatesFromRepeatedEntityKeys(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	assert.Len(t, manager.GetAlertsForStop("stop1"), 1)
+	assert.Len(t, manager.GetAlertsForStop("stop1", ""), 1)
 	assert.Len(t, manager.GetAlertsByIDs("trip1", "route1", "agency1"), 1)
 }
 
@@ -993,7 +1747,7 @@ func TestAlertIndex_EmptyIDAlertExcluded(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	stopAlerts := manager.GetAlertsForStop("stop1")
+	stopAlerts := manager.GetAlertsForStop("stop1", "")
 	require.Len(t, stopAlerts, 1)
 	assert.Equal(t, "alert-valid", stopAlerts[0].ID)
 
@@ -1001,10 +1755,11 @@ func TestAlertIndex_EmptyIDAlertExcluded(t *testing.T) {
 	assert.Empty(t, tripAlerts)
 }
 
-// TestAlertIndex_AgencyStopEntityAlsoIndexedByStop verifies the symmetric half
-// of the agency+stop scoping rule: an entity with both agencyID and stopID is
-// filed in byStop (so stop-scoped lookups find it) in addition to byAgency.
-func TestAlertIndex_AgencyStopEntityAlsoIndexedByStop(t *testing.T) {
+// TestAlertIndex_AgencyStopEntityIndexedByStopOnly verifies the agency+stop
+// scoping rule: an entity with both agencyID and stopID is filed in byStop (so
+// stop-scoped lookups find it) but not in byAgency, so it doesn't reach every
+// trip of the agency.
+func TestAlertIndex_AgencyStopEntityIndexedByStopOnly(t *testing.T) {
 	agencyID := "agency40"
 	stopID := "stop99"
 
@@ -1021,13 +1776,54 @@ func TestAlertIndex_AgencyStopEntityAlsoIndexedByStop(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	stopAlerts := manager.GetAlertsForStop(stopID)
+	stopAlerts := manager.GetAlertsForStop(stopID, "")
 	assert.Len(t, stopAlerts, 1, "agency+stop entity should appear in byStop")
 	assert.Equal(t, "alert1", stopAlerts[0].ID)
 
-	agencyAlerts := manager.GetAlertsByIDs("", "", agencyID)
-	assert.Len(t, agencyAlerts, 1, "agency+stop entity should also appear in byAgency")
-	assert.Equal(t, "alert1", agencyAlerts[0].ID)
+	agencyAlerts := manager.GetAlertsByIDs("unrelated-trip", "unrelated-route", agencyID)
+	assert.Empty(t, agencyAlerts, "agency+stop entity should not reach other trips of the agency")
+}
+
+func TestGetAlertsForStop_IncludesStopAgencyAlerts(t *testing.T) {
+	agencyID := "agency40"
+	otherAgencyID := "agency41"
+	stopID := "stop99"
+
+	manager := &Manager{
+		realTimeMutex: sync.RWMutex{},
+		feedAlerts: map[string][]gtfs.Alert{
+			"feed-0": {
+				{ID: "stop-alert", InformedEntities: []gtfs.AlertInformedEntity{{StopID: &stopID}}},
+				{ID: "agency-alert", InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &agencyID}}},
+				{ID: "other-agency-alert", InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &otherAgencyID}}},
+				{ID: "stop-and-agency-alert", InformedEntities: []gtfs.AlertInformedEntity{
+					{StopID: &stopID},
+					{AgencyID: &agencyID},
+				}},
+			},
+		},
+	}
+	manager.rebuildMergedRealtimeLocked()
+
+	tests := []struct {
+		name     string
+		stopID   string
+		agencyID string
+		wantIDs  []string
+	}{
+		{"stop and its agency", stopID, agencyID, []string{"stop-alert", "stop-and-agency-alert", "agency-alert"}},
+		{"stop without an agency", stopID, "", []string{"stop-alert", "stop-and-agency-alert"}},
+		{"stop with no alerts of its own", "quiet-stop", agencyID, []string{"agency-alert", "stop-and-agency-alert"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotIDs []string
+			for _, alert := range manager.GetAlertsForStop(tt.stopID, tt.agencyID) {
+				gotIDs = append(gotIDs, alert.ID)
+			}
+			assert.Equal(t, tt.wantIDs, gotIDs)
+		})
+	}
 }
 
 // TestAlertIndex_RouteStopEntityAlsoIndexedByStop verifies the positive half
@@ -1051,7 +1847,7 @@ func TestAlertIndex_RouteStopEntityAlsoIndexedByStop(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	stopAlerts := manager.GetAlertsForStop(stopID)
+	stopAlerts := manager.GetAlertsForStop(stopID, "")
 	assert.Len(t, stopAlerts, 1, "route+stop entity should appear in byStop")
 	assert.Equal(t, "alert1", stopAlerts[0].ID)
 
@@ -1095,7 +1891,7 @@ func TestMockAddAlert_IndexIsImmediatelySynced(t *testing.T) {
 	})
 
 	t.Run("byStop bucket is populated", func(t *testing.T) {
-		alerts := manager.GetAlertsForStop(stopID)
+		alerts := manager.GetAlertsForStop(stopID, "")
 		require.Len(t, alerts, 1)
 		assert.Equal(t, "alert-synced", alerts[0].ID)
 	})
@@ -1135,7 +1931,7 @@ func TestAlertIndex_NilInformedEntitiesExcludedFromAllBuckets(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	assert.Empty(t, manager.GetAlertsForStop("any-stop"))
+	assert.Empty(t, manager.GetAlertsForStop("any-stop", ""))
 	assert.Empty(t, manager.GetAlertsByIDs("any-trip", "any-route", "any-agency"))
 }
 
@@ -1153,7 +1949,7 @@ func TestAlertIndex_CrossFeedDeduplication(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	stopAlerts := manager.GetAlertsForStop(stopID)
+	stopAlerts := manager.GetAlertsForStop(stopID, "")
 	assert.Len(t, stopAlerts, 1, "GetAlertsForStop deduplicates by alert ID across feeds")
 	assert.Equal(t, "alert1", stopAlerts[0].ID)
 }
@@ -1197,6 +1993,29 @@ func encodeVehicleFeed(createdAt time.Time, positions []*gtfsrt.VehiclePosition)
 	b, err := proto.Marshal(feed)
 	if err != nil {
 		panic(fmt.Sprintf("failed to marshal realtime feed: %s", err))
+	}
+	return b
+}
+
+func encodeTripFeed(createdAt time.Time, tripID, routeID string) []byte {
+	feed := &gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{
+			GtfsRealtimeVersion: proto.String("2.0"),
+			Timestamp:           proto.Uint64(uint64(createdAt.Unix())),
+		},
+		Entity: []*gtfsrt.FeedEntity{{
+			Id: proto.String("trip-entity"),
+			TripUpdate: &gtfsrt.TripUpdate{
+				Trip: &gtfsrt.TripDescriptor{
+					TripId:  proto.String(tripID),
+					RouteId: proto.String(routeID),
+				},
+			},
+		}},
+	}
+	b, err := proto.Marshal(feed)
+	if err != nil {
+		panic(fmt.Sprintf("failed to marshal trip feed: %s", err))
 	}
 	return b
 }
@@ -1263,7 +2082,7 @@ func TestUpdateFeedRealtime_SubFeedSuccess_OrLogic(t *testing.T) {
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
 		feedAlerts:           make(map[string][]gtfs.Alert),
 		feedVehicleTimestamp: make(map[string]uint64),
-		feedVehicleLastSeen:  make(map[string]map[string]time.Time),
+		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
 	}
 
 	// 1. Test partial success (OR logic): Trip updates succeed, Vehicle positions fail
@@ -1508,4 +2327,268 @@ func TestGetDuplicatedVehiclesForRoute_NoMatchReturnsEmpty(t *testing.T) {
 	result := manager.GetDuplicatedVehiclesForRoute("route-unknown")
 
 	assert.Empty(t, result, "route miss should return empty result")
+}
+
+func TestNextTripUpdatesSeen(t *testing.T) {
+	timestamp := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	firstFeed := timestamp.Add(10 * time.Second)
+	laterFeed := timestamp.Add(40 * time.Second)
+	previous := map[string]tripUpdateSeen{"trip": {timestamp: timestamp, at: firstFeed}}
+	newerTimestamp := timestamp.Add(30 * time.Second)
+
+	tests := []struct {
+		name      string
+		previous  map[string]tripUpdateSeen
+		trip      gtfs.Trip
+		wantAt    time.Time
+		wantEntry bool
+	}{
+		{name: "new trip is seen at the feed's time", trip: gtfs.Trip{ID: gtfs.TripID{ID: "trip"}, Timestamp: &timestamp}, wantAt: laterFeed, wantEntry: true},
+		{name: "repeated timestamp keeps the first time", previous: previous, trip: gtfs.Trip{ID: gtfs.TripID{ID: "trip"}, Timestamp: &timestamp}, wantAt: firstFeed, wantEntry: true},
+		{name: "advanced timestamp is seen again", previous: previous, trip: gtfs.Trip{ID: gtfs.TripID{ID: "trip"}, Timestamp: &newerTimestamp}, wantAt: laterFeed, wantEntry: true},
+		{name: "no timestamp has no entry", previous: previous, trip: gtfs.Trip{ID: gtfs.TripID{ID: "trip"}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seen := nextTripUpdatesSeen(tt.previous, []gtfs.Trip{tt.trip}, laterFeed)
+
+			entry, ok := seen["trip"]
+			assert.Equal(t, tt.wantEntry, ok)
+			assert.Equal(t, tt.wantAt, entry.at)
+		})
+	}
+}
+
+// Polls a feed through the real ingestion path: the first-seen time holds while
+// an update's timestamp repeats and moves when the timestamp advances.
+func TestTripUpdateFirstSeen_FollowsFeedPolls(t *testing.T) {
+	const tripID = "trip"
+	updateTimestamp := uint64(1_767_268_800)
+	feedTime := updateTimestamp + 10
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feed := &gtfsrt.FeedMessage{
+			Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(feedTime)},
+			Entity: []*gtfsrt.FeedEntity{{
+				Id: proto.String("entity"),
+				TripUpdate: &gtfsrt.TripUpdate{
+					Trip:      &gtfsrt.TripDescriptor{TripId: proto.String(tripID)},
+					Timestamp: proto.Uint64(updateTimestamp),
+				},
+			}},
+		}
+		data, err := proto.Marshal(feed)
+		assert.NoError(t, err)
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+
+	manager := newTestManager()
+	poll := func() time.Time {
+		t.Helper()
+		manager.updateFeedRealtime(context.Background(), RTFeedConfig{ID: "feed", TripUpdatesURL: server.URL, Enabled: true})
+		seenAt, ok := manager.TripUpdateFirstSeen(tripID)
+		require.True(t, ok)
+		return seenAt
+	}
+
+	firstSeen := poll()
+	assert.Equal(t, time.Unix(int64(feedTime), 0).Unix(), firstSeen.Unix())
+
+	feedTime += 30
+	assert.Equal(t, firstSeen.Unix(), poll().Unix(), "a repeated timestamp keeps the first time")
+
+	feedTime += 30
+	updateTimestamp += 60
+	assert.Equal(t, int64(feedTime), poll().Unix(), "an advanced timestamp is seen again")
+}
+
+func TestUpdateFeedRealtime_NormalizesTripUpdateTimestamps(t *testing.T) {
+	headerTime := time.Now().Add(-time.Minute).Truncate(time.Second)
+	updateTime := headerTime.Add(-30 * time.Second)
+
+	tests := []struct {
+		name      string
+		timestamp *uint64
+		want      time.Time
+	}{
+		{name: "seconds are kept", timestamp: proto.Uint64(uint64(updateTime.Unix())), want: updateTime},
+		{name: "milliseconds are converted", timestamp: proto.Uint64(uint64(updateTime.UnixMilli())), want: updateTime},
+		{name: "a missing timestamp takes the header time", want: headerTime},
+		{name: "a zero timestamp takes the header time", timestamp: proto.Uint64(0), want: headerTime},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const tripID = "trip"
+			manager := newTestManager()
+			serveTripUpdate(t, manager, tripID, tt.timestamp, proto.Uint64(uint64(headerTime.Unix())))
+
+			updates := manager.GetTripUpdatesForTrip(tripID)
+			require.Len(t, updates, 1)
+			require.NotNil(t, updates[0].Timestamp)
+			assert.Equal(t, tt.want.Unix(), updates[0].Timestamp.Unix())
+		})
+	}
+
+	t.Run("no header falls back to the fetch time", func(t *testing.T) {
+		const tripID = "trip"
+		manager := newTestManager()
+		before := time.Now().Truncate(time.Second)
+		serveTripUpdate(t, manager, tripID, nil, nil)
+
+		updates := manager.GetTripUpdatesForTrip(tripID)
+		require.Len(t, updates, 1)
+		require.NotNil(t, updates[0].Timestamp)
+		assert.GreaterOrEqual(t, updates[0].Timestamp.Unix(), before.Unix())
+	})
+}
+
+func TestUpdateFeedRealtime_NormalizesVehicleTimestamps(t *testing.T) {
+	reportTime := time.Now().Add(-time.Minute).Truncate(time.Second)
+
+	tests := []struct {
+		name      string
+		timestamp uint64
+	}{
+		{name: "seconds are kept", timestamp: uint64(reportTime.Unix())},
+		{name: "milliseconds are converted", timestamp: uint64(reportTime.UnixMilli())},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := newTestManager()
+			position := labelOnlyPosition("101", 47.1, reportTime)
+			position.Timestamp = proto.Uint64(tt.timestamp)
+			manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, reportTime, []*gtfsrt.VehiclePosition{position}))
+
+			vehicles := manager.GetRealTimeVehicles()
+			require.Len(t, vehicles, 1)
+			require.NotNil(t, vehicles[0].Timestamp)
+			assert.Equal(t, reportTime.Unix(), vehicles[0].Timestamp.Unix())
+		})
+	}
+}
+
+func TestUpdateFeedRealtime_FirstSeenUsesNormalizedFeedTime(t *testing.T) {
+	headerTime := time.Now().Add(-time.Minute).Truncate(time.Second)
+	updateTime := proto.Uint64(uint64(headerTime.Add(-30 * time.Second).Unix()))
+
+	t.Run("a millisecond header is converted", func(t *testing.T) {
+		const tripID = "trip"
+		manager := newTestManager()
+		serveTripUpdate(t, manager, tripID, updateTime, proto.Uint64(uint64(headerTime.UnixMilli())))
+
+		seenAt, ok := manager.TripUpdateFirstSeen(tripID)
+		require.True(t, ok)
+		assert.Equal(t, headerTime.Unix(), seenAt.Unix())
+	})
+
+	t.Run("a zero header takes the fetch time", func(t *testing.T) {
+		const tripID = "trip"
+		manager := newTestManager()
+		before := time.Now().Truncate(time.Second)
+		serveTripUpdate(t, manager, tripID, updateTime, proto.Uint64(0))
+
+		seenAt, ok := manager.TripUpdateFirstSeen(tripID)
+		require.True(t, ok)
+		assert.GreaterOrEqual(t, seenAt.Unix(), before.Unix())
+	})
+}
+
+func TestUpdateFeedRealtime_KeepsOnlyTripUpdateEntities(t *testing.T) {
+	const (
+		tripUpdateTrip  = "trip-update"
+		vehicleOnlyTrip = "vehicle-only"
+		alertOnlyTrip   = "alert-only"
+	)
+	vehiclePosition := func(tripID, vehicleID string) *gtfsrt.VehiclePosition {
+		return &gtfsrt.VehiclePosition{
+			Trip:    &gtfsrt.TripDescriptor{TripId: proto.String(tripID)},
+			Vehicle: &gtfsrt.VehicleDescriptor{Id: proto.String(vehicleID)},
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feed := &gtfsrt.FeedMessage{
+			Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(uint64(time.Now().Unix()))},
+			Entity: []*gtfsrt.FeedEntity{
+				{Id: proto.String("update"), TripUpdate: &gtfsrt.TripUpdate{Trip: &gtfsrt.TripDescriptor{TripId: proto.String(tripUpdateTrip)}}},
+				{Id: proto.String("update-vehicle"), Vehicle: vehiclePosition(tripUpdateTrip, "bus-1")},
+				{Id: proto.String("vehicle"), Vehicle: vehiclePosition(vehicleOnlyTrip, "bus-2")},
+				{Id: proto.String("alert"), Alert: &gtfsrt.Alert{InformedEntity: []*gtfsrt.EntitySelector{
+					{Trip: &gtfsrt.TripDescriptor{TripId: proto.String(alertOnlyTrip)}},
+				}}},
+			},
+		}
+		data, err := proto.Marshal(feed)
+		assert.NoError(t, err)
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+
+	manager := newTestManager()
+	manager.updateFeedRealtime(context.Background(), RTFeedConfig{ID: "feed", TripUpdatesURL: server.URL, Enabled: true})
+
+	assert.Len(t, manager.GetTripUpdatesForTrip(tripUpdateTrip), 1, "a trip update also named by a vehicle stays")
+	assert.Empty(t, manager.GetTripUpdatesForTrip(vehicleOnlyTrip))
+	assert.Empty(t, manager.GetTripUpdatesForTrip(alertOnlyTrip))
+	_, seen := manager.TripUpdateFirstSeen(vehicleOnlyTrip)
+	assert.False(t, seen)
+}
+
+func serveTripUpdate(t *testing.T, manager *Manager, tripID string, timestamp, headerTime *uint64) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feed := &gtfsrt.FeedMessage{
+			Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: headerTime},
+			Entity: []*gtfsrt.FeedEntity{{
+				Id: proto.String("entity"),
+				TripUpdate: &gtfsrt.TripUpdate{
+					Trip:      &gtfsrt.TripDescriptor{TripId: proto.String(tripID)},
+					Timestamp: timestamp,
+				},
+			}},
+		}
+		data, err := proto.Marshal(feed)
+		assert.NoError(t, err)
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	manager.updateFeedRealtime(context.Background(), RTFeedConfig{ID: "feed", TripUpdatesURL: server.URL, Enabled: true})
+}
+
+func TestPollFeedLogRedactsConfiguredURLs(t *testing.T) {
+	logOutput := captureStructuredLogOutput(t)
+
+	feedCfg := RTFeedConfig{
+		ID:                  "test-feed",
+		RefreshInterval:     60,
+		TripUpdatesURL:      "https://example.com/trips?token=TRIP_SECRET",
+		VehiclePositionsURL: "https://example.com/vehicles?token=VEHICLE_SECRET",
+		ServiceAlertsURL:    "https://example.com/alerts?token=ALERT_SECRET",
+	}
+
+	manager := &Manager{
+		shutdownChan: make(chan struct{}),
+	}
+
+	manager.wg.Add(1)
+	go manager.pollFeed(feedCfg)
+
+	// The poller logs its configured URLs before waiting on this channel.
+	close(manager.shutdownChan)
+	manager.wg.Wait()
+
+	output := logOutput.String()
+
+	require.Contains(t, output, `"msg":"started_realtime_feed_poller"`)
+
+	require.Contains(t, output, `"tripUpdatesURL":"https://example.com/trips?`+appconf.RedactedValue+`"`)
+	require.Contains(t, output, `"vehiclePositionsURL":"https://example.com/vehicles?`+appconf.RedactedValue+`"`)
+	require.Contains(t, output, `"serviceAlertsURL":"https://example.com/alerts?`+appconf.RedactedValue+`"`)
+
+	assert.NotContains(t, output, "TRIP_SECRET")
+	assert.NotContains(t, output, "VEHICLE_SECRET")
+	assert.NotContains(t, output, "ALERT_SECRET")
 }

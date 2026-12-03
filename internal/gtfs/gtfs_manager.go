@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/metrics"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -56,16 +58,42 @@ type Manager struct {
 
 	staticMutex  sync.RWMutex
 	regionBounds map[string]*RegionBounds
+	// firstAgencyID is the lowest agency ID in the static feed; see FirstStaticAgencyID.
+	// It is "" until static data loads. Until then, an alert with no agency on a
+	// feed without agency-ids gets an unprefixed situation ID, and the prefix
+	// appears once the first reload completes.
+	firstAgencyID string
 
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle
 	feedAlerts   map[string][]gtfs.Alert
+	// Per-feed trips the agency filter dropped because their route couldn't
+	// be resolved to any agency. Kept out of the merged view, but the metrics
+	// endpoint reports them as that feed's unmatched records.
+	feedUnattributedTrips map[string][]gtfs.Trip
+	// Per-feed agency each trip update was attributed to at ingestion, keyed
+	// by trip ID: its route's agency, else its static trip's, else the
+	// feed's first agency-ids entry. Trips without an agency have no entry.
+	feedTripAgency map[string]map[string]string // feedID -> tripID -> agencyID
+	// Per-feed time its trip data was produced: the trip-updates feed's
+	// header timestamp, else its fetch time.
+	feedTripDataTime map[string]time.Time
+	// Per-feed, per-trip moment the trip update's current timestamp first arrived.
+	feedTripUpdateSeen map[string]map[string]tripUpdateSeen
 	// Per-feed agency filter: feedID -> set of allowed agency IDs.
 	// Populated once during InitGTFSManager before goroutines start; read-only thereafter.
 	// No lock is required for reads.
 	feedAgencyFilter map[string]map[string]bool
 	// Per-feed, per-vehicle last-seen timestamps for stale vehicle expiry
-	feedVehicleLastSeen map[string]map[string]time.Time // feedID -> vehicleID -> lastSeen
+	feedVehicleLastSeen map[string]map[vehicleKey]time.Time // feedID -> vehicleKey -> lastSeen
+	// Per-feed agency each vehicle was attributed to at ingestion. Vehicles
+	// without an agency have no entry.
+	feedVehicleAgency map[string]map[vehicleKey]string // feedID -> vehicleKey -> agencyID
+	// Per-feed time its vehicle data was produced: the vehicle feed's header
+	// timestamp, else its fetch time.
+	feedVehicleDataTime map[string]time.Time
+	// Per-feed vehicles kept after dropping out of the feed's latest update
+	feedRetainedVehicles map[string]map[vehicleKey]struct{} // feedID -> retained vehicle keys
 
 	// Per-feed last successfully applied vehicle feed timestamp
 	feedVehicleTimestamp map[string]uint64 // feedID -> timestamp
@@ -78,6 +106,15 @@ type Manager struct {
 
 	// Tracks the last successful update time per feed
 	feedLastUpdate map[string]time.Time
+
+	// Tracks the last successful trip-updates fetch per feed, so a failing
+	// trip-updates sub-feed ages out on its own clock even while sibling
+	// sub-feeds keep resetting the feed-wide staleness timer.
+	feedTripLastSuccess map[string]time.Time
+
+	// Tracks the last stored vehicle-positions payload per feed, so vehicles
+	// age out on their own clock while sibling sub-feeds keep succeeding.
+	feedVehicleLastSuccess map[string]time.Time
 }
 
 // clearFeedData removes stale data for a specific feed when the staleness threshold is crossed
@@ -86,15 +123,71 @@ func (manager *Manager) clearFeedData(feedID string) {
 	defer manager.realTimeMutex.Unlock()
 
 	manager.feedTrips[feedID] = nil
+	delete(manager.feedUnattributedTrips, feedID)
+	delete(manager.feedTripAgency, feedID)
+	delete(manager.feedTripDataTime, feedID)
+	delete(manager.feedTripUpdateSeen, feedID)
 	manager.feedVehicles[feedID] = nil
 	manager.feedAlerts[feedID] = nil
 
-	delete(manager.feedVehicleTimestamp, feedID)
+	// Keep the last applied vehicle timestamp. Dropping it lets the next poll
+	// of the same frozen payload look new and reset the circuit breaker.
 	delete(manager.feedVehicleLastSeen, feedID)
+	delete(manager.feedVehicleAgency, feedID)
+	delete(manager.feedVehicleDataTime, feedID)
+	delete(manager.feedRetainedVehicles, feedID)
 
 	delete(manager.feedLastUpdate, feedID)
 
 	manager.rebuildMergedRealtimeLocked()
+}
+
+// clearStaleTripUpdates clears a feed's stored trip updates when its
+// trip-updates sub-feed has kept failing for longer than staleFeedThreshold
+// while a sibling sub-feed keeps succeeding. A partial success resets the
+// feed-wide staleness timer, so without this the last good trip updates would
+// be served (and, since #1737, republished) forever. Returns true when trip
+// data was cleared.
+func (manager *Manager) clearStaleTripUpdates(feedID string) bool {
+	manager.realTimeMutex.Lock()
+	defer manager.realTimeMutex.Unlock()
+
+	last, ok := manager.feedTripLastSuccess[feedID]
+	if !ok || time.Since(last) <= staleFeedThreshold || (len(manager.feedTrips[feedID]) == 0 && len(manager.feedUnattributedTrips[feedID]) == 0) {
+		return false
+	}
+
+	manager.feedTrips[feedID] = nil
+	delete(manager.feedUnattributedTrips, feedID)
+	delete(manager.feedTripAgency, feedID)
+	delete(manager.feedTripDataTime, feedID)
+	manager.rebuildMergedRealtimeLocked()
+	return true
+}
+
+// clearStaleVehicles clears a feed's stored vehicles when no vehicle-positions
+// payload has been stored for longer than staleFeedThreshold while a sibling
+// sub-feed keeps succeeding. A partial success resets the feed-wide staleness
+// timer, so without this the last vehicle snapshot would be served as live
+// forever. Returns true when vehicle data was cleared.
+func (manager *Manager) clearStaleVehicles(feedID string) bool {
+	manager.realTimeMutex.Lock()
+	defer manager.realTimeMutex.Unlock()
+
+	last, ok := manager.feedVehicleLastSuccess[feedID]
+	if !ok || time.Since(last) <= staleFeedThreshold || len(manager.feedVehicles[feedID]) == 0 {
+		return false
+	}
+
+	// Same vehicle state as clearFeedData. The last applied vehicle timestamp
+	// is kept for the same reason.
+	manager.feedVehicles[feedID] = nil
+	delete(manager.feedVehicleLastSeen, feedID)
+	delete(manager.feedVehicleAgency, feedID)
+	delete(manager.feedVehicleDataTime, feedID)
+	delete(manager.feedRetainedVehicles, feedID)
+	manager.rebuildMergedRealtimeLocked()
+	return true
 }
 
 // IsReady returns true if the GTFS data is fully initialized and indexed.
@@ -129,6 +222,10 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		return nil, fmt.Errorf("failed to open GTFS database: %w", err)
 	}
 
+	if config.Clock == nil {
+		config.Clock = clock.RealClock{}
+	}
+
 	manager := &Manager{
 		GtfsDB:               gtfsDB,
 		config:               config,
@@ -137,21 +234,15 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
 		feedAlerts:           make(map[string][]gtfs.Alert),
 		feedLastUpdate:       make(map[string]time.Time),
-		feedAgencyFilter:     make(map[string]map[string]bool),
-		feedVehicleLastSeen:  make(map[string]map[string]time.Time),
+		feedAgencyFilter:     config.feedAgencyFilters(),
+		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
+		feedVehicleAgency:    make(map[string]map[vehicleKey]string),
+		feedVehicleDataTime:  make(map[string]time.Time),
+		feedRetainedVehicles: make(map[string]map[vehicleKey]struct{}),
 		feedVehicleTimestamp: make(map[string]uint64),
+		feedTripAgency:       make(map[string]map[string]string),
+		feedTripDataTime:     make(map[string]time.Time),
 		Metrics:              config.Metrics,
-	}
-
-	// Build per-feed agency filters from config
-	for _, feedCfg := range config.RTFeeds {
-		if len(feedCfg.AgencyIDs) > 0 {
-			filter := make(map[string]bool, len(feedCfg.AgencyIDs))
-			for _, id := range feedCfg.AgencyIDs {
-				filter[id] = true
-			}
-			manager.feedAgencyFilter[feedCfg.ID] = filter
-		}
 	}
 
 	var attemptsMade int
@@ -338,9 +429,9 @@ func (manager *Manager) GetStopsForLocation(
 	stopCodeQuery string,
 	maxCount int,
 	routeTypes []int,
-) ([]gtfsdb.Stop, bool) {
-	if ctx.Err() != nil {
-		return []gtfsdb.Stop{}, false
+) ([]gtfsdb.Stop, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
 
 	if stopCodeQuery != "" {
@@ -351,9 +442,7 @@ func (manager *Manager) GetStopsForLocation(
 
 	stops, err := manager.queryStopsInBounds(ctx, bounds)
 	if err != nil {
-		reqLogger := logging.ForComponent(ctx, "gtfs_manager")
-		logging.LogError(reqLogger, "could not query stops within bounds", err)
-		return []gtfsdb.Stop{}, false
+		return nil, false, fmt.Errorf("query stops within bounds: %w", err)
 	}
 
 	var limitExceeded bool
@@ -379,27 +468,28 @@ func (manager *Manager) GetStopsForLocation(
 		}
 
 		routesForStops, err := manager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDs)
-		if err == nil {
-			stopRouteTypes := make(map[string][]int)
-			for _, r := range routesForStops {
-				stopRouteTypes[r.StopID] = append(stopRouteTypes[r.StopID], int(r.Type))
-			}
-			filteredStops := make([]gtfsdb.Stop, 0, len(stops))
-			for _, stop := range stops {
-				for _, rt := range stopRouteTypes[stop.ID] {
-					if slices.Contains(routeTypes, rt) {
-						filteredStops = append(filteredStops, stop)
-						break
-					}
+		if err != nil {
+			return nil, false, fmt.Errorf("query route types for stops: %w", err)
+		}
+		stopRouteTypes := make(map[string][]int)
+		for _, r := range routesForStops {
+			stopRouteTypes[r.StopID] = append(stopRouteTypes[r.StopID], int(r.Type))
+		}
+		filteredStops := make([]gtfsdb.Stop, 0, len(stops))
+		for _, stop := range stops {
+			for _, rt := range stopRouteTypes[stop.ID] {
+				if slices.Contains(routeTypes, rt) {
+					filteredStops = append(filteredStops, stop)
+					break
 				}
 			}
-			stops = filteredStops
 		}
+		stops = filteredStops
 
 		// Capped downstream, after stops with no service that date are dropped.
 	}
 
-	return stops, limitExceeded
+	return stops, limitExceeded, nil
 }
 
 // stopsMatchingCode resolves a stop-code query. Candidates are drawn from the whole
@@ -410,15 +500,13 @@ func (manager *Manager) stopsMatchingCode(
 	loc *LocationParams,
 	stopCode string,
 	maxCount int,
-) ([]gtfsdb.Stop, bool) {
+) ([]gtfsdb.Stop, bool, error) {
 	candidates, err := manager.GtfsDB.Queries.GetStopsByCode(ctx, nulls.String(stopCode))
 	if err != nil {
-		reqLogger := logging.ForComponent(ctx, "gtfs_manager")
-		logging.LogError(reqLogger, "could not query stops by code", err)
-		return nil, false
+		return nil, false, fmt.Errorf("query stops by code: %w", err)
 	}
 	if len(candidates) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 
 	bounds := BoundsFromParams(CodeQueryLocation(loc))
@@ -430,7 +518,7 @@ func (manager *Manager) stopsMatchingCode(
 	}
 
 	if len(within) == 0 {
-		return []gtfsdb.Stop{closestStop(candidates, loc)}, false
+		return []gtfsdb.Stop{closestStop(candidates, loc)}, false, nil
 	}
 
 	if len(within) > maxCount {
@@ -440,9 +528,9 @@ func (manager *Manager) stopsMatchingCode(
 				utils.Distance(loc.Lat, loc.Lon, b.Lat, b.Lon),
 			)
 		})
-		return within[:maxCount], true
+		return within[:maxCount], true, nil
 	}
-	return within, false
+	return within, false, nil
 }
 
 // CodeQueryLocation applies the wider default radius used by stop-code queries,
@@ -476,18 +564,16 @@ func (manager *Manager) GetStopsInBounds(
 	loc *LocationParams,
 	maxCount int,
 	clamp ...bool,
-) []gtfsdb.Stop {
+) ([]gtfsdb.Stop, error) {
 	bounds := BoundsFromParams(loc, clamp...)
 	stops, err := manager.queryStopsInBounds(ctx, bounds)
 	if err != nil {
-		reqLogger := logging.ForComponent(ctx, "gtfs_manager")
-		logging.LogError(reqLogger, "could not query stops within bounds", err)
-		return nil
+		return nil, fmt.Errorf("could not query stops within bounds: %w", err)
 	}
 	if maxCount > 0 && len(stops) > maxCount {
 		stops = stops[:maxCount]
 	}
-	return stops
+	return stops, nil
 }
 
 // GetStopIDsWithinBounds returns stop IDs within bounds, optimized for callers that only need IDs.
@@ -495,7 +581,7 @@ func (manager *Manager) GetStopIDsWithinBounds(
 	ctx context.Context,
 	loc *LocationParams,
 	maxCount int,
-) []string {
+) ([]string, error) {
 	bounds := BoundsFromParams(loc)
 	ids, err := manager.GtfsDB.Queries.GetStopIDsWithinBounds(ctx, gtfsdb.GetStopIDsWithinBoundsParams{
 		MinLat: bounds.MinLat,
@@ -504,14 +590,12 @@ func (manager *Manager) GetStopIDsWithinBounds(
 		MaxLon: bounds.MaxLon,
 	})
 	if err != nil {
-		reqLogger := logging.ForComponent(ctx, "gtfs_manager")
-		logging.LogError(reqLogger, "could not query stop IDs within bounds", err)
-		return nil
+		return nil, fmt.Errorf("could not query stop IDs within bounds: %w", err)
 	}
 	if maxCount > 0 && len(ids) > maxCount {
 		ids = ids[:maxCount]
 	}
-	return ids
+	return ids, nil
 }
 
 // queryStopsInBounds retrieves all active stops within the given geographic bounds
@@ -539,21 +623,18 @@ func (manager *Manager) GetRoutesForLocation(
 	loc *LocationParams,
 	query string,
 	maxCount int,
-) ([]gtfsdb.Route, bool) {
-	reqLogger := logging.ForComponent(ctx, "gtfs_manager")
-
+) ([]gtfsdb.Route, bool, error) {
 	var candidateRouteIDs []string
 	if query != "" {
 		// Spec: at most maxCount+1 text-index candidates are considered, then filtered by location.
 		candidates, err := manager.SearchRoutes(ctx, query, maxCount+1)
 		if err != nil {
-			logging.LogError(reqLogger, "route text search failed", err)
-			return []gtfsdb.Route{}, false
+			return nil, false, err
 		}
 		// An empty candidate set must short-circuit here: an empty RouteIDs slice means
 		// "no filter" in queryRoutesInBounds, which would wrongly return every in-bounds route.
 		if len(candidates) == 0 {
-			return []gtfsdb.Route{}, false
+			return []gtfsdb.Route{}, false, nil
 		}
 		candidateRouteIDs = make([]string, len(candidates))
 		for i, candidate := range candidates {
@@ -564,11 +645,10 @@ func (manager *Manager) GetRoutesForLocation(
 	bounds := BoundsFromParams(loc)
 	routes, limitExceeded, err := manager.queryRoutesInBounds(ctx, bounds, loc.Lat, loc.Lon, maxCount, candidateRouteIDs)
 	if err != nil {
-		logging.LogError(reqLogger, "could not query routes within bounds", err)
-		return []gtfsdb.Route{}, false
+		return nil, false, fmt.Errorf("could not query routes within bounds: %w", err)
 	}
 
-	return routes, limitExceeded
+	return routes, limitExceeded, nil
 }
 
 // maxRoutesFetchedForShuffle bounds how many in-bounds route matches are pulled
@@ -672,29 +752,28 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) *g
 
 	reqLogger := logging.ForComponent(ctx, "gtfs_manager")
 
-	requestedTrip, err := manager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	requestedTrip, err := manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
 	if err != nil {
 		logging.LogError(reqLogger, "could not get trip", err,
 			slog.String("trip_id", tripID))
 		return nil
 	}
 
-	if !requestedTrip.BlockID.Valid {
-		reqLogger.Debug("trip has no block ID, cannot find vehicle by block",
-			slog.String("trip_id", tripID))
+	// Java treats a blockless trip as its own block, and the direct lookup
+	// above already checked that trip.
+	requestedBlockID := nulls.StringOrEmpty(requestedTrip.BlockID)
+	if requestedBlockID == "" {
 		return nil
 	}
 
-	requestedBlockID := requestedTrip.BlockID.String
-
-	blockTrips, err := manager.GtfsDB.Queries.GetTripsByBlockID(ctx, requestedTrip.BlockID)
+	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, requestedTrip.BlockID)
 	if err != nil {
 		logging.LogError(reqLogger, "could not get trips for block", err,
 			slog.String("block_id", requestedBlockID))
 		return nil
 	}
 
-	blockTripIDs := make(map[string]bool)
+	blockTripIDs := make(map[string]bool, len(blockTrips))
 	for _, trip := range blockTrips {
 		blockTripIDs[trip.ID] = true
 	}
@@ -711,13 +790,20 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) *g
 	return nil
 }
 
-func (manager *Manager) GetVehicleByID(vehicleID string) (*gtfs.Vehicle, error) {
+// GetVehicleByID returns the vehicle matching the exact agency and vehicle ID.
+// It does not fall back to unattributed vehicles or another agency.
+// The returned struct is a shallow copy. Its Trip, ID and Timestamp pointers
+// still reference the shared snapshot, so callers must not mutate them.
+func (manager *Manager) GetVehicleByID(agencyID, vehicleID string) (*gtfs.Vehicle, error) {
 	merged := manager.mergedRealtime()
-	if index, exists := merged.vehicleLookupByVehicle[vehicleID]; exists {
-		vehicle := merged.vehicles[index]
+	key := agencyVehicleKey{agencyID: agencyID, vehicleID: vehicleID}
+	if idx, ok := merged.vehicleLookupByVehicle[key]; ok {
+		vehicle := merged.vehicles[idx]
 		return &vehicle, nil
 	}
-
+	if agencyID != "" {
+		return nil, fmt.Errorf("vehicle with ID %s not found for agency %s", vehicleID, agencyID)
+	}
 	return nil, fmt.Errorf("vehicle with ID %s not found", vehicleID)
 }
 
@@ -768,7 +854,7 @@ func (manager *Manager) PrintStatistics() {
 	}
 
 	logging.LogOperation(logger, "gtfs_statistics",
-		slog.String("source", manager.config.GtfsURL),
+		slog.String("source", appconf.RedactURL(manager.config.GtfsURL)),
 		slog.Time("last_updated", manager.GetStaticLastUpdated(ctx)),
 		slog.Int64("stops", countOrZero(manager.GtfsDB.Queries.CountStops(ctx))),
 		slog.Int64("routes", countOrZero(manager.GtfsDB.Queries.CountRoutes(ctx))),
@@ -823,13 +909,16 @@ func (manager *Manager) IsServiceActiveOnDate(ctx context.Context, serviceID str
 }
 
 // GetSystemETag reads the system ETag from the database.
+// It returns a weak entity tag as required by RFC 9110 section 8.8.3,
+// because compression middleware serves the same validator for identity
+// and compressed representations.
 func (manager *Manager) GetSystemETag(ctx context.Context) string {
 	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
 	if err != nil || metadata.FileHash == "" {
 		return ""
 	}
 
-	return metadata.FileHash
+	return `W/"` + metadata.FileHash + `"`
 }
 
 // FeedExpiresAt reads the feed expiry time from the database.
@@ -838,7 +927,7 @@ func (manager *Manager) FeedExpiresAt(ctx context.Context) time.Time {
 	if err != nil || !metadata.FeedExpiresAt.Valid {
 		return time.Time{}
 	}
-	return time.Unix(metadata.FeedExpiresAt.Int64, 0)
+	return time.Unix(metadata.FeedExpiresAt.Int64, 0).UTC()
 }
 
 // SetFeedExpiresAtForTest sets the feed expiry time in the database for testing purposes.
@@ -863,12 +952,18 @@ func (manager *Manager) SetRealTimeTripsForTest(trips []gtfs.Trip) {
 }
 
 // SetRealTimeVehiclesForTest injects real-time vehicles under the synthetic
-// feed ID "_test" so real feed updates do not discard them.
-func (manager *Manager) SetRealTimeVehiclesForTest(vehicles []gtfs.Vehicle) {
+// feed ID "_test" so real feed updates do not discard them. Optional retained IDs
+// simulate vehicles kept after dropping out of that feed's latest update.
+func (manager *Manager) SetRealTimeVehiclesForTest(vehicles []gtfs.Vehicle, retainedIDs ...string) {
 	manager.realTimeMutex.Lock()
 	defer manager.realTimeMutex.Unlock()
 
 	manager.feedVehicles["_test"] = vehicles
+	retained := make(map[vehicleKey]struct{}, len(retainedIDs))
+	for _, id := range retainedIDs {
+		retained[vehicleKey{id: id}] = struct{}{}
+	}
+	manager.feedRetainedVehicles["_test"] = retained
 	manager.rebuildMergedRealtimeLocked()
 }
 
@@ -879,6 +974,21 @@ func (manager *Manager) GetStaticLastUpdated(ctx context.Context) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(0, metadata.ImportTime).UTC()
+}
+
+// TripUpdateFirstSeen returns the feed time at which a trip's update first arrived
+// with its current timestamp, and false when no feed has delivered one. It takes
+// no lock, so request paths can call it per row.
+func (manager *Manager) TripUpdateFirstSeen(tripID string) (time.Time, bool) {
+	seenAt, ok := manager.mergedRealtime().tripUpdateSeenAt[tripID]
+	return seenAt, ok
+}
+
+func (manager *Manager) recordFeedUpdateLocked(feedID string, updatedAt time.Time) {
+	if manager.feedLastUpdate == nil {
+		manager.feedLastUpdate = make(map[string]time.Time)
+	}
+	manager.feedLastUpdate[feedID] = updatedAt
 }
 
 // GetFeedUpdateTimes returns a copy of the last update times for all realtime feeds.
@@ -899,12 +1009,7 @@ func (manager *Manager) SetFeedUpdateTimeForTest(feedID string, t time.Time) {
 	manager.realTimeMutex.Lock()
 	defer manager.realTimeMutex.Unlock()
 
-	// Ensure map is initialized (helpful for tests)
-	if manager.feedLastUpdate == nil {
-		manager.feedLastUpdate = make(map[string]time.Time)
-	}
-
-	manager.feedLastUpdate[feedID] = t
+	manager.recordFeedUpdateLocked(feedID, t)
 }
 
 // SetStaticLastUpdatedForTest writes the static data timestamp to the database for testing purposes.

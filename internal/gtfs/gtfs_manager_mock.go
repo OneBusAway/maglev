@@ -36,6 +36,19 @@ func (m *Manager) MockAddRoute(id, agencyID, name string) {
 		ShortName: nulls.String(name),
 	})
 }
+
+// mockVehicleLookupKey attributes mock vehicles to a known route's agency,
+// matching ingestion rather than relying on an unattributed lookup fallback.
+func (m *Manager) mockVehicleLookupKey(vehicleID, routeID string) agencyVehicleKey {
+	key := agencyVehicleKey{vehicleID: vehicleID}
+	if m.GtfsDB != nil {
+		if route, err := m.GtfsDB.Queries.GetRoute(context.Background(), routeID); err == nil {
+			key.agencyID = route.AgencyID
+		}
+	}
+	return key
+}
+
 func (m *Manager) MockAddVehicle(vehicleID, tripID, routeID string) {
 	m.realTimeMutex.Lock()
 	defer m.realTimeMutex.Unlock()
@@ -58,9 +71,10 @@ func (m *Manager) MockAddVehicle(vehicleID, tripID, routeID string) {
 		},
 	}
 	merged.vehicles = append(merged.vehicles, v)
+	merged.liveVehicles = append(merged.liveVehicles, v)
 
 	idx := len(merged.vehicles) - 1
-	merged.vehicleLookupByVehicle[vehicleID] = idx
+	merged.vehicleLookupByVehicle[m.mockVehicleLookupKey(vehicleID, routeID)] = idx
 	if tripID != "" {
 		merged.vehicleLookupByTrip[tripID] = idx
 	}
@@ -131,10 +145,11 @@ func (m *Manager) MockAddVehicleWithOptions(vehicleID, tripID, routeID string, o
 	}
 	merged := m.mergedRealtime().clone()
 	merged.vehicles = append(merged.vehicles, v)
+	merged.liveVehicles = append(merged.liveVehicles, v)
 
 	idx := len(merged.vehicles) - 1
 	if vehicleID != "" && !opts.NoID {
-		merged.vehicleLookupByVehicle[vehicleID] = idx
+		merged.vehicleLookupByVehicle[m.mockVehicleLookupKey(vehicleID, routeID)] = idx
 	}
 	if tripID != "" && !opts.NoTrip {
 		merged.vehicleLookupByTrip[tripID] = idx
@@ -186,9 +201,10 @@ func (m *Manager) MockAddDuplicatedVehicle(vehicleID, tripID, routeID string, op
 		},
 	}
 	merged.vehicles = append(merged.vehicles, v)
+	merged.liveVehicles = append(merged.liveVehicles, v)
 	idx := len(merged.vehicles) - 1
 	if vehicleID != "" {
-		merged.vehicleLookupByVehicle[vehicleID] = idx
+		merged.vehicleLookupByVehicle[m.mockVehicleLookupKey(vehicleID, routeID)] = idx
 	}
 	if tripID != "" {
 		merged.vehicleLookupByTrip[tripID] = idx
@@ -205,13 +221,42 @@ func (m *Manager) MockAddTripUpdate(tripID string, delay *time.Duration, stopTim
 	defer m.realTimeMutex.Unlock()
 
 	trip := gtfs.Trip{
-		ID:              gtfs.TripID{ID: tripID},
-		Delay:           delay,
-		StopTimeUpdates: stopTimeUpdates,
+		ID:                gtfs.TripID{ID: tripID},
+		Delay:             delay,
+		StopTimeUpdates:   stopTimeUpdates,
+		IsEntityInMessage: true,
 	}
 	merged := m.mergedRealtime().clone()
 	merged.trips = append(merged.trips, trip)
 	merged.tripLookup[tripID] = len(merged.trips) - 1
+	m.merged.Store(merged)
+}
+
+// MockAddFullTripUpdate adds a trip update carrying fields MockAddTripUpdate
+// cannot set, such as its timestamp and vehicle descriptor. Like ingestion, it
+// keeps the trip only as a trip update entity.
+func (m *Manager) MockAddFullTripUpdate(trip gtfs.Trip) {
+	m.realTimeMutex.Lock()
+	defer m.realTimeMutex.Unlock()
+
+	trip.IsEntityInMessage = true
+
+	merged := m.mergedRealtime().clone()
+	merged.trips = append(merged.trips, trip)
+	merged.tripLookup[trip.ID.ID] = len(merged.trips) - 1
+	m.merged.Store(merged)
+}
+
+// MockSetTripUpdateFirstSeen sets when a trip update's timestamp first arrived.
+func (m *Manager) MockSetTripUpdateFirstSeen(tripID string, seenAt time.Time) {
+	m.realTimeMutex.Lock()
+	defer m.realTimeMutex.Unlock()
+
+	merged := m.mergedRealtime().clone()
+	if merged.tripUpdateSeenAt == nil {
+		merged.tripUpdateSeenAt = map[string]time.Time{}
+	}
+	merged.tripUpdateSeenAt[tripID] = seenAt
 	m.merged.Store(merged)
 }
 
@@ -226,12 +271,75 @@ func (m *Manager) MockAddAlert(feedID string, alert gtfs.Alert) {
 	m.rebuildMergedRealtimeLocked()
 }
 
+// MockSetFeedAgencyIDs configures a feed's agency-ids for tests, the value
+// InitGTFSManager reads from config.json. Alerts added afterwards carry the
+// first ID as their FeedAgencyID.
+func (m *Manager) MockSetFeedAgencyIDs(feedID string, agencyIDs ...string) {
+	m.realTimeMutex.Lock()
+	defer m.realTimeMutex.Unlock()
+
+	for i := range m.config.RTFeeds {
+		if m.config.RTFeeds[i].ID == feedID {
+			m.config.RTFeeds[i].AgencyIDs = agencyIDs
+			m.rebuildMergedRealtimeLocked()
+			return
+		}
+	}
+	m.config.RTFeeds = append(m.config.RTFeeds, RTFeedConfig{ID: feedID, AgencyIDs: agencyIDs})
+	m.rebuildMergedRealtimeLocked()
+}
+
+// MockSetAgencyVehicles replaces a feed's vehicles with the given ones, all
+// attributed to agencyID and seen now, and rebuilds the snapshot so they
+// reach VehiclePositionsForAgency.
+func (m *Manager) MockSetAgencyVehicles(feedID, agencyID string, vehicles []gtfs.Vehicle) {
+	m.realTimeMutex.Lock()
+	defer m.realTimeMutex.Unlock()
+
+	now := time.Now()
+	agencies := make(map[vehicleKey]string, len(vehicles))
+	lastSeen := make(map[vehicleKey]time.Time, len(vehicles))
+	for _, vehicle := range vehicles {
+		agencies[newVehicleKey(vehicle.ID)] = agencyID
+		lastSeen[newVehicleKey(vehicle.ID)] = now
+	}
+	m.feedVehicles[feedID] = vehicles
+	m.feedVehicleAgency[feedID] = agencies
+	m.feedVehicleLastSeen[feedID] = lastSeen
+	m.feedVehicleDataTime[feedID] = now
+	m.rebuildMergedRealtimeLocked()
+}
+
+// MockSetAgencyTripUpdates replaces a feed's trip updates with the given
+// ones, all attributed to agencyID and dated now, and rebuilds the snapshot
+// so they reach TripUpdatesForAgency.
+func (m *Manager) MockSetAgencyTripUpdates(feedID, agencyID string, trips []gtfs.Trip) {
+	m.realTimeMutex.Lock()
+	defer m.realTimeMutex.Unlock()
+
+	agencies := make(map[string]string, len(trips))
+	for i := range trips {
+		trips[i].IsEntityInMessage = true
+		agencies[trips[i].ID.ID] = agencyID
+	}
+	m.storeFeedTrips(feedID, tripAttribution{kept: trips, agencies: agencies}, time.Now())
+	m.rebuildMergedRealtimeLocked()
+}
+
 // MockResetRealTimeData clears all mock real-time vehicles, trip updates, and alerts.
 func (m *Manager) MockResetRealTimeData() {
 	m.realTimeMutex.Lock()
 	defer m.realTimeMutex.Unlock()
 
+	delete(m.feedTrips, "_test")
+	delete(m.feedTripAgency, "_test")
+	delete(m.feedTripDataTime, "_test")
+	delete(m.feedVehicles, "_test")
+	delete(m.feedVehicleAgency, "_test")
+	delete(m.feedVehicleLastSeen, "_test")
+	delete(m.feedVehicleDataTime, "_test")
 	m.feedAlerts = make(map[string][]gtfs.Alert)
+	m.feedLastUpdate = make(map[string]time.Time)
 	// rebuild republishes an empty snapshot from the (empty) feed maps, which
 	// also clears anything the Mock* helpers injected directly.
 	m.rebuildMergedRealtimeLocked()

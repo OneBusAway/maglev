@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/servicedate"
 )
 
 // TestCalculateSecondsSinceServiceDate verifies that the function returns wall-clock
@@ -292,6 +293,27 @@ func TestFormCombinedID(t *testing.T) {
 	}
 }
 
+func TestFormBlockID(t *testing.T) {
+	tests := []struct {
+		name     string
+		agencyID string
+		blockID  string
+		tripID   string
+		expected string
+	}{
+		{"Trip with a block", "agency", "block_1", "trip_1", "agency_block_1"},
+		{"Blockless trip uses its trip ID", "agency", "", "trip_1", "agency_trip_1"},
+		{"Empty agency ID", "", "block_1", "trip_1", ""},
+		{"Blockless trip with empty trip ID", "agency", "", "", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, FormBlockID(tt.agencyID, tt.blockID, tt.tripID))
+		})
+	}
+}
+
 func TestMapWheelchairBoarding(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -417,6 +439,36 @@ func TestParseFloatParam(t *testing.T) {
 			expectedValue: 150.0,
 			expectError:   false,
 		},
+		{
+			name: "NaN",
+			params: url.Values{
+				"lat": []string{"NaN"},
+			},
+			key:           "lat",
+			initialErrors: nil,
+			expectedValue: 0,
+			expectError:   true,
+		},
+		{
+			name: "Infinity",
+			params: url.Values{
+				"radius": []string{"Inf"},
+			},
+			key:           "radius",
+			initialErrors: nil,
+			expectedValue: 0,
+			expectError:   true,
+		},
+		{
+			name: "Overflow to infinity",
+			params: url.Values{
+				"radius": []string{"1e400"},
+			},
+			key:           "radius",
+			initialErrors: nil,
+			expectedValue: 0,
+			expectError:   true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -491,15 +543,11 @@ func TestParseTimeParameter(t *testing.T) {
 			},
 		},
 		{
-			name:         "Valid YYYY-MM-DD format (yesterday)",
-			timeParam:    yesterdayDateString,
-			expectedDate: yesterdayFormatted,
-			expectError:  false,
-			validateParsedTime: func(t *testing.T, parsedTime time.Time) {
-				assert.Equal(t, yesterday.Year(), parsedTime.Year())
-				assert.Equal(t, yesterday.Month(), parsedTime.Month())
-				assert.Equal(t, yesterday.Day(), parsedTime.Day())
-			},
+			name:             "Reject YYYY-MM-DD format without time (yesterday)",
+			timeParam:        yesterdayDateString,
+			expectedDate:     "",
+			expectError:      true,
+			expectedErrorKey: "time",
 		},
 		{
 			name:             "Invalid format",
@@ -510,7 +558,7 @@ func TestParseTimeParameter(t *testing.T) {
 		},
 		{
 			name:         "Future date",
-			timeParam:    now.AddDate(0, 0, 1).Format("2006-01-02"),
+			timeParam:    now.AddDate(0, 0, 1).Format("2006-01-02_15-04-05"),
 			expectedDate: now.AddDate(0, 0, 1).Format("20060102"),
 			expectError:  false,
 			validateParsedTime: func(t *testing.T, parsedTime time.Time) {
@@ -518,6 +566,9 @@ func TestParseTimeParameter(t *testing.T) {
 				assert.Equal(t, tomorrow.Year(), parsedTime.Year())
 				assert.Equal(t, tomorrow.Month(), parsedTime.Month())
 				assert.Equal(t, tomorrow.Day(), parsedTime.Day())
+				assert.Equal(t, tomorrow.Hour(), parsedTime.Hour())
+				assert.Equal(t, tomorrow.Minute(), parsedTime.Minute())
+				assert.Equal(t, tomorrow.Second(), parsedTime.Second())
 			},
 		},
 		{
@@ -582,6 +633,46 @@ func TestParseTimeParameter(t *testing.T) {
 	}
 }
 
+func TestParseTimeParameterOrNow_ZeroEpochMeansNow(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+
+	now := time.Date(2025, 6, 12, 12, 0, 0, 0, loc)
+	testClock := clock.NewMockClock(now)
+
+	for _, raw := range []string{"0", "00"} {
+		t.Run(raw, func(t *testing.T) {
+			dateStr, parsedTime, fieldErrors, valid := ParseTimeParameterOrNow(raw, loc, testClock)
+
+			assert.True(t, valid)
+			assert.Nil(t, fieldErrors)
+			assert.Equal(t, now.Format("20060102"), dateStr)
+			assert.True(t, now.Equal(parsedTime), "expected %v, got %v", now, parsedTime)
+		})
+	}
+}
+
+func TestParseTimeParameterOrNow_OtherValuesUnchanged(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+
+	testClock := clock.NewMockClock(time.Date(2025, 6, 12, 12, 0, 0, 0, loc))
+
+	t.Run("Epoch 1 is still 1970", func(t *testing.T) {
+		_, parsedTime, _, valid := ParseTimeParameterOrNow("1", loc, testClock)
+
+		assert.True(t, valid)
+		assert.Equal(t, int64(1), parsedTime.UnixMilli())
+	})
+
+	t.Run("Garbage is still rejected", func(t *testing.T) {
+		_, _, fieldErrors, valid := ParseTimeParameterOrNow("garbage", loc, testClock)
+
+		assert.False(t, valid)
+		assert.Contains(t, fieldErrors, "time")
+	})
+}
+
 func TestParseTimeParameter_EdgeCases(t *testing.T) {
 	loc, err := time.LoadLocation("America/Los_Angeles")
 	require.NoError(t, err)
@@ -590,7 +681,7 @@ func TestParseTimeParameter_EdgeCases(t *testing.T) {
 
 	t.Run("Today at midnight (edge case)", func(t *testing.T) {
 		todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-		todayDateStr := todayMidnight.Format("2006-01-02")
+		todayDateStr := todayMidnight.Format("2006-01-02_15-04-05")
 
 		dateStr, parsedTime, fieldErrors, valid := ParseTimeParameter(todayDateStr, loc, clock.RealClock{})
 
@@ -600,6 +691,15 @@ func TestParseTimeParameter_EdgeCases(t *testing.T) {
 		assert.Equal(t, todayMidnight.Year(), parsedTime.Year())
 		assert.Equal(t, todayMidnight.Month(), parsedTime.Month())
 		assert.Equal(t, todayMidnight.Day(), parsedTime.Day())
+	})
+
+	t.Run("Reject YYYY-MM-DD format", func(t *testing.T) {
+		todayDateOnly := now.Format("2006-01-02")
+		_, _, fieldErrors, valid := ParseTimeParameter(todayDateOnly, loc, clock.RealClock{})
+
+		assert.False(t, valid)
+		assert.NotNil(t, fieldErrors)
+		assert.Contains(t, fieldErrors, "time")
 	})
 
 	t.Run("Malformed YYYY-MM-DD", func(t *testing.T) {
@@ -617,13 +717,45 @@ func TestParseTimeParameter_EdgeCases(t *testing.T) {
 		assert.NotNil(t, fieldErrors)
 		assert.Contains(t, fieldErrors, "time")
 	})
+
+	t.Run("Negative epoch timestamp rejects", func(t *testing.T) {
+		for _, raw := range []string{"-1", "-5", "-1000", "-9223372036854775808"} {
+			_, _, fieldErrors, valid := ParseTimeParameter(raw, loc, clock.RealClock{})
+			assert.False(t, valid, "negative epoch %s must be invalid", raw)
+			assert.NotNil(t, fieldErrors)
+			assert.Contains(t, fieldErrors, "time")
+		}
+	})
+
+	t.Run("Leading plus epoch timestamp rejects", func(t *testing.T) {
+		_, _, fieldErrors, valid := ParseTimeParameter("+1000", loc, clock.RealClock{})
+		assert.False(t, valid)
+		assert.NotNil(t, fieldErrors)
+		assert.Contains(t, fieldErrors, "time")
+	})
+
+	t.Run("Preserves sub-second millisecond precision", func(t *testing.T) {
+		dateStr, parsedTime, fieldErrors, valid := ParseTimeParameter("1710979086123", loc, clock.RealClock{})
+		require.True(t, valid)
+		require.Nil(t, fieldErrors)
+		assert.Equal(t, "20240320", dateStr)
+		assert.Equal(t, int64(1710979086123), parsedTime.UnixMilli())
+		assert.Equal(t, 123_000_000, parsedTime.Nanosecond())
+	})
+
+	t.Run("Far future epoch timestamp is accepted matching Java", func(t *testing.T) {
+		_, parsedTime, fieldErrors, valid := ParseTimeParameter("32503680000001", loc, clock.RealClock{})
+		require.True(t, valid)
+		require.Nil(t, fieldErrors)
+		assert.Equal(t, int64(32503680000001), parsedTime.UnixMilli())
+	})
 }
 
 func TestParseTimeParameter_DateStringUsesProvidedLocation(t *testing.T) {
 	loc, err := time.LoadLocation("America/Los_Angeles")
 	require.NoError(t, err)
 
-	dateStr, parsedTime, fieldErrors, valid := ParseTimeParameter("2026-03-12", loc, clock.RealClock{})
+	dateStr, parsedTime, fieldErrors, valid := ParseTimeParameter("2026-03-12_00-00-00", loc, clock.RealClock{})
 
 	require.True(t, valid)
 	require.Nil(t, fieldErrors)
@@ -634,20 +766,85 @@ func TestParseTimeParameter_DateStringUsesProvidedLocation(t *testing.T) {
 	assert.Equal(t, loc.String(), parsedTime.Location().String())
 }
 
+func TestParseArrivalTimeParam(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		expectValue string
+		expectError bool
+	}{
+		{"empty string", "", "", false},
+		{"valid epoch millis", "1749837600000", "1749837600000", false},
+		{"epoch zero", "0", "0", false},
+		{"valid datetime format", "2025-06-13_08-00-00", "2025-06-13_08-00-00", false},
+		{"date only rejects matching Java", "2026-10-30", "", true},
+		{"invalid format", "invalid", "", true},
+		{"negative number", "-1000", "", true},
+		{"signed number", "+1749837600000", "", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			val, errs := ParseArrivalTimeParam(tt.input, nil)
+			if tt.expectError {
+				assert.Contains(t, errs, "time")
+				assert.Equal(t, `Invalid field value for field "time".`, errs["time"][0])
+				assert.Empty(t, val)
+			} else {
+				assert.Empty(t, errs)
+				assert.Equal(t, tt.expectValue, val)
+			}
+		})
+	}
+}
+
+func TestResolveArrivalTime(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	now := time.Date(2025, 6, 13, 10, 0, 0, 0, time.UTC)
+
+	t.Run("empty string falls back to now in location", func(t *testing.T) {
+		res := ResolveArrivalTime("", loc, now)
+		assert.Equal(t, now.In(loc), res)
+	})
+
+	t.Run("epoch 0 resolves to epoch 0 in location", func(t *testing.T) {
+		res := ResolveArrivalTime("0", loc, now)
+		assert.Equal(t, time.UnixMilli(0).In(loc), res)
+	})
+
+	t.Run("epoch millis converts to location", func(t *testing.T) {
+		epoch := int64(1749837600000)
+		res := ResolveArrivalTime("1749837600000", loc, now)
+		assert.Equal(t, time.UnixMilli(epoch).In(loc), res)
+	})
+
+	t.Run("datetime format resolves in location", func(t *testing.T) {
+		res := ResolveArrivalTime("2025-06-13_08-00-00", loc, now)
+		expected := time.Date(2025, 6, 13, 8, 0, 0, 0, loc)
+		assert.Equal(t, expected, res)
+	})
+}
+
 func TestParseMaxCountClamped(t *testing.T) {
 	tests := []struct {
-		name             string
-		maxCount         string
-		expectedMaxCount int
-		expectError      bool
+		name                 string
+		maxCount             string
+		expectedMaxCount     int
+		expectError          bool
+		expectedErrorMessage string
 	}{
-		{"omitted uses default", "", 100, false},
-		{"within cap unchanged", "10", 10, false},
-		{"at cap unchanged", "250", 250, false},
-		{"above cap clamps", "251", 250, false},
-		{"far above cap clamps", "10000", 250, false},
-		{"zero is an error", "0", 100, true},
-		{"negative is an error", "-1", 100, true},
+		{"omitted uses default", "", 100, false, ""},
+		{"within cap unchanged", "10", 10, false, ""},
+		{"at cap unchanged", "250", 250, false, ""},
+		{"above cap clamps", "251", 250, false, ""},
+		{"far above cap clamps", "10000", 250, false, ""},
+		{"at max int32 clamps", "2147483647", 250, false, ""},
+		{"overflow above int32 is error", "2147483648", 100, true, `Invalid field value for field "maxCount".`},
+		{"64-bit int overflow is error", "99999999999", 100, true, `Invalid field value for field "maxCount".`},
+		{"underflow below min int32 is error", "-2147483649", 100, true, `Invalid field value for field "maxCount".`},
+		{"zero is an error", "0", 100, true, "must be greater than zero"},
+		{"negative is an error", "-1", 100, true, "must be greater than zero"},
 	}
 
 	for _, tt := range tests {
@@ -662,6 +859,9 @@ func TestParseMaxCountClamped(t *testing.T) {
 			assert.Equal(t, tt.expectedMaxCount, maxCount)
 			if tt.expectError {
 				assert.Contains(t, fieldErrors, "maxCount")
+				if tt.expectedErrorMessage != "" {
+					assert.Contains(t, fieldErrors["maxCount"], tt.expectedErrorMessage)
+				}
 			} else {
 				assert.NotContains(t, fieldErrors, "maxCount")
 			}
@@ -671,12 +871,13 @@ func TestParseMaxCountClamped(t *testing.T) {
 
 func TestParseMaxCount(t *testing.T) {
 	tests := []struct {
-		name             string
-		expectError      bool
-		expectedErrorKey string
-		countQueryParams url.Values
-		defaultCount     int
-		expectedMaxCount int
+		name                 string
+		expectError          bool
+		expectedErrorKey     string
+		expectedErrorMessage string
+		countQueryParams     url.Values
+		defaultCount         int
+		expectedMaxCount     int
 	}{
 		{
 			name:             "Default Value, No MaxCount Provided",
@@ -711,45 +912,80 @@ func TestParseMaxCount(t *testing.T) {
 			countQueryParams: url.Values{
 				"maxCount": []string{"251"},
 			},
-			defaultCount:     100,
-			expectError:      true,
-			expectedErrorKey: "maxCount",
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: "must not exceed 250",
 		},
 		{
 			name: "MaxCount is 0",
 			countQueryParams: url.Values{
 				"maxCount": []string{"0"},
 			},
-			defaultCount:     100,
-			expectError:      true,
-			expectedErrorKey: "maxCount",
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: "must be greater than zero",
 		},
 		{
 			name: "maxCount is float",
 			countQueryParams: url.Values{
 				"maxCount": []string{"5.9"},
 			},
-			defaultCount:     100,
-			expectError:      true,
-			expectedErrorKey: "maxCount",
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: `Invalid field value for field "maxCount".`,
 		},
 		{
 			name: "maxCount is non numeric",
 			countQueryParams: url.Values{
 				"maxCount": []string{"Not a number"},
 			},
-			defaultCount:     100,
-			expectError:      true,
-			expectedErrorKey: "maxCount",
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: `Invalid field value for field "maxCount".`,
 		},
 		{
 			name: "maxCount is negative",
 			countQueryParams: url.Values{
 				"maxCount": []string{"-1"},
 			},
-			defaultCount:     100,
-			expectError:      true,
-			expectedErrorKey: "maxCount",
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: "must be greater than zero",
+		},
+		{
+			name: "maxCount 64-bit integer overflow",
+			countQueryParams: url.Values{
+				"maxCount": []string{"99999999999"},
+			},
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: `Invalid field value for field "maxCount".`,
+		},
+		{
+			name: "maxCount int32 overflow 2147483648",
+			countQueryParams: url.Values{
+				"maxCount": []string{"2147483648"},
+			},
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: `Invalid field value for field "maxCount".`,
+		},
+		{
+			name: "maxCount int32 underflow -2147483649",
+			countQueryParams: url.Values{
+				"maxCount": []string{"-2147483649"},
+			},
+			defaultCount:         100,
+			expectError:          true,
+			expectedErrorKey:     "maxCount",
+			expectedErrorMessage: `Invalid field value for field "maxCount".`,
 		},
 	}
 
@@ -758,7 +994,9 @@ func TestParseMaxCount(t *testing.T) {
 			resultedMaxCount, fieldErrors := ParseMaxCount(tt.countQueryParams, tt.defaultCount, nil)
 			if tt.expectError {
 				assert.Contains(t, fieldErrors, tt.expectedErrorKey)
-
+				if tt.expectedErrorMessage != "" {
+					assert.Contains(t, fieldErrors[tt.expectedErrorKey], tt.expectedErrorMessage)
+				}
 			} else {
 				assert.NotContains(t, fieldErrors, tt.expectedErrorKey)
 				assert.Equal(t, tt.expectedMaxCount, resultedMaxCount)
@@ -942,6 +1180,46 @@ func TestPaginateSlice(t *testing.T) {
 			expected:      []int{},
 			limitExceeded: false,
 		},
+		{
+			name:          "Negative offset with no limit",
+			items:         []int{1, 2, 3, 4, 5},
+			offset:        -1,
+			limit:         -1,
+			expected:      []int{1, 2, 3, 4, 5},
+			limitExceeded: false,
+		},
+		{
+			name:          "Negative offset with limit",
+			items:         []int{1, 2, 3, 4, 5},
+			offset:        -2,
+			limit:         2,
+			expected:      []int{1, 2},
+			limitExceeded: true,
+		},
+		{
+			name:          "Negative limit less than -1",
+			items:         []int{1, 2, 3, 4, 5},
+			offset:        0,
+			limit:         -2,
+			expected:      []int{},
+			limitExceeded: true,
+		},
+		{
+			name:          "Negative limit less than -1 with offset",
+			items:         []int{1, 2, 3, 4, 5},
+			offset:        1,
+			limit:         -5,
+			expected:      []int{},
+			limitExceeded: true,
+		},
+		{
+			name:          "Negative offset on empty slice",
+			items:         []int{},
+			offset:        -1,
+			limit:         5,
+			expected:      []int{},
+			limitExceeded: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1000,47 +1278,6 @@ func TestTruncateComment(t *testing.T) {
 	}
 }
 
-func TestValidateNumericParam(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{
-			name:     "Empty string",
-			input:    "",
-			expected: "",
-		},
-		{
-			name:     "Valid float",
-			input:    "47.6097",
-			expected: "47.6097",
-		},
-		{
-			name:     "Valid negative float",
-			input:    "-122.3331",
-			expected: "-122.3331",
-		},
-		{
-			name:     "Invalid text",
-			input:    "invalid-coord",
-			expected: "",
-		},
-		{
-			name:     "Mixed text and numbers",
-			input:    "12abc",
-			expected: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := ValidateNumericParam(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestParseRequiredFloatParam(t *testing.T) {
 	t.Run("missing key returns error", func(t *testing.T) {
 		params := url.Values{}
@@ -1066,6 +1303,14 @@ func TestParseRequiredFloatParam(t *testing.T) {
 		assert.Equal(t, float64(0), val)
 		assert.Empty(t, fieldErrors)
 	})
+	t.Run("NaN and infinite values add parse error", func(t *testing.T) {
+		for _, value := range []string{"NaN", "Inf", "-Inf"} {
+			params := url.Values{"lat": []string{value}}
+			val, fieldErrors := ParseRequiredFloatParam(params, "lat", nil)
+			assert.Equal(t, float64(0), val, value)
+			assert.Contains(t, fieldErrors["lat"][0], "Invalid field value", value)
+		}
+	})
 	t.Run("existing fieldErrors are preserved", func(t *testing.T) {
 		params := url.Values{}
 		existing := map[string][]string{"other": {"some error"}}
@@ -1075,79 +1320,155 @@ func TestParseRequiredFloatParam(t *testing.T) {
 	})
 }
 
-func TestParseDate(t *testing.T) {
-	loc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		t.Fatalf("Failed to load timezone America/Los_Angeles: %v", err)
+func TestParseEpochMillis(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		wantEpoch int64
+		wantOK    bool
+	}{
+		{name: "zero", value: "0", wantOK: true},
+		{name: "positive", value: "1609459200123", wantEpoch: 1609459200123, wantOK: true},
+		{name: "leading zeros", value: "0005", wantEpoch: 5, wantOK: true},
+		{name: "maximum int64", value: "9223372036854775807", wantEpoch: 9223372036854775807, wantOK: true},
+		{name: "empty", value: ""},
+		{name: "negative zero", value: "-0"},
+		{name: "leading plus", value: "+5"},
+		{name: "negative", value: "-5"},
+		{name: "overflow", value: "9223372036854775808"},
+		{name: "leading whitespace", value: " 5"},
+		{name: "trailing whitespace", value: "5 "},
+		{name: "decimal", value: "5.0"},
+		{name: "exponent", value: "5e3"},
+		{name: "hexadecimal", value: "0x5"},
+		{name: "underscore", value: "1_000"},
+		{name: "trailing junk", value: "5junk"},
+		{name: "Arabic digit", value: "٥"},
+		{name: "full-width digit", value: "５"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			epochMillis, ok := ParseEpochMillis(tt.value)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.wantEpoch, epochMillis)
+		})
+	}
+}
+
+func TestParseServiceDate(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	havana, err := time.LoadLocation("America/Havana")
+	require.NoError(t, err)
+
 	expectedErrMsg := "invalid date format, use YYYY-MM-DD or a Unix millisecond integer"
 
 	tests := []struct {
-		name        string
-		date        string
-		wantErr     bool
-		errMsg      string
-		checkBounds bool // Set to true to check if output is normalized to midnight
-		wantDate    string
+		name     string
+		date     string
+		loc      *time.Location
+		wantErr  bool
+		errMsg   string
+		wantDate servicedate.Date
 	}{
 		{
-			name:        "valid date YYYY-MM-DD",
-			date:        "2023-12-25",
-			wantErr:     false,
-			checkBounds: true,
-			wantDate:    "2023-12-25",
+			name:     "valid date YYYY-MM-DD",
+			date:     "2023-12-25",
+			loc:      loc,
+			wantDate: servicedate.New(2023, time.December, 25),
 		},
 		{
-			name:        "valid unix timestamp (noon, rounds to midnight)",
-			date:        "1703534400000", // Dec 25, 2023 12:00:00 PM PST
-			wantErr:     false,
-			checkBounds: true,
-			wantDate:    "2023-12-25",
+			name:     "valid unix timestamp noon",
+			date:     "1703534400000", // Dec 25, 2023 12:00:00 PM PST
+			loc:      loc,
+			wantDate: servicedate.New(2023, time.December, 25),
+		},
+		{
+			name:     "America/Santiago spring forward skipped midnight YYYY-MM-DD",
+			date:     "2026-09-06",
+			loc:      santiago,
+			wantDate: servicedate.New(2026, time.September, 6),
+		},
+		{
+			name:     "America/Santiago spring forward Sunday noon unix millis",
+			date:     "1788706800000",
+			loc:      santiago,
+			wantDate: servicedate.New(2026, time.September, 6),
+		},
+		{
+			name:     "America/Santiago Saturday 23:00 before skipped midnight",
+			date:     "1788663600000",
+			loc:      santiago,
+			wantDate: servicedate.New(2026, time.September, 5),
+		},
+		{
+			name:     "America/Havana spring forward skipped midnight YYYY-MM-DD",
+			date:     "2026-03-08",
+			loc:      havana,
+			wantDate: servicedate.New(2026, time.March, 8),
+		},
+		{
+			name:    "empty date",
+			date:    "",
+			loc:     loc,
+			wantErr: true,
+			errMsg:  "date cannot be empty",
 		},
 		{
 			name:    "negative timestamp",
 			date:    "-1000",
+			loc:     loc,
+			wantErr: true,
+			errMsg:  "unix millisecond timestamp out of reasonable bounds",
+		},
+		{
+			name:    "negative zero timestamp",
+			date:    "-0",
+			loc:     loc,
+			wantErr: true,
+			errMsg:  "unix millisecond timestamp out of reasonable bounds",
+		},
+		{
+			name:    "negative zero padded timestamp",
+			date:    "-00",
+			loc:     loc,
+			wantErr: true,
+			errMsg:  "unix millisecond timestamp out of reasonable bounds",
+		},
+		{
+			name:    "positive signed timestamp",
+			date:    "+5",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "extremely large timestamp",
 			date:    "999999999999999999",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "invalid date format",
 			date:    "12/25/2023",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  expectedErrMsg,
-		},
-		{
-			name:    "empty date",
-			date:    "",
-			wantErr: true,
-			errMsg:  "date cannot be empty",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			parsedTime, err := ParseDate(tt.date, loc)
+			got, err := ParseServiceDate(tt.date, tt.loc)
 			if tt.wantErr {
-				if assert.Error(t, err) {
-					assert.Contains(t, err.Error(), tt.errMsg)
-				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errMsg)
 			} else {
-				assert.NoError(t, err)
-				if tt.checkBounds {
-					// Verify the time was snapped to midnight
-					hour, min, sec := parsedTime.Clock()
-					assert.Equal(t, 0, hour)
-					assert.Equal(t, 0, min)
-					assert.Equal(t, 0, sec)
-					assert.Equal(t, tt.wantDate, parsedTime.In(loc).Format("2006-01-02"))
-					assert.Equal(t, loc.String(), parsedTime.Location().String())
-				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantDate, got)
 			}
 		})
 	}
@@ -1185,10 +1506,22 @@ func TestParseBoolParam(t *testing.T) {
 			expectedValue: true,
 		},
 		{
-			name:          "Empty value takes the fallback",
+			name:          "Empty value is false despite true fallback",
 			params:        url.Values{"includeTrip": []string{""}},
 			fallback:      true,
-			expectedValue: true,
+			expectedValue: false,
+		},
+		{
+			name:          "Empty value with false fallback",
+			params:        url.Values{"includeTrip": []string{""}},
+			fallback:      false,
+			expectedValue: false,
+		},
+		{
+			name:          "Missing parameter with false fallback",
+			params:        url.Values{},
+			fallback:      false,
+			expectedValue: false,
 		},
 		{
 			name:          "Non-boolean value errors and keeps the fallback",
@@ -1210,5 +1543,18 @@ func TestParseBoolParam(t *testing.T) {
 				assert.Empty(t, fieldErrors)
 			}
 		})
+	}
+}
+
+func TestParseBoolParamStrictGrammar(t *testing.T) {
+	for _, raw := range []string{"true", "TRUE", "TrUe", "false", "FALSE", "FaLsE"} {
+		value, errors := ParseBoolParam(url.Values{"flag": {raw}}, "flag", false, nil)
+		assert.Equal(t, strings.EqualFold(raw, "true"), value)
+		assert.Empty(t, errors)
+	}
+	for _, raw := range []string{"1", "0", "t", "f", " true ", "garbage"} {
+		value, errors := ParseBoolParam(url.Values{"flag": {raw}}, "flag", true, nil)
+		assert.True(t, value)
+		assert.NotEmpty(t, errors["flag"])
 	}
 }

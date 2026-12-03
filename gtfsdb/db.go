@@ -24,11 +24,17 @@ func New(db DBTX) *Queries {
 func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	q := Queries{db: db}
 	var err error
-	if q.blockHasTripForAgencyStmt, err = db.PrepareContext(ctx, blockHasTripForAgency); err != nil {
-		return nil, fmt.Errorf("error preparing query BlockHasTripForAgency: %w", err)
+	if q.backfillBlockTripEntryBlockIDStmt, err = db.PrepareContext(ctx, backfillBlockTripEntryBlockID); err != nil {
+		return nil, fmt.Errorf("error preparing query BackfillBlockTripEntryBlockID: %w", err)
+	}
+	if q.backfillTripsBlockIDStmt, err = db.PrepareContext(ctx, backfillTripsBlockID); err != nil {
+		return nil, fmt.Errorf("error preparing query BackfillTripsBlockID: %w", err)
 	}
 	if q.buildStopAgenciesStmt, err = db.PrepareContext(ctx, buildStopAgencies); err != nil {
 		return nil, fmt.Errorf("error preparing query BuildStopAgencies: %w", err)
+	}
+	if q.buildStopRoutesStmt, err = db.PrepareContext(ctx, buildStopRoutes); err != nil {
+		return nil, fmt.Errorf("error preparing query BuildStopRoutes: %w", err)
 	}
 	if q.bulkUpdateTripTimeBoundsStmt, err = db.PrepareContext(ctx, bulkUpdateTripTimeBounds); err != nil {
 		return nil, fmt.Errorf("error preparing query BulkUpdateTripTimeBounds: %w", err)
@@ -62,6 +68,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.clearStopAgenciesStmt, err = db.PrepareContext(ctx, clearStopAgencies); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearStopAgencies: %w", err)
+	}
+	if q.clearStopRoutesStmt, err = db.PrepareContext(ctx, clearStopRoutes); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearStopRoutes: %w", err)
 	}
 	if q.clearStopTimesStmt, err = db.PrepareContext(ctx, clearStopTimes); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearStopTimes: %w", err)
@@ -126,8 +135,14 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.createTripStmt, err = db.PrepareContext(ctx, createTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateTrip: %w", err)
 	}
+	if q.getActiveBlockIDsForAgencyStmt, err = db.PrepareContext(ctx, getActiveBlockIDsForAgency); err != nil {
+		return nil, fmt.Errorf("error preparing query GetActiveBlockIDsForAgency: %w", err)
+	}
 	if q.getActiveLayoverBlockIDsForRouteStmt, err = db.PrepareContext(ctx, getActiveLayoverBlockIDsForRoute); err != nil {
 		return nil, fmt.Errorf("error preparing query GetActiveLayoverBlockIDsForRoute: %w", err)
+	}
+	if q.getActiveRouteIDsForStopsInIntervalStmt, err = db.PrepareContext(ctx, getActiveRouteIDsForStopsInInterval); err != nil {
+		return nil, fmt.Errorf("error preparing query GetActiveRouteIDsForStopsInInterval: %w", err)
 	}
 	if q.getActiveRouteIDsForStopsOnDateStmt, err = db.PrepareContext(ctx, getActiveRouteIDsForStopsOnDate); err != nil {
 		return nil, fmt.Errorf("error preparing query GetActiveRouteIDsForStopsOnDate: %w", err)
@@ -140,9 +155,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getActiveTripForRouteAtTimeStmt, err = db.PrepareContext(ctx, getActiveTripForRouteAtTime); err != nil {
 		return nil, fmt.Errorf("error preparing query GetActiveTripForRouteAtTime: %w", err)
-	}
-	if q.getActiveTripInBlockAtTimeStmt, err = db.PrepareContext(ctx, getActiveTripInBlockAtTime); err != nil {
-		return nil, fmt.Errorf("error preparing query GetActiveTripInBlockAtTime: %w", err)
 	}
 	if q.getActiveTripsWithNullBlockForRouteStmt, err = db.PrepareContext(ctx, getActiveTripsWithNullBlockForRoute); err != nil {
 		return nil, fmt.Errorf("error preparing query GetActiveTripsWithNullBlockForRoute: %w", err)
@@ -159,9 +171,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getAgencyForStopStmt, err = db.PrepareContext(ctx, getAgencyForStop); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAgencyForStop: %w", err)
 	}
-	if q.getAllShapesStmt, err = db.PrepareContext(ctx, getAllShapes); err != nil {
-		return nil, fmt.Errorf("error preparing query GetAllShapes: %w", err)
-	}
 	if q.getAllStopIDsStmt, err = db.PrepareContext(ctx, getAllStopIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAllStopIDs: %w", err)
 	}
@@ -174,11 +183,14 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getBlockDetailsStmt, err = db.PrepareContext(ctx, getBlockDetails); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBlockDetails: %w", err)
 	}
-	if q.getBlockIDByTripIDStmt, err = db.PrepareContext(ctx, getBlockIDByTripID); err != nil {
-		return nil, fmt.Errorf("error preparing query GetBlockIDByTripID: %w", err)
+	if q.getBlockDetailsForTripStmt, err = db.PrepareContext(ctx, getBlockDetailsForTrip); err != nil {
+		return nil, fmt.Errorf("error preparing query GetBlockDetailsForTrip: %w", err)
 	}
 	if q.getBlockIDsForStopsStmt, err = db.PrepareContext(ctx, getBlockIDsForStops); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBlockIDsForStops: %w", err)
+	}
+	if q.getBlockStopTimesForTripIDsStmt, err = db.PrepareContext(ctx, getBlockStopTimesForTripIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetBlockStopTimesForTripIDs: %w", err)
 	}
 	if q.getBlockTripIndexIDsForBlocksStmt, err = db.PrepareContext(ctx, getBlockTripIndexIDsForBlocks); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBlockTripIndexIDsForBlocks: %w", err)
@@ -225,15 +237,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getNextStopInTripStmt, err = db.PrepareContext(ctx, getNextStopInTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetNextStopInTrip: %w", err)
 	}
-	if q.getOrderedStopIDsForRouteDirectionStmt, err = db.PrepareContext(ctx, getOrderedStopIDsForRouteDirection); err != nil {
-		return nil, fmt.Errorf("error preparing query GetOrderedStopIDsForRouteDirection: %w", err)
-	}
-	if q.getOrderedStopIDsForTripStmt, err = db.PrepareContext(ctx, getOrderedStopIDsForTrip); err != nil {
-		return nil, fmt.Errorf("error preparing query GetOrderedStopIDsForTrip: %w", err)
-	}
-	if q.getOrderedStopIDsForTripsStmt, err = db.PrepareContext(ctx, getOrderedStopIDsForTrips); err != nil {
-		return nil, fmt.Errorf("error preparing query GetOrderedStopIDsForTrips: %w", err)
-	}
 	if q.getProblemReportsByStopStmt, err = db.PrepareContext(ctx, getProblemReportsByStop); err != nil {
 		return nil, fmt.Errorf("error preparing query GetProblemReportsByStop: %w", err)
 	}
@@ -246,11 +249,11 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getRouteIDsForAgencyStmt, err = db.PrepareContext(ctx, getRouteIDsForAgency); err != nil {
 		return nil, fmt.Errorf("error preparing query GetRouteIDsForAgency: %w", err)
 	}
-	if q.getRouteIDsForStopStmt, err = db.PrepareContext(ctx, getRouteIDsForStop); err != nil {
-		return nil, fmt.Errorf("error preparing query GetRouteIDsForStop: %w", err)
-	}
 	if q.getRouteIDsForStopsStmt, err = db.PrepareContext(ctx, getRouteIDsForStops); err != nil {
 		return nil, fmt.Errorf("error preparing query GetRouteIDsForStops: %w", err)
+	}
+	if q.getRouteServiceSpanStmt, err = db.PrepareContext(ctx, getRouteServiceSpan); err != nil {
+		return nil, fmt.Errorf("error preparing query GetRouteServiceSpan: %w", err)
 	}
 	if q.getRoutesByIDsStmt, err = db.PrepareContext(ctx, getRoutesByIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetRoutesByIDs: %w", err)
@@ -285,9 +288,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getShapePointsByTripIDStmt, err = db.PrepareContext(ctx, getShapePointsByTripID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetShapePointsByTripID: %w", err)
 	}
-	if q.getShapePointsByTripIDsStmt, err = db.PrepareContext(ctx, getShapePointsByTripIDs); err != nil {
-		return nil, fmt.Errorf("error preparing query GetShapePointsByTripIDs: %w", err)
-	}
 	if q.getShapePointsForTripStmt, err = db.PrepareContext(ctx, getShapePointsForTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetShapePointsForTrip: %w", err)
 	}
@@ -315,8 +315,14 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getStopIDsForTripStmt, err = db.PrepareContext(ctx, getStopIDsForTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopIDsForTrip: %w", err)
 	}
+	if q.getStopIDsForTripIDsStmt, err = db.PrepareContext(ctx, getStopIDsForTripIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStopIDsForTripIDs: %w", err)
+	}
 	if q.getStopTimesForStopInWindowStmt, err = db.PrepareContext(ctx, getStopTimesForStopInWindow); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopTimesForStopInWindow: %w", err)
+	}
+	if q.getStopTimesForStopsInWindowStmt, err = db.PrepareContext(ctx, getStopTimesForStopsInWindow); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStopTimesForStopsInWindow: %w", err)
 	}
 	if q.getStopTimesForTripStmt, err = db.PrepareContext(ctx, getStopTimesForTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopTimesForTrip: %w", err)
@@ -341,12 +347,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getStopsWithTripContextStmt, err = db.PrepareContext(ctx, getStopsWithTripContext); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopsWithTripContext: %w", err)
-	}
-	if q.getTargetStopTimeWithTotalStopsStmt, err = db.PrepareContext(ctx, getTargetStopTimeWithTotalStops); err != nil {
-		return nil, fmt.Errorf("error preparing query GetTargetStopTimeWithTotalStops: %w", err)
-	}
-	if q.getTargetStopTimeWithTotalStopsBySequenceStmt, err = db.PrepareContext(ctx, getTargetStopTimeWithTotalStopsBySequence); err != nil {
-		return nil, fmt.Errorf("error preparing query GetTargetStopTimeWithTotalStopsBySequence: %w", err)
 	}
 	if q.getTripStmt, err = db.PrepareContext(ctx, getTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTrip: %w", err)
@@ -381,9 +381,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getTripsForRouteInActiveServiceIDsStmt, err = db.PrepareContext(ctx, getTripsForRouteInActiveServiceIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTripsForRouteInActiveServiceIDs: %w", err)
 	}
-	if q.getTripsInBlockStmt, err = db.PrepareContext(ctx, getTripsInBlock); err != nil {
-		return nil, fmt.Errorf("error preparing query GetTripsInBlock: %w", err)
-	}
 	if q.listAgenciesStmt, err = db.PrepareContext(ctx, listAgencies); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAgencies: %w", err)
 	}
@@ -401,9 +398,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.listTripsWithLimitStmt, err = db.PrepareContext(ctx, listTripsWithLimit); err != nil {
 		return nil, fmt.Errorf("error preparing query ListTripsWithLimit: %w", err)
-	}
-	if q.routeHasFutureServiceStmt, err = db.PrepareContext(ctx, routeHasFutureService); err != nil {
-		return nil, fmt.Errorf("error preparing query RouteHasFutureService: %w", err)
 	}
 	if q.shapeHasTripForAgencyStmt, err = db.PrepareContext(ctx, shapeHasTripForAgency); err != nil {
 		return nil, fmt.Errorf("error preparing query ShapeHasTripForAgency: %w", err)
@@ -425,14 +419,24 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 
 func (q *Queries) Close() error {
 	var err error
-	if q.blockHasTripForAgencyStmt != nil {
-		if cerr := q.blockHasTripForAgencyStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing blockHasTripForAgencyStmt: %w", cerr)
+	if q.backfillBlockTripEntryBlockIDStmt != nil {
+		if cerr := q.backfillBlockTripEntryBlockIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing backfillBlockTripEntryBlockIDStmt: %w", cerr)
+		}
+	}
+	if q.backfillTripsBlockIDStmt != nil {
+		if cerr := q.backfillTripsBlockIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing backfillTripsBlockIDStmt: %w", cerr)
 		}
 	}
 	if q.buildStopAgenciesStmt != nil {
 		if cerr := q.buildStopAgenciesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing buildStopAgenciesStmt: %w", cerr)
+		}
+	}
+	if q.buildStopRoutesStmt != nil {
+		if cerr := q.buildStopRoutesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing buildStopRoutesStmt: %w", cerr)
 		}
 	}
 	if q.bulkUpdateTripTimeBoundsStmt != nil {
@@ -488,6 +492,11 @@ func (q *Queries) Close() error {
 	if q.clearStopAgenciesStmt != nil {
 		if cerr := q.clearStopAgenciesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearStopAgenciesStmt: %w", cerr)
+		}
+	}
+	if q.clearStopRoutesStmt != nil {
+		if cerr := q.clearStopRoutesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearStopRoutesStmt: %w", cerr)
 		}
 	}
 	if q.clearStopTimesStmt != nil {
@@ -595,9 +604,19 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing createTripStmt: %w", cerr)
 		}
 	}
+	if q.getActiveBlockIDsForAgencyStmt != nil {
+		if cerr := q.getActiveBlockIDsForAgencyStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getActiveBlockIDsForAgencyStmt: %w", cerr)
+		}
+	}
 	if q.getActiveLayoverBlockIDsForRouteStmt != nil {
 		if cerr := q.getActiveLayoverBlockIDsForRouteStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getActiveLayoverBlockIDsForRouteStmt: %w", cerr)
+		}
+	}
+	if q.getActiveRouteIDsForStopsInIntervalStmt != nil {
+		if cerr := q.getActiveRouteIDsForStopsInIntervalStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getActiveRouteIDsForStopsInIntervalStmt: %w", cerr)
 		}
 	}
 	if q.getActiveRouteIDsForStopsOnDateStmt != nil {
@@ -618,11 +637,6 @@ func (q *Queries) Close() error {
 	if q.getActiveTripForRouteAtTimeStmt != nil {
 		if cerr := q.getActiveTripForRouteAtTimeStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getActiveTripForRouteAtTimeStmt: %w", cerr)
-		}
-	}
-	if q.getActiveTripInBlockAtTimeStmt != nil {
-		if cerr := q.getActiveTripInBlockAtTimeStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getActiveTripInBlockAtTimeStmt: %w", cerr)
 		}
 	}
 	if q.getActiveTripsWithNullBlockForRouteStmt != nil {
@@ -650,11 +664,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getAgencyForStopStmt: %w", cerr)
 		}
 	}
-	if q.getAllShapesStmt != nil {
-		if cerr := q.getAllShapesStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getAllShapesStmt: %w", cerr)
-		}
-	}
 	if q.getAllStopIDsStmt != nil {
 		if cerr := q.getAllStopIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getAllStopIDsStmt: %w", cerr)
@@ -675,14 +684,19 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getBlockDetailsStmt: %w", cerr)
 		}
 	}
-	if q.getBlockIDByTripIDStmt != nil {
-		if cerr := q.getBlockIDByTripIDStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getBlockIDByTripIDStmt: %w", cerr)
+	if q.getBlockDetailsForTripStmt != nil {
+		if cerr := q.getBlockDetailsForTripStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getBlockDetailsForTripStmt: %w", cerr)
 		}
 	}
 	if q.getBlockIDsForStopsStmt != nil {
 		if cerr := q.getBlockIDsForStopsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getBlockIDsForStopsStmt: %w", cerr)
+		}
+	}
+	if q.getBlockStopTimesForTripIDsStmt != nil {
+		if cerr := q.getBlockStopTimesForTripIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getBlockStopTimesForTripIDsStmt: %w", cerr)
 		}
 	}
 	if q.getBlockTripIndexIDsForBlocksStmt != nil {
@@ -760,21 +774,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getNextStopInTripStmt: %w", cerr)
 		}
 	}
-	if q.getOrderedStopIDsForRouteDirectionStmt != nil {
-		if cerr := q.getOrderedStopIDsForRouteDirectionStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getOrderedStopIDsForRouteDirectionStmt: %w", cerr)
-		}
-	}
-	if q.getOrderedStopIDsForTripStmt != nil {
-		if cerr := q.getOrderedStopIDsForTripStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getOrderedStopIDsForTripStmt: %w", cerr)
-		}
-	}
-	if q.getOrderedStopIDsForTripsStmt != nil {
-		if cerr := q.getOrderedStopIDsForTripsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getOrderedStopIDsForTripsStmt: %w", cerr)
-		}
-	}
 	if q.getProblemReportsByStopStmt != nil {
 		if cerr := q.getProblemReportsByStopStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getProblemReportsByStopStmt: %w", cerr)
@@ -795,14 +794,14 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getRouteIDsForAgencyStmt: %w", cerr)
 		}
 	}
-	if q.getRouteIDsForStopStmt != nil {
-		if cerr := q.getRouteIDsForStopStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getRouteIDsForStopStmt: %w", cerr)
-		}
-	}
 	if q.getRouteIDsForStopsStmt != nil {
 		if cerr := q.getRouteIDsForStopsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getRouteIDsForStopsStmt: %w", cerr)
+		}
+	}
+	if q.getRouteServiceSpanStmt != nil {
+		if cerr := q.getRouteServiceSpanStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getRouteServiceSpanStmt: %w", cerr)
 		}
 	}
 	if q.getRoutesByIDsStmt != nil {
@@ -860,11 +859,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getShapePointsByTripIDStmt: %w", cerr)
 		}
 	}
-	if q.getShapePointsByTripIDsStmt != nil {
-		if cerr := q.getShapePointsByTripIDsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getShapePointsByTripIDsStmt: %w", cerr)
-		}
-	}
 	if q.getShapePointsForTripStmt != nil {
 		if cerr := q.getShapePointsForTripStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getShapePointsForTripStmt: %w", cerr)
@@ -910,9 +904,19 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getStopIDsForTripStmt: %w", cerr)
 		}
 	}
+	if q.getStopIDsForTripIDsStmt != nil {
+		if cerr := q.getStopIDsForTripIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStopIDsForTripIDsStmt: %w", cerr)
+		}
+	}
 	if q.getStopTimesForStopInWindowStmt != nil {
 		if cerr := q.getStopTimesForStopInWindowStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getStopTimesForStopInWindowStmt: %w", cerr)
+		}
+	}
+	if q.getStopTimesForStopsInWindowStmt != nil {
+		if cerr := q.getStopTimesForStopsInWindowStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStopTimesForStopsInWindowStmt: %w", cerr)
 		}
 	}
 	if q.getStopTimesForTripStmt != nil {
@@ -953,16 +957,6 @@ func (q *Queries) Close() error {
 	if q.getStopsWithTripContextStmt != nil {
 		if cerr := q.getStopsWithTripContextStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getStopsWithTripContextStmt: %w", cerr)
-		}
-	}
-	if q.getTargetStopTimeWithTotalStopsStmt != nil {
-		if cerr := q.getTargetStopTimeWithTotalStopsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getTargetStopTimeWithTotalStopsStmt: %w", cerr)
-		}
-	}
-	if q.getTargetStopTimeWithTotalStopsBySequenceStmt != nil {
-		if cerr := q.getTargetStopTimeWithTotalStopsBySequenceStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getTargetStopTimeWithTotalStopsBySequenceStmt: %w", cerr)
 		}
 	}
 	if q.getTripStmt != nil {
@@ -1020,11 +1014,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTripsForRouteInActiveServiceIDsStmt: %w", cerr)
 		}
 	}
-	if q.getTripsInBlockStmt != nil {
-		if cerr := q.getTripsInBlockStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getTripsInBlockStmt: %w", cerr)
-		}
-	}
 	if q.listAgenciesStmt != nil {
 		if cerr := q.listAgenciesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listAgenciesStmt: %w", cerr)
@@ -1053,11 +1042,6 @@ func (q *Queries) Close() error {
 	if q.listTripsWithLimitStmt != nil {
 		if cerr := q.listTripsWithLimitStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listTripsWithLimitStmt: %w", cerr)
-		}
-	}
-	if q.routeHasFutureServiceStmt != nil {
-		if cerr := q.routeHasFutureServiceStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing routeHasFutureServiceStmt: %w", cerr)
 		}
 	}
 	if q.shapeHasTripForAgencyStmt != nil {
@@ -1122,277 +1106,273 @@ func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, ar
 }
 
 type Queries struct {
-	db                                            DBTX
-	tx                                            *sql.Tx
-	blockHasTripForAgencyStmt                     *sql.Stmt
-	buildStopAgenciesStmt                         *sql.Stmt
-	bulkUpdateTripTimeBoundsStmt                  *sql.Stmt
-	clearAgenciesStmt                             *sql.Stmt
-	clearBlockLayoversStmt                        *sql.Stmt
-	clearBlockTripEntriesStmt                     *sql.Stmt
-	clearBlockTripIndicesStmt                     *sql.Stmt
-	clearCalendarStmt                             *sql.Stmt
-	clearCalendarDatesStmt                        *sql.Stmt
-	clearFrequenciesStmt                          *sql.Stmt
-	clearRoutesStmt                               *sql.Stmt
-	clearShapesStmt                               *sql.Stmt
-	clearStopAgenciesStmt                         *sql.Stmt
-	clearStopTimesStmt                            *sql.Stmt
-	clearStopsStmt                                *sql.Stmt
-	clearTripsStmt                                *sql.Stmt
-	countAgenciesStmt                             *sql.Stmt
-	countRoutesStmt                               *sql.Stmt
-	countStopsStmt                                *sql.Stmt
-	countTripsStmt                                *sql.Stmt
-	createAgencyStmt                              *sql.Stmt
-	createBlockLayoverStmt                        *sql.Stmt
-	createBlockTripEntryStmt                      *sql.Stmt
-	createBlockTripIndexStmt                      *sql.Stmt
-	createCalendarStmt                            *sql.Stmt
-	createCalendarDateStmt                        *sql.Stmt
-	createFrequencyStmt                           *sql.Stmt
-	createProblemReportStopStmt                   *sql.Stmt
-	createProblemReportTripStmt                   *sql.Stmt
-	createRouteStmt                               *sql.Stmt
-	createShapeStmt                               *sql.Stmt
-	createStopStmt                                *sql.Stmt
-	createStopTimeStmt                            *sql.Stmt
-	createTripStmt                                *sql.Stmt
-	getActiveLayoverBlockIDsForRouteStmt          *sql.Stmt
-	getActiveRouteIDsForStopsOnDateStmt           *sql.Stmt
-	getActiveServiceIDsForDateStmt                *sql.Stmt
-	getActiveStopsStmt                            *sql.Stmt
-	getActiveTripForRouteAtTimeStmt               *sql.Stmt
-	getActiveTripInBlockAtTimeStmt                *sql.Stmt
-	getActiveTripsWithNullBlockForRouteStmt       *sql.Stmt
-	getAgenciesByIDsStmt                          *sql.Stmt
-	getAgenciesForStopsStmt                       *sql.Stmt
-	getAgencyStmt                                 *sql.Stmt
-	getAgencyForStopStmt                          *sql.Stmt
-	getAllShapesStmt                              *sql.Stmt
-	getAllStopIDsStmt                             *sql.Stmt
-	getAllTripsForRouteStmt                       *sql.Stmt
-	getArrivalsAndDeparturesForStopStmt           *sql.Stmt
-	getBlockDetailsStmt                           *sql.Stmt
-	getBlockIDByTripIDStmt                        *sql.Stmt
-	getBlockIDsForStopsStmt                       *sql.Stmt
-	getBlockTripIndexIDsForBlocksStmt             *sql.Stmt
-	getBlockTripIndexIDsForRouteStmt              *sql.Stmt
-	getBlockTripSequenceStmt                      *sql.Stmt
-	getBlocksForBlockTripIndexIDsStmt             *sql.Stmt
-	getCalendarByServiceIDStmt                    *sql.Stmt
-	getCalendarDateExceptionsForServiceIDStmt     *sql.Stmt
-	getFeedEndDateStmt                            *sql.Stmt
-	getFirstStopOfNextTripInBlockStmt             *sql.Stmt
-	getFrequenciesForTripStmt                     *sql.Stmt
-	getFrequenciesForTripsStmt                    *sql.Stmt
-	getFrequencyTripIDsStmt                       *sql.Stmt
-	getImportMetadataStmt                         *sql.Stmt
-	getInServiceTripIDsForStopsStmt               *sql.Stmt
-	getNextAndPreviousTripsInBlockStmt            *sql.Stmt
-	getNextStopInTripStmt                         *sql.Stmt
-	getOrderedStopIDsForRouteDirectionStmt        *sql.Stmt
-	getOrderedStopIDsForTripStmt                  *sql.Stmt
-	getOrderedStopIDsForTripsStmt                 *sql.Stmt
-	getProblemReportsByStopStmt                   *sql.Stmt
-	getProblemReportsByTripStmt                   *sql.Stmt
-	getRouteStmt                                  *sql.Stmt
-	getRouteIDsForAgencyStmt                      *sql.Stmt
-	getRouteIDsForStopStmt                        *sql.Stmt
-	getRouteIDsForStopsStmt                       *sql.Stmt
-	getRoutesByIDsStmt                            *sql.Stmt
-	getRoutesForAgencyStmt                        *sql.Stmt
-	getRoutesForStopStmt                          *sql.Stmt
-	getRoutesForStopsStmt                         *sql.Stmt
-	getRoutesInBlockTripIndicesStmt               *sql.Stmt
-	getScheduleForStopStmt                        *sql.Stmt
-	getScheduleForStopOnDateStmt                  *sql.Stmt
-	getShapeByIDStmt                              *sql.Stmt
-	getShapePointWindowStmt                       *sql.Stmt
-	getShapePointsByIDsStmt                       *sql.Stmt
-	getShapePointsByTripIDStmt                    *sql.Stmt
-	getShapePointsByTripIDsStmt                   *sql.Stmt
-	getShapePointsForTripStmt                     *sql.Stmt
-	getShapePointsWithDistanceStmt                *sql.Stmt
-	getShapesGroupedByTripHeadSignStmt            *sql.Stmt
-	getStopStmt                                   *sql.Stmt
-	getStopBoundsPerAgencyStmt                    *sql.Stmt
-	getStopForAgencyStmt                          *sql.Stmt
-	getStopIDsForAgencyStmt                       *sql.Stmt
-	getStopIDsForRouteStmt                        *sql.Stmt
-	getStopIDsForTripStmt                         *sql.Stmt
-	getStopTimesForStopInWindowStmt               *sql.Stmt
-	getStopTimesForTripStmt                       *sql.Stmt
-	getStopTimesForTripIDsStmt                    *sql.Stmt
-	getStopsByCodeStmt                            *sql.Stmt
-	getStopsByIDsStmt                             *sql.Stmt
-	getStopsForRouteStmt                          *sql.Stmt
-	getStopsWithShapeContextStmt                  *sql.Stmt
-	getStopsWithShapeContextByIDsStmt             *sql.Stmt
-	getStopsWithTripContextStmt                   *sql.Stmt
-	getTargetStopTimeWithTotalStopsStmt           *sql.Stmt
-	getTargetStopTimeWithTotalStopsBySequenceStmt *sql.Stmt
-	getTripStmt                                   *sql.Stmt
-	getTripIDsForStopsStmt                        *sql.Stmt
-	getTripSpansForBlocksStmt                     *sql.Stmt
-	getTripTimeBoundsByIDsStmt                    *sql.Stmt
-	getTripsByBlockIDStmt                         *sql.Stmt
-	getTripsByBlockIDOrderedStmt                  *sql.Stmt
-	getTripsByBlockIDsStmt                        *sql.Stmt
-	getTripsByBlockTripIndexIDsStmt               *sql.Stmt
-	getTripsByIDsStmt                             *sql.Stmt
-	getTripsByServiceIDStmt                       *sql.Stmt
-	getTripsForRouteInActiveServiceIDsStmt        *sql.Stmt
-	getTripsInBlockStmt                           *sql.Stmt
-	listAgenciesStmt                              *sql.Stmt
-	listAgencyIdsStmt                             *sql.Stmt
-	listRoutesStmt                                *sql.Stmt
-	listStopsStmt                                 *sql.Stmt
-	listTripsStmt                                 *sql.Stmt
-	listTripsWithLimitStmt                        *sql.Stmt
-	routeHasFutureServiceStmt                     *sql.Stmt
-	shapeHasTripForAgencyStmt                     *sql.Stmt
-	updateFeedExpiresAtStmt                       *sql.Stmt
-	updateImportTimeStmt                          *sql.Stmt
-	updateStopDirectionStmt                       *sql.Stmt
-	upsertImportMetadataStmt                      *sql.Stmt
+	db                                        DBTX
+	tx                                        *sql.Tx
+	backfillBlockTripEntryBlockIDStmt         *sql.Stmt
+	backfillTripsBlockIDStmt                  *sql.Stmt
+	buildStopAgenciesStmt                     *sql.Stmt
+	buildStopRoutesStmt                       *sql.Stmt
+	bulkUpdateTripTimeBoundsStmt              *sql.Stmt
+	clearAgenciesStmt                         *sql.Stmt
+	clearBlockLayoversStmt                    *sql.Stmt
+	clearBlockTripEntriesStmt                 *sql.Stmt
+	clearBlockTripIndicesStmt                 *sql.Stmt
+	clearCalendarStmt                         *sql.Stmt
+	clearCalendarDatesStmt                    *sql.Stmt
+	clearFrequenciesStmt                      *sql.Stmt
+	clearRoutesStmt                           *sql.Stmt
+	clearShapesStmt                           *sql.Stmt
+	clearStopAgenciesStmt                     *sql.Stmt
+	clearStopRoutesStmt                       *sql.Stmt
+	clearStopTimesStmt                        *sql.Stmt
+	clearStopsStmt                            *sql.Stmt
+	clearTripsStmt                            *sql.Stmt
+	countAgenciesStmt                         *sql.Stmt
+	countRoutesStmt                           *sql.Stmt
+	countStopsStmt                            *sql.Stmt
+	countTripsStmt                            *sql.Stmt
+	createAgencyStmt                          *sql.Stmt
+	createBlockLayoverStmt                    *sql.Stmt
+	createBlockTripEntryStmt                  *sql.Stmt
+	createBlockTripIndexStmt                  *sql.Stmt
+	createCalendarStmt                        *sql.Stmt
+	createCalendarDateStmt                    *sql.Stmt
+	createFrequencyStmt                       *sql.Stmt
+	createProblemReportStopStmt               *sql.Stmt
+	createProblemReportTripStmt               *sql.Stmt
+	createRouteStmt                           *sql.Stmt
+	createShapeStmt                           *sql.Stmt
+	createStopStmt                            *sql.Stmt
+	createStopTimeStmt                        *sql.Stmt
+	createTripStmt                            *sql.Stmt
+	getActiveBlockIDsForAgencyStmt            *sql.Stmt
+	getActiveLayoverBlockIDsForRouteStmt      *sql.Stmt
+	getActiveRouteIDsForStopsInIntervalStmt   *sql.Stmt
+	getActiveRouteIDsForStopsOnDateStmt       *sql.Stmt
+	getActiveServiceIDsForDateStmt            *sql.Stmt
+	getActiveStopsStmt                        *sql.Stmt
+	getActiveTripForRouteAtTimeStmt           *sql.Stmt
+	getActiveTripsWithNullBlockForRouteStmt   *sql.Stmt
+	getAgenciesByIDsStmt                      *sql.Stmt
+	getAgenciesForStopsStmt                   *sql.Stmt
+	getAgencyStmt                             *sql.Stmt
+	getAgencyForStopStmt                      *sql.Stmt
+	getAllStopIDsStmt                         *sql.Stmt
+	getAllTripsForRouteStmt                   *sql.Stmt
+	getArrivalsAndDeparturesForStopStmt       *sql.Stmt
+	getBlockDetailsStmt                       *sql.Stmt
+	getBlockDetailsForTripStmt                *sql.Stmt
+	getBlockIDsForStopsStmt                   *sql.Stmt
+	getBlockStopTimesForTripIDsStmt           *sql.Stmt
+	getBlockTripIndexIDsForBlocksStmt         *sql.Stmt
+	getBlockTripIndexIDsForRouteStmt          *sql.Stmt
+	getBlockTripSequenceStmt                  *sql.Stmt
+	getBlocksForBlockTripIndexIDsStmt         *sql.Stmt
+	getCalendarByServiceIDStmt                *sql.Stmt
+	getCalendarDateExceptionsForServiceIDStmt *sql.Stmt
+	getFeedEndDateStmt                        *sql.Stmt
+	getFirstStopOfNextTripInBlockStmt         *sql.Stmt
+	getFrequenciesForTripStmt                 *sql.Stmt
+	getFrequenciesForTripsStmt                *sql.Stmt
+	getFrequencyTripIDsStmt                   *sql.Stmt
+	getImportMetadataStmt                     *sql.Stmt
+	getInServiceTripIDsForStopsStmt           *sql.Stmt
+	getNextAndPreviousTripsInBlockStmt        *sql.Stmt
+	getNextStopInTripStmt                     *sql.Stmt
+	getProblemReportsByStopStmt               *sql.Stmt
+	getProblemReportsByTripStmt               *sql.Stmt
+	getRouteStmt                              *sql.Stmt
+	getRouteIDsForAgencyStmt                  *sql.Stmt
+	getRouteIDsForStopsStmt                   *sql.Stmt
+	getRouteServiceSpanStmt                   *sql.Stmt
+	getRoutesByIDsStmt                        *sql.Stmt
+	getRoutesForAgencyStmt                    *sql.Stmt
+	getRoutesForStopStmt                      *sql.Stmt
+	getRoutesForStopsStmt                     *sql.Stmt
+	getRoutesInBlockTripIndicesStmt           *sql.Stmt
+	getScheduleForStopStmt                    *sql.Stmt
+	getScheduleForStopOnDateStmt              *sql.Stmt
+	getShapeByIDStmt                          *sql.Stmt
+	getShapePointWindowStmt                   *sql.Stmt
+	getShapePointsByIDsStmt                   *sql.Stmt
+	getShapePointsByTripIDStmt                *sql.Stmt
+	getShapePointsForTripStmt                 *sql.Stmt
+	getShapePointsWithDistanceStmt            *sql.Stmt
+	getShapesGroupedByTripHeadSignStmt        *sql.Stmt
+	getStopStmt                               *sql.Stmt
+	getStopBoundsPerAgencyStmt                *sql.Stmt
+	getStopForAgencyStmt                      *sql.Stmt
+	getStopIDsForAgencyStmt                   *sql.Stmt
+	getStopIDsForRouteStmt                    *sql.Stmt
+	getStopIDsForTripStmt                     *sql.Stmt
+	getStopIDsForTripIDsStmt                  *sql.Stmt
+	getStopTimesForStopInWindowStmt           *sql.Stmt
+	getStopTimesForStopsInWindowStmt          *sql.Stmt
+	getStopTimesForTripStmt                   *sql.Stmt
+	getStopTimesForTripIDsStmt                *sql.Stmt
+	getStopsByCodeStmt                        *sql.Stmt
+	getStopsByIDsStmt                         *sql.Stmt
+	getStopsForRouteStmt                      *sql.Stmt
+	getStopsWithShapeContextStmt              *sql.Stmt
+	getStopsWithShapeContextByIDsStmt         *sql.Stmt
+	getStopsWithTripContextStmt               *sql.Stmt
+	getTripStmt                               *sql.Stmt
+	getTripIDsForStopsStmt                    *sql.Stmt
+	getTripSpansForBlocksStmt                 *sql.Stmt
+	getTripTimeBoundsByIDsStmt                *sql.Stmt
+	getTripsByBlockIDStmt                     *sql.Stmt
+	getTripsByBlockIDOrderedStmt              *sql.Stmt
+	getTripsByBlockIDsStmt                    *sql.Stmt
+	getTripsByBlockTripIndexIDsStmt           *sql.Stmt
+	getTripsByIDsStmt                         *sql.Stmt
+	getTripsByServiceIDStmt                   *sql.Stmt
+	getTripsForRouteInActiveServiceIDsStmt    *sql.Stmt
+	listAgenciesStmt                          *sql.Stmt
+	listAgencyIdsStmt                         *sql.Stmt
+	listRoutesStmt                            *sql.Stmt
+	listStopsStmt                             *sql.Stmt
+	listTripsStmt                             *sql.Stmt
+	listTripsWithLimitStmt                    *sql.Stmt
+	shapeHasTripForAgencyStmt                 *sql.Stmt
+	updateFeedExpiresAtStmt                   *sql.Stmt
+	updateImportTimeStmt                      *sql.Stmt
+	updateStopDirectionStmt                   *sql.Stmt
+	upsertImportMetadataStmt                  *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
-		db:                                            tx,
-		tx:                                            tx,
-		blockHasTripForAgencyStmt:                     q.blockHasTripForAgencyStmt,
-		buildStopAgenciesStmt:                         q.buildStopAgenciesStmt,
-		bulkUpdateTripTimeBoundsStmt:                  q.bulkUpdateTripTimeBoundsStmt,
-		clearAgenciesStmt:                             q.clearAgenciesStmt,
-		clearBlockLayoversStmt:                        q.clearBlockLayoversStmt,
-		clearBlockTripEntriesStmt:                     q.clearBlockTripEntriesStmt,
-		clearBlockTripIndicesStmt:                     q.clearBlockTripIndicesStmt,
-		clearCalendarStmt:                             q.clearCalendarStmt,
-		clearCalendarDatesStmt:                        q.clearCalendarDatesStmt,
-		clearFrequenciesStmt:                          q.clearFrequenciesStmt,
-		clearRoutesStmt:                               q.clearRoutesStmt,
-		clearShapesStmt:                               q.clearShapesStmt,
-		clearStopAgenciesStmt:                         q.clearStopAgenciesStmt,
-		clearStopTimesStmt:                            q.clearStopTimesStmt,
-		clearStopsStmt:                                q.clearStopsStmt,
-		clearTripsStmt:                                q.clearTripsStmt,
-		countAgenciesStmt:                             q.countAgenciesStmt,
-		countRoutesStmt:                               q.countRoutesStmt,
-		countStopsStmt:                                q.countStopsStmt,
-		countTripsStmt:                                q.countTripsStmt,
-		createAgencyStmt:                              q.createAgencyStmt,
-		createBlockLayoverStmt:                        q.createBlockLayoverStmt,
-		createBlockTripEntryStmt:                      q.createBlockTripEntryStmt,
-		createBlockTripIndexStmt:                      q.createBlockTripIndexStmt,
-		createCalendarStmt:                            q.createCalendarStmt,
-		createCalendarDateStmt:                        q.createCalendarDateStmt,
-		createFrequencyStmt:                           q.createFrequencyStmt,
-		createProblemReportStopStmt:                   q.createProblemReportStopStmt,
-		createProblemReportTripStmt:                   q.createProblemReportTripStmt,
-		createRouteStmt:                               q.createRouteStmt,
-		createShapeStmt:                               q.createShapeStmt,
-		createStopStmt:                                q.createStopStmt,
-		createStopTimeStmt:                            q.createStopTimeStmt,
-		createTripStmt:                                q.createTripStmt,
-		getActiveLayoverBlockIDsForRouteStmt:          q.getActiveLayoverBlockIDsForRouteStmt,
-		getActiveRouteIDsForStopsOnDateStmt:           q.getActiveRouteIDsForStopsOnDateStmt,
-		getActiveServiceIDsForDateStmt:                q.getActiveServiceIDsForDateStmt,
-		getActiveStopsStmt:                            q.getActiveStopsStmt,
-		getActiveTripForRouteAtTimeStmt:               q.getActiveTripForRouteAtTimeStmt,
-		getActiveTripInBlockAtTimeStmt:                q.getActiveTripInBlockAtTimeStmt,
-		getActiveTripsWithNullBlockForRouteStmt:       q.getActiveTripsWithNullBlockForRouteStmt,
-		getAgenciesByIDsStmt:                          q.getAgenciesByIDsStmt,
-		getAgenciesForStopsStmt:                       q.getAgenciesForStopsStmt,
-		getAgencyStmt:                                 q.getAgencyStmt,
-		getAgencyForStopStmt:                          q.getAgencyForStopStmt,
-		getAllShapesStmt:                              q.getAllShapesStmt,
-		getAllStopIDsStmt:                             q.getAllStopIDsStmt,
-		getAllTripsForRouteStmt:                       q.getAllTripsForRouteStmt,
-		getArrivalsAndDeparturesForStopStmt:           q.getArrivalsAndDeparturesForStopStmt,
-		getBlockDetailsStmt:                           q.getBlockDetailsStmt,
-		getBlockIDByTripIDStmt:                        q.getBlockIDByTripIDStmt,
-		getBlockIDsForStopsStmt:                       q.getBlockIDsForStopsStmt,
-		getBlockTripIndexIDsForBlocksStmt:             q.getBlockTripIndexIDsForBlocksStmt,
-		getBlockTripIndexIDsForRouteStmt:              q.getBlockTripIndexIDsForRouteStmt,
-		getBlockTripSequenceStmt:                      q.getBlockTripSequenceStmt,
-		getBlocksForBlockTripIndexIDsStmt:             q.getBlocksForBlockTripIndexIDsStmt,
-		getCalendarByServiceIDStmt:                    q.getCalendarByServiceIDStmt,
-		getCalendarDateExceptionsForServiceIDStmt:     q.getCalendarDateExceptionsForServiceIDStmt,
-		getFeedEndDateStmt:                            q.getFeedEndDateStmt,
-		getFirstStopOfNextTripInBlockStmt:             q.getFirstStopOfNextTripInBlockStmt,
-		getFrequenciesForTripStmt:                     q.getFrequenciesForTripStmt,
-		getFrequenciesForTripsStmt:                    q.getFrequenciesForTripsStmt,
-		getFrequencyTripIDsStmt:                       q.getFrequencyTripIDsStmt,
-		getImportMetadataStmt:                         q.getImportMetadataStmt,
-		getInServiceTripIDsForStopsStmt:               q.getInServiceTripIDsForStopsStmt,
-		getNextAndPreviousTripsInBlockStmt:            q.getNextAndPreviousTripsInBlockStmt,
-		getNextStopInTripStmt:                         q.getNextStopInTripStmt,
-		getOrderedStopIDsForRouteDirectionStmt:        q.getOrderedStopIDsForRouteDirectionStmt,
-		getOrderedStopIDsForTripStmt:                  q.getOrderedStopIDsForTripStmt,
-		getOrderedStopIDsForTripsStmt:                 q.getOrderedStopIDsForTripsStmt,
-		getProblemReportsByStopStmt:                   q.getProblemReportsByStopStmt,
-		getProblemReportsByTripStmt:                   q.getProblemReportsByTripStmt,
-		getRouteStmt:                                  q.getRouteStmt,
-		getRouteIDsForAgencyStmt:                      q.getRouteIDsForAgencyStmt,
-		getRouteIDsForStopStmt:                        q.getRouteIDsForStopStmt,
-		getRouteIDsForStopsStmt:                       q.getRouteIDsForStopsStmt,
-		getRoutesByIDsStmt:                            q.getRoutesByIDsStmt,
-		getRoutesForAgencyStmt:                        q.getRoutesForAgencyStmt,
-		getRoutesForStopStmt:                          q.getRoutesForStopStmt,
-		getRoutesForStopsStmt:                         q.getRoutesForStopsStmt,
-		getRoutesInBlockTripIndicesStmt:               q.getRoutesInBlockTripIndicesStmt,
-		getScheduleForStopStmt:                        q.getScheduleForStopStmt,
-		getScheduleForStopOnDateStmt:                  q.getScheduleForStopOnDateStmt,
-		getShapeByIDStmt:                              q.getShapeByIDStmt,
-		getShapePointWindowStmt:                       q.getShapePointWindowStmt,
-		getShapePointsByIDsStmt:                       q.getShapePointsByIDsStmt,
-		getShapePointsByTripIDStmt:                    q.getShapePointsByTripIDStmt,
-		getShapePointsByTripIDsStmt:                   q.getShapePointsByTripIDsStmt,
-		getShapePointsForTripStmt:                     q.getShapePointsForTripStmt,
-		getShapePointsWithDistanceStmt:                q.getShapePointsWithDistanceStmt,
-		getShapesGroupedByTripHeadSignStmt:            q.getShapesGroupedByTripHeadSignStmt,
-		getStopStmt:                                   q.getStopStmt,
-		getStopBoundsPerAgencyStmt:                    q.getStopBoundsPerAgencyStmt,
-		getStopForAgencyStmt:                          q.getStopForAgencyStmt,
-		getStopIDsForAgencyStmt:                       q.getStopIDsForAgencyStmt,
-		getStopIDsForRouteStmt:                        q.getStopIDsForRouteStmt,
-		getStopIDsForTripStmt:                         q.getStopIDsForTripStmt,
-		getStopTimesForStopInWindowStmt:               q.getStopTimesForStopInWindowStmt,
-		getStopTimesForTripStmt:                       q.getStopTimesForTripStmt,
-		getStopTimesForTripIDsStmt:                    q.getStopTimesForTripIDsStmt,
-		getStopsByCodeStmt:                            q.getStopsByCodeStmt,
-		getStopsByIDsStmt:                             q.getStopsByIDsStmt,
-		getStopsForRouteStmt:                          q.getStopsForRouteStmt,
-		getStopsWithShapeContextStmt:                  q.getStopsWithShapeContextStmt,
-		getStopsWithShapeContextByIDsStmt:             q.getStopsWithShapeContextByIDsStmt,
-		getStopsWithTripContextStmt:                   q.getStopsWithTripContextStmt,
-		getTargetStopTimeWithTotalStopsStmt:           q.getTargetStopTimeWithTotalStopsStmt,
-		getTargetStopTimeWithTotalStopsBySequenceStmt: q.getTargetStopTimeWithTotalStopsBySequenceStmt,
-		getTripStmt:                                   q.getTripStmt,
-		getTripIDsForStopsStmt:                        q.getTripIDsForStopsStmt,
-		getTripSpansForBlocksStmt:                     q.getTripSpansForBlocksStmt,
-		getTripTimeBoundsByIDsStmt:                    q.getTripTimeBoundsByIDsStmt,
-		getTripsByBlockIDStmt:                         q.getTripsByBlockIDStmt,
-		getTripsByBlockIDOrderedStmt:                  q.getTripsByBlockIDOrderedStmt,
-		getTripsByBlockIDsStmt:                        q.getTripsByBlockIDsStmt,
-		getTripsByBlockTripIndexIDsStmt:               q.getTripsByBlockTripIndexIDsStmt,
-		getTripsByIDsStmt:                             q.getTripsByIDsStmt,
-		getTripsByServiceIDStmt:                       q.getTripsByServiceIDStmt,
-		getTripsForRouteInActiveServiceIDsStmt:        q.getTripsForRouteInActiveServiceIDsStmt,
-		getTripsInBlockStmt:                           q.getTripsInBlockStmt,
-		listAgenciesStmt:                              q.listAgenciesStmt,
-		listAgencyIdsStmt:                             q.listAgencyIdsStmt,
-		listRoutesStmt:                                q.listRoutesStmt,
-		listStopsStmt:                                 q.listStopsStmt,
-		listTripsStmt:                                 q.listTripsStmt,
-		listTripsWithLimitStmt:                        q.listTripsWithLimitStmt,
-		routeHasFutureServiceStmt:                     q.routeHasFutureServiceStmt,
-		shapeHasTripForAgencyStmt:                     q.shapeHasTripForAgencyStmt,
-		updateFeedExpiresAtStmt:                       q.updateFeedExpiresAtStmt,
-		updateImportTimeStmt:                          q.updateImportTimeStmt,
-		updateStopDirectionStmt:                       q.updateStopDirectionStmt,
-		upsertImportMetadataStmt:                      q.upsertImportMetadataStmt,
+		db:                                        tx,
+		tx:                                        tx,
+		backfillBlockTripEntryBlockIDStmt:         q.backfillBlockTripEntryBlockIDStmt,
+		backfillTripsBlockIDStmt:                  q.backfillTripsBlockIDStmt,
+		buildStopAgenciesStmt:                     q.buildStopAgenciesStmt,
+		buildStopRoutesStmt:                       q.buildStopRoutesStmt,
+		bulkUpdateTripTimeBoundsStmt:              q.bulkUpdateTripTimeBoundsStmt,
+		clearAgenciesStmt:                         q.clearAgenciesStmt,
+		clearBlockLayoversStmt:                    q.clearBlockLayoversStmt,
+		clearBlockTripEntriesStmt:                 q.clearBlockTripEntriesStmt,
+		clearBlockTripIndicesStmt:                 q.clearBlockTripIndicesStmt,
+		clearCalendarStmt:                         q.clearCalendarStmt,
+		clearCalendarDatesStmt:                    q.clearCalendarDatesStmt,
+		clearFrequenciesStmt:                      q.clearFrequenciesStmt,
+		clearRoutesStmt:                           q.clearRoutesStmt,
+		clearShapesStmt:                           q.clearShapesStmt,
+		clearStopAgenciesStmt:                     q.clearStopAgenciesStmt,
+		clearStopRoutesStmt:                       q.clearStopRoutesStmt,
+		clearStopTimesStmt:                        q.clearStopTimesStmt,
+		clearStopsStmt:                            q.clearStopsStmt,
+		clearTripsStmt:                            q.clearTripsStmt,
+		countAgenciesStmt:                         q.countAgenciesStmt,
+		countRoutesStmt:                           q.countRoutesStmt,
+		countStopsStmt:                            q.countStopsStmt,
+		countTripsStmt:                            q.countTripsStmt,
+		createAgencyStmt:                          q.createAgencyStmt,
+		createBlockLayoverStmt:                    q.createBlockLayoverStmt,
+		createBlockTripEntryStmt:                  q.createBlockTripEntryStmt,
+		createBlockTripIndexStmt:                  q.createBlockTripIndexStmt,
+		createCalendarStmt:                        q.createCalendarStmt,
+		createCalendarDateStmt:                    q.createCalendarDateStmt,
+		createFrequencyStmt:                       q.createFrequencyStmt,
+		createProblemReportStopStmt:               q.createProblemReportStopStmt,
+		createProblemReportTripStmt:               q.createProblemReportTripStmt,
+		createRouteStmt:                           q.createRouteStmt,
+		createShapeStmt:                           q.createShapeStmt,
+		createStopStmt:                            q.createStopStmt,
+		createStopTimeStmt:                        q.createStopTimeStmt,
+		createTripStmt:                            q.createTripStmt,
+		getActiveBlockIDsForAgencyStmt:            q.getActiveBlockIDsForAgencyStmt,
+		getActiveLayoverBlockIDsForRouteStmt:      q.getActiveLayoverBlockIDsForRouteStmt,
+		getActiveRouteIDsForStopsInIntervalStmt:   q.getActiveRouteIDsForStopsInIntervalStmt,
+		getActiveRouteIDsForStopsOnDateStmt:       q.getActiveRouteIDsForStopsOnDateStmt,
+		getActiveServiceIDsForDateStmt:            q.getActiveServiceIDsForDateStmt,
+		getActiveStopsStmt:                        q.getActiveStopsStmt,
+		getActiveTripForRouteAtTimeStmt:           q.getActiveTripForRouteAtTimeStmt,
+		getActiveTripsWithNullBlockForRouteStmt:   q.getActiveTripsWithNullBlockForRouteStmt,
+		getAgenciesByIDsStmt:                      q.getAgenciesByIDsStmt,
+		getAgenciesForStopsStmt:                   q.getAgenciesForStopsStmt,
+		getAgencyStmt:                             q.getAgencyStmt,
+		getAgencyForStopStmt:                      q.getAgencyForStopStmt,
+		getAllStopIDsStmt:                         q.getAllStopIDsStmt,
+		getAllTripsForRouteStmt:                   q.getAllTripsForRouteStmt,
+		getArrivalsAndDeparturesForStopStmt:       q.getArrivalsAndDeparturesForStopStmt,
+		getBlockDetailsStmt:                       q.getBlockDetailsStmt,
+		getBlockDetailsForTripStmt:                q.getBlockDetailsForTripStmt,
+		getBlockIDsForStopsStmt:                   q.getBlockIDsForStopsStmt,
+		getBlockStopTimesForTripIDsStmt:           q.getBlockStopTimesForTripIDsStmt,
+		getBlockTripIndexIDsForBlocksStmt:         q.getBlockTripIndexIDsForBlocksStmt,
+		getBlockTripIndexIDsForRouteStmt:          q.getBlockTripIndexIDsForRouteStmt,
+		getBlockTripSequenceStmt:                  q.getBlockTripSequenceStmt,
+		getBlocksForBlockTripIndexIDsStmt:         q.getBlocksForBlockTripIndexIDsStmt,
+		getCalendarByServiceIDStmt:                q.getCalendarByServiceIDStmt,
+		getCalendarDateExceptionsForServiceIDStmt: q.getCalendarDateExceptionsForServiceIDStmt,
+		getFeedEndDateStmt:                        q.getFeedEndDateStmt,
+		getFirstStopOfNextTripInBlockStmt:         q.getFirstStopOfNextTripInBlockStmt,
+		getFrequenciesForTripStmt:                 q.getFrequenciesForTripStmt,
+		getFrequenciesForTripsStmt:                q.getFrequenciesForTripsStmt,
+		getFrequencyTripIDsStmt:                   q.getFrequencyTripIDsStmt,
+		getImportMetadataStmt:                     q.getImportMetadataStmt,
+		getInServiceTripIDsForStopsStmt:           q.getInServiceTripIDsForStopsStmt,
+		getNextAndPreviousTripsInBlockStmt:        q.getNextAndPreviousTripsInBlockStmt,
+		getNextStopInTripStmt:                     q.getNextStopInTripStmt,
+		getProblemReportsByStopStmt:               q.getProblemReportsByStopStmt,
+		getProblemReportsByTripStmt:               q.getProblemReportsByTripStmt,
+		getRouteStmt:                              q.getRouteStmt,
+		getRouteIDsForAgencyStmt:                  q.getRouteIDsForAgencyStmt,
+		getRouteIDsForStopsStmt:                   q.getRouteIDsForStopsStmt,
+		getRouteServiceSpanStmt:                   q.getRouteServiceSpanStmt,
+		getRoutesByIDsStmt:                        q.getRoutesByIDsStmt,
+		getRoutesForAgencyStmt:                    q.getRoutesForAgencyStmt,
+		getRoutesForStopStmt:                      q.getRoutesForStopStmt,
+		getRoutesForStopsStmt:                     q.getRoutesForStopsStmt,
+		getRoutesInBlockTripIndicesStmt:           q.getRoutesInBlockTripIndicesStmt,
+		getScheduleForStopStmt:                    q.getScheduleForStopStmt,
+		getScheduleForStopOnDateStmt:              q.getScheduleForStopOnDateStmt,
+		getShapeByIDStmt:                          q.getShapeByIDStmt,
+		getShapePointWindowStmt:                   q.getShapePointWindowStmt,
+		getShapePointsByIDsStmt:                   q.getShapePointsByIDsStmt,
+		getShapePointsByTripIDStmt:                q.getShapePointsByTripIDStmt,
+		getShapePointsForTripStmt:                 q.getShapePointsForTripStmt,
+		getShapePointsWithDistanceStmt:            q.getShapePointsWithDistanceStmt,
+		getShapesGroupedByTripHeadSignStmt:        q.getShapesGroupedByTripHeadSignStmt,
+		getStopStmt:                               q.getStopStmt,
+		getStopBoundsPerAgencyStmt:                q.getStopBoundsPerAgencyStmt,
+		getStopForAgencyStmt:                      q.getStopForAgencyStmt,
+		getStopIDsForAgencyStmt:                   q.getStopIDsForAgencyStmt,
+		getStopIDsForRouteStmt:                    q.getStopIDsForRouteStmt,
+		getStopIDsForTripStmt:                     q.getStopIDsForTripStmt,
+		getStopIDsForTripIDsStmt:                  q.getStopIDsForTripIDsStmt,
+		getStopTimesForStopInWindowStmt:           q.getStopTimesForStopInWindowStmt,
+		getStopTimesForStopsInWindowStmt:          q.getStopTimesForStopsInWindowStmt,
+		getStopTimesForTripStmt:                   q.getStopTimesForTripStmt,
+		getStopTimesForTripIDsStmt:                q.getStopTimesForTripIDsStmt,
+		getStopsByCodeStmt:                        q.getStopsByCodeStmt,
+		getStopsByIDsStmt:                         q.getStopsByIDsStmt,
+		getStopsForRouteStmt:                      q.getStopsForRouteStmt,
+		getStopsWithShapeContextStmt:              q.getStopsWithShapeContextStmt,
+		getStopsWithShapeContextByIDsStmt:         q.getStopsWithShapeContextByIDsStmt,
+		getStopsWithTripContextStmt:               q.getStopsWithTripContextStmt,
+		getTripStmt:                               q.getTripStmt,
+		getTripIDsForStopsStmt:                    q.getTripIDsForStopsStmt,
+		getTripSpansForBlocksStmt:                 q.getTripSpansForBlocksStmt,
+		getTripTimeBoundsByIDsStmt:                q.getTripTimeBoundsByIDsStmt,
+		getTripsByBlockIDStmt:                     q.getTripsByBlockIDStmt,
+		getTripsByBlockIDOrderedStmt:              q.getTripsByBlockIDOrderedStmt,
+		getTripsByBlockIDsStmt:                    q.getTripsByBlockIDsStmt,
+		getTripsByBlockTripIndexIDsStmt:           q.getTripsByBlockTripIndexIDsStmt,
+		getTripsByIDsStmt:                         q.getTripsByIDsStmt,
+		getTripsByServiceIDStmt:                   q.getTripsByServiceIDStmt,
+		getTripsForRouteInActiveServiceIDsStmt:    q.getTripsForRouteInActiveServiceIDsStmt,
+		listAgenciesStmt:                          q.listAgenciesStmt,
+		listAgencyIdsStmt:                         q.listAgencyIdsStmt,
+		listRoutesStmt:                            q.listRoutesStmt,
+		listStopsStmt:                             q.listStopsStmt,
+		listTripsStmt:                             q.listTripsStmt,
+		listTripsWithLimitStmt:                    q.listTripsWithLimitStmt,
+		shapeHasTripForAgencyStmt:                 q.shapeHasTripForAgencyStmt,
+		updateFeedExpiresAtStmt:                   q.updateFeedExpiresAtStmt,
+		updateImportTimeStmt:                      q.updateImportTimeStmt,
+		updateStopDirectionStmt:                   q.updateStopDirectionStmt,
+		upsertImportMetadataStmt:                  q.upsertImportMetadataStmt,
 	}
 }

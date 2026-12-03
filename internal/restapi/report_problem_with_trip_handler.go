@@ -1,6 +1,8 @@
 package restapi
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -14,7 +16,7 @@ import (
 // and persists it to the database.
 func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.Request) {
 	reqLogger := logging.ForComponent(r.Context(), "problem_reporting")
-	agencyID, tripID, ok := api.extractAndValidateAgencyCodeID(w, r)
+	agencyID, tripID, ok := api.extractAgencyCodeID(w, r, "tripId")
 	if !ok {
 		return
 	}
@@ -24,7 +26,7 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 	// Safety check: Ensure DB is initialized
 	if api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil || api.GtfsManager.GtfsDB.Queries == nil {
 		reqLogger.Error("report problem with trip failed: GTFS DB not initialized")
-		http.Error(w, `{"code":500, "text":"internal server error"}`, http.StatusInternalServerError)
+		api.serverErrorResponse(w, r, errors.New("GTFS DB not initialized"))
 		return
 	}
 
@@ -35,11 +37,17 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 	stopID := query.Get("stopId")
 	code := query.Get("code")
 	userComment := utils.TruncateComment(query.Get("userComment"))
-	userOnVehicle := query.Get("userOnVehicle")
 	userVehicleNumber := query.Get("userVehicleNumber")
-	userLatStr := utils.ValidateNumericParam(query.Get("userLat"))
-	userLonStr := utils.ValidateNumericParam(query.Get("userLon"))
-	userLocationAccuracy := utils.ValidateNumericParam(query.Get("userLocationAccuracy"))
+	var fieldErrors map[string][]string
+	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
+	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
+	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
+	userOnVehicle, fieldErrors := utils.ParseBoolParam(query, "userOnVehicle", false, fieldErrors)
+	fieldErrors = validateUserCoordinates(query, userLat, userLon, fieldErrors)
+	if len(fieldErrors) > 0 {
+		api.validationErrorResponse(w, r, fieldErrors)
+		return
+	}
 
 	// Log the problem report for observability
 	reqLogger.Info("problem_report_received_for_trip",
@@ -50,20 +58,25 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 		"vehicle_id", vehicleID,
 		"stop_id", stopID)
 
+	onVehicleValue := int64(0)
+	if userOnVehicle {
+		onVehicleValue = 1
+	}
+
 	// Store the problem report in the database
 	now := api.Clock.Now().UnixMilli()
 	params := gtfsdb.CreateProblemReportTripParams{
 		TripID:               tripID,
-		ServiceDate:          nulls.String(serviceDate),
-		VehicleID:            nulls.String(vehicleID),
-		StopID:               nulls.String(stopID),
-		Code:                 nulls.String(code),
-		UserComment:          nulls.String(userComment),
-		UserLat:              gtfsdb.ParseNullFloat(userLatStr),
-		UserLon:              gtfsdb.ParseNullFloat(userLonStr),
-		UserLocationAccuracy: gtfsdb.ParseNullFloat(userLocationAccuracy),
-		UserOnVehicle:        gtfsdb.ParseNullBool(userOnVehicle),
-		UserVehicleNumber:    nulls.String(userVehicleNumber),
+		ServiceDate:          nulls.NonEmptyString(serviceDate),
+		VehicleID:            nulls.NonEmptyString(vehicleID),
+		StopID:               nulls.NonEmptyString(stopID),
+		Code:                 nulls.NonEmptyString(code),
+		UserComment:          nulls.NonEmptyString(userComment),
+		UserLat:              nullableReportFloat(userLat, query.Get("userLat")),
+		UserLon:              nullableReportFloat(userLon, query.Get("userLon")),
+		UserLocationAccuracy: nullableReportFloat(userLocationAccuracy, query.Get("userLocationAccuracy")),
+		UserOnVehicle:        sql.NullInt64{Int64: onVehicleValue, Valid: query.Get("userOnVehicle") != ""},
+		UserVehicleNumber:    nulls.NonEmptyString(userVehicleNumber),
 		CreatedAt:            now,
 		SubmittedAt:          now,
 	}
@@ -72,7 +85,7 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 	if err != nil {
 		reqLogger.Error("failed to store problem report", "error", err,
 			"trip_id", tripID)
-		http.Error(w, `{"code":500, "text":"failed to store problem report"}`, http.StatusInternalServerError)
+		api.serverErrorResponse(w, r, err)
 		return
 	}
 
