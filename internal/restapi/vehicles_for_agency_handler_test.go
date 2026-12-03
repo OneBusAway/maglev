@@ -825,7 +825,7 @@ func TestVehiclesForAgencyHandler_TimeParameterInvalid(t *testing.T) {
 
 // TestVehiclesForAgencyHandlerParamValidationPrecedesLookup verifies that format
 // errors are caught before the agency lookup, so an unknown agency with an invalid
-// time parameter returns a field error (400) instead of 404.
+// time parameter returns a field error (400) instead of 200 (empty list).
 func TestVehiclesForAgencyHandlerParamValidationPrecedesLookup(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
