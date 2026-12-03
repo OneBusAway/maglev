@@ -495,7 +495,7 @@ func (api *RestAPI) nearbyStopsForLocation(
 		return nil, err
 	}
 
-	nearbyStops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, bareIDs)
+	nearbyStops, err := utils.QueryInBatches(ctx, bareIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func nearbyCandidateIDs(ctx context.Context, candidates, stops []gtfsdb.Stop) (m
 // timezone instead of the matched stops' fallback.
 func (api *RestAPI) combinedIDsForNearbyStops(ctx context.Context, bareIDs []string, agencies *stopAgencyIndex) (map[string]string, error) {
 	combinedByBare := make(map[string]string, len(bareIDs))
-	agencyRows, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, bareIDs)
+	agencyRows, err := utils.QueryInBatches(ctx, bareIDs, api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops)
 	if err != nil {
 		return nil, err
 	}
@@ -668,11 +668,16 @@ func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.L
 		return nil
 	}
 
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetActiveRouteIDsForStopsInInterval(ctx, gtfsdb.GetActiveRouteIDsForStopsInIntervalParams{
-		StopIds:     ids,
-		ServiceIds:  serviceIDs,
-		IntervalEnd: int64(defaultServiceIntervalEnd),
-	})
+	// service_ids + interval_end are reserved so stop_id batches stay under
+	// SQLite's bind limit when both slices are large.
+	rows, err := utils.QueryInBatchesReserving(ctx, ids, len(serviceIDs)+1,
+		func(ctx context.Context, batch []string) ([]gtfsdb.GetActiveRouteIDsForStopsInIntervalRow, error) {
+			return api.GtfsManager.GtfsDB.Queries.GetActiveRouteIDsForStopsInInterval(ctx, gtfsdb.GetActiveRouteIDsForStopsInIntervalParams{
+				StopIds:     batch,
+				ServiceIds:  serviceIDs,
+				IntervalEnd: int64(defaultServiceIntervalEnd),
+			})
+		})
 	if err != nil {
 		return err
 	}
@@ -722,7 +727,7 @@ func (api *RestAPI) stopsServingRouteTypes(ctx context.Context, stopIDs []string
 		return nil, nil
 	}
 
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDs)
+	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +820,7 @@ func (api *RestAPI) agenciesForStops(ctx context.Context, stops []gtfsdb.Stop) (
 		byStopID[stop.ID] = ""
 	}
 
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, stopIDs)
+	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops)
 	if err != nil {
 		return nil, err
 	}

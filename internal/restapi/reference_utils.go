@@ -607,7 +607,7 @@ func stopModelsByIDs(api *RestAPI, ctx context.Context, agencyID string, stopIDs
 
 	uniqueStopIDs := dedupeStrings(stopIDs)
 
-	stopsDB, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, uniqueStopIDs)
+	stopsDB, err := utils.QueryInBatches(ctx, uniqueStopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -616,7 +616,7 @@ func stopModelsByIDs(api *RestAPI, ctx context.Context, agencyID string, stopIDs
 		stopMap[stop.ID] = stop
 	}
 
-	allRoutes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, uniqueStopIDs)
+	allRoutes, err := utils.QueryInBatches(ctx, uniqueStopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
 	if err != nil {
 		return nil, nil, err
 	}

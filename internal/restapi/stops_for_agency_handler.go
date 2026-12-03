@@ -1,9 +1,12 @@
 package restapi
 
 import (
+	"cmp"
 	"context"
 	"net/http"
+	"slices"
 
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -126,14 +129,17 @@ func (api *RestAPI) buildStopsListForAgency(ctx context.Context, agencyID string
 		return []models.Stop{}, nil
 	}
 
-	// Batch fetch all stops in one query
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+	// Batch fetch all stops
+	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
 	if err != nil {
 		return nil, err
 	}
+	slices.SortFunc(stops, func(a, b gtfsdb.Stop) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 
-	// Batch fetch all route IDs for these stops in one query
-	routeIDsRows, err := api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops(ctx, stopIDs)
+	// Batch fetch all route IDs for these stops
+	routeIDsRows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops)
 	if err != nil {
 		return nil, err
 	}
