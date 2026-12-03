@@ -143,8 +143,13 @@ func TestBatchArrivalEntitiesPastSQLiteLimit(t *testing.T) {
 	assert.Empty(t, tripStops.stopCounts)
 	assert.Len(t, freqs, pastSQLiteLimit)
 
+	// loadStopReferenceData logs query failures and returns empty maps with a
+	// nil error, so an all-synthetic list cannot prove batching worked. Put a
+	// real fixture stop in a later batch and assert it resolves.
+	stopIDs[pastSQLiteLimit-1] = loopStopHubID
 	stopsByID, routesByStop, err := api.loadStopReferenceData(ctx, stopIDs)
 	require.NoError(t, err)
-	assert.Empty(t, stopsByID)
-	assert.Empty(t, routesByStop)
+	require.Contains(t, stopsByID, loopStopHubID)
+	assert.NotEmpty(t, routesByStop[loopStopHubID],
+		"fixture stop in a later batch must still resolve routes")
 }
