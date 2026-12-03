@@ -1055,6 +1055,11 @@ func TestRedactURLError_RedactsRedirectLocation(t *testing.T) {
 			secrets:  []string{"RELATIVE_REDIRECT_SECRET"},
 		},
 		{
+			name:     "malformed relative redirect with fragment",
+			location: "/bad%zz?token=FRAGMENT_REDIRECT_SECRET#section",
+			secrets:  []string{"FRAGMENT_REDIRECT_SECRET"},
+		},
+		{
 			name:     "apostrophe in quoted location",
 			location: "/bad%zz?token='APOSTROPHE_REDIRECT_SECRET",
 			secrets:  []string{"APOSTROPHE_REDIRECT_SECRET"},
