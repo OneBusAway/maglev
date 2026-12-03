@@ -329,6 +329,7 @@ func TestInstrumentedRows_RecordsDurationThroughConsumption(t *testing.T) {
 	const rowDelay = 40 * time.Millisecond
 
 	rows := newInstrumentedRows(
+		context.Background(),
 		&delayedTestRows{delay: rowDelay},
 		"ReadLatencyProbe",
 		"query",
@@ -352,6 +353,34 @@ func TestInstrumentedRows_RecordsDurationThroughConsumption(t *testing.T) {
 
 	require.True(t, ok, "missing read duration")
 	assert.GreaterOrEqual(t, duration, rowDelay)
+	require.Len(t, recorder.durationCalls, 1)
+}
+
+func TestInstrumentedRows_RecordsCancelledContextAsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	recorder := &testQueryMetricsRecorder{}
+	rows := newInstrumentedRows(
+		ctx,
+		&delayedTestRows{},
+		"CancelledRead",
+		"query",
+		recorder,
+		time.Now(),
+	)
+
+	dest := make([]driver.Value, 1)
+	require.NoError(t, rows.Next(dest))
+
+	cancel()
+	// database/sql can close driver rows after context cancellation while the
+	// driver's Close still returns nil. The metric must retain the context error.
+	require.NoError(t, rows.Close())
+
+	assert.True(t, findQueryMetric(recorder.calls, "CancelledRead", "query", true))
+	_, ok := findQueryDuration(recorder.durationCalls, "CancelledRead", "query", true)
+	require.True(t, ok, "cancelled reads should record an error duration")
 	require.Len(t, recorder.durationCalls, 1)
 }
 

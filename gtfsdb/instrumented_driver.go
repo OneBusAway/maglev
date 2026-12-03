@@ -174,7 +174,7 @@ func (c *instrumentedConn) QueryContext(ctx context.Context, query string, args 
 				recordDBOperation(c.recorder, extractQueryName(query), "query", time.Since(start), err)
 				return rows, err
 			}
-			return newInstrumentedRows(rows, extractQueryName(query), "query", c.recorder, start), nil
+			return newInstrumentedRows(ctx, rows, extractQueryName(query), "query", c.recorder, start), nil
 		}
 	}
 	return c.queryPrepared(ctx, query, args, start)
@@ -200,7 +200,7 @@ func (c *instrumentedConn) queryPrepared(ctx context.Context, query string, args
 		recordDBOperation(c.recorder, extractQueryName(query), "query", time.Since(started), err)
 		return rows, err
 	}
-	return &statementRows{instrumentedRows: newInstrumentedRows(rows, extractQueryName(query), "query", c.recorder, started), stmt: stmt}, nil
+	return &statementRows{instrumentedRows: newInstrumentedRows(ctx, rows, extractQueryName(query), "query", c.recorder, started), stmt: stmt}, nil
 }
 
 func (c *instrumentedConn) prepareForExecution(ctx context.Context, query string) (driver.Stmt, error) {
@@ -320,7 +320,7 @@ func (s *instrumentedStmt) Query(args []driver.Value) (driver.Rows, error) {
 		recordDBOperation(s.recorder, s.queryName, "query", time.Since(start), err)
 		return rows, err
 	}
-	return newInstrumentedRows(rows, s.queryName, "query", s.recorder, start), nil
+	return newInstrumentedRows(context.Background(), rows, s.queryName, "query", s.recorder, start), nil
 }
 
 func (s *instrumentedStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -330,7 +330,7 @@ func (s *instrumentedStmt) QueryContext(ctx context.Context, args []driver.Named
 		recordDBOperation(s.recorder, s.queryName, "query", time.Since(start), err)
 		return rows, err
 	}
-	return newInstrumentedRows(rows, s.queryName, "query", s.recorder, start), nil
+	return newInstrumentedRows(ctx, rows, s.queryName, "query", s.recorder, start), nil
 }
 
 func (s *instrumentedStmt) queryUnrecorded(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -380,11 +380,13 @@ func recordDBOperation(recorder DBQueryMetricsRecorder, queryName, op string, du
 // of whether a driver executes the first step in Query or in Rows.Next.
 type instrumentedRows struct {
 	driver.Rows
+	ctx       context.Context
 	queryName string
 	op        string
 	recorder  DBQueryMetricsRecorder
 	started   time.Time
 	once      sync.Once
+	exhausted atomic.Bool
 }
 
 type statementRows struct {
@@ -401,9 +403,10 @@ func (r *statementRows) Close() error {
 	return stmtErr
 }
 
-func newInstrumentedRows(rows driver.Rows, queryName, op string, recorder DBQueryMetricsRecorder, started time.Time) *instrumentedRows {
+func newInstrumentedRows(ctx context.Context, rows driver.Rows, queryName, op string, recorder DBQueryMetricsRecorder, started time.Time) *instrumentedRows {
 	return &instrumentedRows{
 		Rows:      rows,
+		ctx:       ctx,
 		queryName: queryName,
 		op:        op,
 		recorder:  recorder,
@@ -419,13 +422,19 @@ func (r *instrumentedRows) finish(err error) {
 
 func (r *instrumentedRows) Close() error {
 	err := r.Rows.Close()
-	r.finish(err)
+	recordedErr := err
+	if recordedErr == nil && !r.exhausted.Load() && r.ctx != nil {
+		recordedErr = r.ctx.Err()
+	}
+	r.finish(recordedErr)
 	return err
 }
 
 func (r *instrumentedRows) Next(dest []driver.Value) error {
 	err := r.Rows.Next(dest)
-	if err != nil && err != io.EOF {
+	if err == io.EOF {
+		r.exhausted.Store(true)
+	} else if err != nil {
 		r.finish(err)
 	}
 	return err
@@ -442,6 +451,9 @@ func (r *instrumentedRows) NextResultSet() error {
 		return io.EOF
 	}
 	err := rows.NextResultSet()
+	if err == nil {
+		r.exhausted.Store(false)
+	}
 	if err != nil && err != io.EOF {
 		r.finish(err)
 	}
