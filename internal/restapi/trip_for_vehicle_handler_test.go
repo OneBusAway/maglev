@@ -640,10 +640,20 @@ func TestTripForVehicleHandlerWithInvalidParams(t *testing.T) {
 func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
 	api := createTestApiForValidationTests(t)
 	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
-	agency := mustGetAgencies(t, api)[0]
-	knownVehicleID := utils.FormCombinedID(agency.ID, "MOCK_VEHICLE_1")
-	unknownVehicleID := utils.FormCombinedID(agency.ID, "nonesuch")
+	// Add mock vehicle for the "known vehicle" test case
+	trip := mustGetTrip(t, api)
+	const mockVehicleID = "MOCK_VEHICLE_1"
+	combinedRouteID := utils.FormCombinedID(testdata.Raba.ID, trip.RouteID)
+	api.GtfsManager.MockAddAgency(testdata.Raba.ID, "unitrans")
+	api.GtfsManager.MockAddRoute(combinedRouteID, testdata.Raba.ID, combinedRouteID)
+	api.GtfsManager.MockAddVehicle(mockVehicleID, trip.ID, combinedRouteID)
+
+	knownVehicleID := utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+
+	unknownVehicleID := utils.FormCombinedID(testdata.Raba.ID, "invalid")
+	unknownAgencyVehicleID := utils.FormCombinedID("INVALID_AGENCY", "MOCK_VEHICLE_1")
 
 	tests := []struct {
 		name           string
@@ -654,14 +664,14 @@ func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
 	}{
 		{
 			name:           "unknown agency with an invalid serviceDate",
-			vehicleID:      "99_nonesuch",
+			vehicleID:      unknownAgencyVehicleID,
 			query:          "serviceDate=invalid",
 			expectedStatus: http.StatusBadRequest,
 			expectFieldKey: "serviceDate",
 		},
 		{
 			name:           "unknown agency with an invalid time",
-			vehicleID:      "99_nonesuch",
+			vehicleID:      unknownAgencyVehicleID,
 			query:          "time=invalid",
 			expectedStatus: http.StatusBadRequest,
 			expectFieldKey: "time",
@@ -681,21 +691,21 @@ func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
 		},
 		{
 			name:           "unknown agency with invalid includeStatus",
-			vehicleID:      "99_nope",
+			vehicleID:      unknownAgencyVehicleID,
 			query:          "includeStatus=invalid",
 			expectedStatus: http.StatusBadRequest,
 			expectFieldKey: "includeStatus",
 		},
 		{
 			name:           "unknown agency with invalid includeSchedule",
-			vehicleID:      "99_nope",
+			vehicleID:      unknownAgencyVehicleID,
 			query:          "includeSchedule=invalid",
 			expectedStatus: http.StatusBadRequest,
 			expectFieldKey: "includeSchedule",
 		},
 		{
 			name:           "unknown agency with invalid includeTrip",
-			vehicleID:      "99_nope",
+			vehicleID:      unknownAgencyVehicleID,
 			query:          "includeTrip=invalid",
 			expectedStatus: http.StatusBadRequest,
 			expectFieldKey: "includeTrip",
