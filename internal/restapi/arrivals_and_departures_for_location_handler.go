@@ -97,10 +97,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		return
 	}
 
-	// Nearest stop first, then the shared best-arrival comparison. Neither needs
-	// trip status.
-	distances := stopDistances(stops, agencies, params.Location)
-	sortStatusPendingArrivals(pending.Arrivals, distances)
+	sortStatusPendingArrivals(pending.Arrivals, stops)
 	arrivals := make([]models.ArrivalAndDeparture, len(pending.Arrivals))
 	for i := range pending.Arrivals {
 		arrivals[i] = pending.Arrivals[i].arrival
@@ -751,28 +748,21 @@ func sortStopsByDistance(stops []gtfsdb.Stop, loc *internalgtfs.LocationParams) 
 	})
 }
 
-// sortStatusPendingArrivals orders arrivals before trip status is built.
-// Nearest stop first, then compareBestArrival within a stop. The pending
-// slice and the copied arrivals must stay aligned so finishArrivalTripStatus
-// attaches status to the right row.
-func sortStatusPendingArrivals(arrivals []statusPendingArrival, distances map[string]float64) {
+// sortStatusPendingArrivals groups arrivals in the order of the sorted stops
+// and orders each group by best arrival time. Sorting before copying the response
+// rows keeps their trip status inputs aligned.
+func sortStatusPendingArrivals(arrivals []statusPendingArrival, sortedStops []gtfsdb.Stop) {
+	stopRank := make(map[string]int, len(sortedStops))
+	for i, stop := range sortedStops {
+		stopRank[stop.ID] = i
+	}
+
 	slices.SortStableFunc(arrivals, func(a, b statusPendingArrival) int {
-		if d := distances[a.arrival.StopID] - distances[b.arrival.StopID]; d != 0 {
-			return cmp.Compare(d, 0)
+		if order := cmp.Compare(stopRank[a.input.stopCode], stopRank[b.input.stopCode]); order != 0 {
+			return order
 		}
 		return compareBestArrival(a.arrival, b.arrival)
 	})
-}
-
-// stopDistances maps each matched stop's combined ID to its distance from the
-// search centre, so arrivals sort by how near their stop is.
-func stopDistances(stops []gtfsdb.Stop, agencies *stopAgencyIndex, loc *internalgtfs.LocationParams) map[string]float64 {
-	distances := make(map[string]float64, len(stops))
-	for _, stop := range stops {
-		combined := utils.FormCombinedID(agencies.agencyIDFor(stop.ID), stop.ID)
-		distances[combined] = utils.Distance(loc.Lat, loc.Lon, stop.Lat, stop.Lon)
-	}
-	return distances
 }
 
 // truncateSlice trims items to maxCount, reporting whether anything was dropped
