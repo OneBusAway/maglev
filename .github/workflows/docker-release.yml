@@ -51,12 +51,6 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve release commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/tags/${{ github.event.release.tag_name }}
-          persist-credentials: false
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -67,8 +61,10 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Promote existing image
+        env:
+          RELEASE_COMMIT: ${{ github.sha }}
         run: |
-          commit=$(git rev-parse 'HEAD^{commit}')
+          commit="$RELEASE_COMMIT"
           # Resolve the mutable SHA tag once; a missing build fails rather than rebuilding.
           if ! digest=$(docker buildx imagetools inspect "$IMAGE:sha-$commit" --format '{{.Manifest.Digest}}' 2> "$RUNNER_TEMP/source-inspect.err"); then
             tee < "$RUNNER_TEMP/source-inspect.err" >&2
