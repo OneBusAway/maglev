@@ -67,6 +67,15 @@ type tripStatusInput struct {
 	currentTime time.Time
 }
 
+// isFlexOnlyTrip reports whether the static data holds this trip with no
+// timed stop_times. A NULL cached min_arrival_time is the same test the timed
+// queries use. A trip missing from the static data, such as a GTFS-RT ADDED
+// trip, is not flex-only.
+func (api *RestAPI) isFlexOnlyTrip(ctx context.Context, tripID string) bool {
+	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	return err == nil && !trip.MinArrivalTime.Valid
+}
+
 // BuildTripStatus builds a TripStatus for the given trip.
 //
 // Pass a non-nil vehicle when it is already known (e.g. DUPLICATED trips, or when
@@ -153,9 +162,12 @@ func (api *RestAPI) buildTripStatusForVehicle(
 		return status, extras, nil
 	}
 
-	scheduleDeviation := api.applyBlockDeviation(ctx, status, extras, input)
+	stopTimes, stopTimesErr := api.statusStopTimes(ctx, input.dbTripID)
+	if stopTimesErr == nil && len(stopTimes) == 0 && api.isFlexOnlyTrip(ctx, input.dbTripID) {
+		return flexOnlyTripStatus(status, vehicle, currentTime), extras, nil
+	}
 
-	stopTimes := api.statusStopTimes(ctx, input.dbTripID)
+	scheduleDeviation := api.applyBlockDeviation(ctx, status, extras, input)
 	api.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
 
 	shapeRows := api.statusShapeRows(ctx, input.dbTripID)
@@ -310,16 +322,30 @@ func (api *RestAPI) statusRecordUpdates(ctx context.Context, input tripStatusInp
 	return updates
 }
 
+// flexOnlyTripStatus finishes the status of a trip with no timed stop_times.
+// With no timed stops there is no schedule to measure against, so the status
+// carries only what the vehicle reports (identity, position, orientation,
+// occupancy) and no stop or deviation fields. Without a vehicle there is
+// nothing to report, and the result is nil.
+func flexOnlyTripStatus(status *models.TripStatus, vehicle *gtfs.Vehicle, currentTime time.Time) *models.TripStatus {
+	if vehicle == nil {
+		return nil
+	}
+	status.SetPredicted(!defaultStaleDetector.Check(vehicle, currentTime))
+	return status
+}
+
 // statusStopTimes returns the trip's stop times. A failed query logs and returns
-// none, so the status falls back to what it can report without them.
-func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) []gtfsdb.StopTime {
+// the error with no stop times, so the status falls back to what it can report
+// without them.
+func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) ([]gtfsdb.StopTime, error) {
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get stop times",
 			slog.String("trip_id", dbTripID),
 			slog.String("error", err.Error()))
 	}
-	return stopTimes
+	return stopTimes, err
 }
 
 // statusShapeRows returns the trip's shape points. A failed query logs and
@@ -670,6 +696,15 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
 	if err != nil {
 		return nil, err
+	}
+
+	// A flex-only trip has no timed records: no stops to project, no block
+	// neighbours to resolve. Return the empty schedule the wiki specifies.
+	if len(stopTimes) == 0 {
+		return &models.Schedule{
+			StopTimes: []models.StopTime{},
+			TimeZone:  loc.String(),
+		}, nil
 	}
 
 	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)

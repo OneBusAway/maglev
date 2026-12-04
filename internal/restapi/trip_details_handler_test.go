@@ -392,17 +392,17 @@ func TestTripDetailsHandlerVehicleFilterMatchesBlockInstance(t *testing.T) {
 		"other-shift-trip,10:08:00,10:08:00,tfr-stop2,2\n"
 
 	tests := []struct {
-		name          string
-		tripID        string
-		filter        string
-		serviceDate   string
-		omitStatus    bool
-		competingBus  bool
-		namedUpdate   bool
-		recordAge     time.Duration
-		missingBounds bool
-		relationship  gtfs.TripScheduleRelationship
-		wantCode      int
+		name             string
+		tripID           string
+		filter           string
+		serviceDate      string
+		omitStatus       bool
+		competingBus     bool
+		namedUpdate      bool
+		recordAge        time.Duration
+		untimedBlockTrip bool
+		relationship     gtfs.TripScheduleRelationship
+		wantCode         int
 	}{
 		{name: "previous trip without filter", tripID: previousTrip, serviceDate: serviceDay, wantCode: http.StatusOK},
 		{name: "previous trip with returned vehicle", tripID: previousTrip, filter: busID, serviceDate: serviceDay, wantCode: http.StatusOK},
@@ -418,7 +418,7 @@ func TestTripDetailsHandlerVehicleFilterMatchesBlockInstance(t *testing.T) {
 		{name: "overlapping shift in same block", tripID: "other-shift-trip", filter: busID, serviceDate: serviceDay, wantCode: http.StatusNotFound},
 		{name: "different service date", tripID: previousTrip, filter: busID, serviceDate: "2025-06-13", wantCode: http.StatusNotFound},
 		{name: "added trip runs its own schedule", tripID: previousTrip, filter: busID, serviceDate: serviceDay, relationship: gtfsrt.TripDescriptor_ADDED, wantCode: http.StatusNotFound},
-		{name: "shift cannot be resolved with missing trip bounds", tripID: previousTrip, filter: busID, serviceDate: serviceDay, missingBounds: true, wantCode: http.StatusNotFound},
+		{name: "trip without timed stop times stays out of the shift", tripID: previousTrip, filter: busID, serviceDate: serviceDay, untimedBlockTrip: true, wantCode: http.StatusOK},
 		{name: "unknown vehicle", tripID: previousTrip, filter: "unknown", serviceDate: serviceDay, wantCode: http.StatusNotFound},
 	}
 	for _, tt := range tests {
@@ -456,7 +456,7 @@ func TestTripDetailsHandlerVehicleFilterMatchesBlockInstance(t *testing.T) {
 					Timestamp: &recordTime,
 				})
 			}
-			if tt.missingBounds {
+			if tt.untimedBlockTrip {
 				_, err := api.GtfsManager.GtfsDB.Queries.CreateTrip(context.Background(), gtfsdb.CreateTripParams{
 					ID: "no-stop-times", RouteID: tripsForRouteRouteID, ServiceID: "tfr-svc", BlockID: nulls.String("tfr-seq-block"),
 				})

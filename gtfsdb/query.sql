@@ -480,6 +480,8 @@ WHERE
 SELECT DISTINCT *
 FROM trips t
 WHERE t.route_id = @route_id
+  -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+  AND t.min_arrival_time IS NOT NULL
 ORDER BY t.direction_id, t.trip_headsign;
 
 -- name: GetStopIDsForTrip :many
@@ -499,6 +501,8 @@ FROM shapes s
     WHERE route_id = @route_id
       AND trip_headsign = @trip_headsign
       AND shape_id IS NOT NULL
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
     ORDER BY id
     LIMIT 1
 ) t ON s.shape_id = t.shape_id
@@ -531,6 +535,8 @@ SELECT DISTINCT *
 FROM trips t
 WHERE t.route_id = @route_id
   AND t.service_id IN (sqlc.slice(('service_ids')))
+  -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+  AND t.min_arrival_time IS NOT NULL
 ORDER BY t.direction_id, t.trip_headsign;
 
 -- name: GetScheduleForStop :many
@@ -789,7 +795,9 @@ SELECT
 FROM
     trips
 WHERE
-    block_id = ?;
+    block_id = ?
+    -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+    AND min_arrival_time IS NOT NULL;
 
 -- name: GetCalendarByServiceID :one
 SELECT
@@ -1018,6 +1026,8 @@ FROM
 WHERE
     t.block_id IN (sqlc.slice('block_ids'))
     AND t.service_id IN (sqlc.slice('service_ids'))
+    -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+    AND t.min_arrival_time IS NOT NULL
 ORDER BY
     t.block_id ASC,
     t.min_arrival_time ASC;
@@ -1400,6 +1410,8 @@ SELECT
 FROM trips t
 WHERE t.block_id IN (sqlc.slice('block_ids'))
   AND t.service_id IN (sqlc.slice('service_ids'))
+  -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+  AND t.min_arrival_time IS NOT NULL
 ORDER BY t.block_id, t.min_arrival_time, t.id;
 
 -- Problem Report Queries
@@ -1463,6 +1475,8 @@ WITH svc AS (
     SELECT DISTINCT service_id
     FROM trips
     WHERE route_id = sqlc.arg(route_id)
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
 )
 SELECT
     COALESCE(CAST(MIN(first_date) AS TEXT), '') AS first_date,
@@ -1486,6 +1500,8 @@ WITH BlockTrips AS (
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
 )
 SELECT seq FROM BlockTrips WHERE id = @trip_id;
 
@@ -1499,6 +1515,8 @@ WITH NavTrips AS (
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
+      -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+      AND min_arrival_time IS NOT NULL
 )
 SELECT prev_trip_id, next_trip_id
 FROM NavTrips
@@ -1514,6 +1532,8 @@ WHERE st.trip_id = (
         FROM trips
         WHERE block_id = @block_id
           AND service_id IN (sqlc.slice('service_ids'))
+          -- min_arrival_time IS NULL exactly for flex-only trips (no timed stop_times).
+          AND min_arrival_time IS NOT NULL
     ) WHERE id = @trip_id
 )
 ORDER BY st.stop_sequence ASC
