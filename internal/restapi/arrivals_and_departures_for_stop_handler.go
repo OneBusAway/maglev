@@ -129,9 +129,11 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	// Sort after the arrivals are built so predicted times are already filled in.
 	sortArrivalsByBestTime(result.Arrivals)
 
-	// A route can serve this stop and still have every arrival fall outside
-	// the window. Those route alerts belong on the entry anyway.
-	if err := api.addRouteAlertsForStops(ctx, []string{stopCode}, acc.situations); err != nil {
+	// Entry situations stay separate from arrival-carried ones (location does
+	// the same). Java's entry list is the stop's own alerts plus alerts for
+	// routes serving it — not trip / route+stop / trip+stop refs from arrivals.
+	entrySituations := newSituationCollector()
+	if err := api.addRouteAlertsForStops(ctx, []string{stopCode}, entrySituations); err != nil {
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
 		return
 	}
@@ -161,7 +163,7 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		return
 	}
 
-	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, stopCode, stopAgencyID)
+	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID)
 	response := models.NewArrivalsAndDepartureResponse(result.Arrivals, *references, nearbyStopIDs, topLevelSituationIDs, stopID, api.Clock)
 	api.sendResponse(w, r, response)
 }
@@ -174,14 +176,17 @@ func addNearbyStopRefs(acc *arrivalsAccumulator, bareNearbyStopIDs []string) {
 	}
 }
 
-// addStopSituations records the stop's own and agency-wide alerts, adds every
-// collected situation to references, and returns their IDs for the entry.
-// The list covers every alert reachable from this stop, whether it was matched
-// through an arrival's trip, a route serving the stop, or the stop itself.
-func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, stopCode, stopAgencyID string) []string {
-	acc.situations.add(api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID), api.GtfsManager.FirstStaticAgencyID())
-	references.Situations = append(references.Situations, api.situationReferences(ctx, acc.situations.refs)...)
-	return situationIDsFromRefs(acc.situations.refs)
+// addStopSituations records the stop's own and agency-wide alerts onto
+// entrySituations, merges those with arrival-carried refs into
+// references.situations, and returns only the entry IDs (stop + serving-route).
+// Arrival situationIds still resolve because their refs stay in acc.situations.
+func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, entrySituations *situationCollector, stopCode, stopAgencyID string) []string {
+	entrySituations.add(api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID), api.GtfsManager.FirstStaticAgencyID())
+	refSituations := newSituationCollector()
+	refSituations.addRefs(entrySituations.refs)
+	refSituations.addRefs(acc.situations.refs)
+	references.Situations = append(references.Situations, api.situationReferences(ctx, refSituations.refs)...)
+	return situationIDsFromRefs(entrySituations.refs)
 }
 
 // getNearbyStopIDs returns the combined IDs and bare IDs of the other stops within 100m,
