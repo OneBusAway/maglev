@@ -5596,6 +5596,7 @@ FROM
 WHERE
     t.block_id IN (/*SLICE:block_ids*/?)
     AND t.service_id IN (/*SLICE:service_ids*/?)
+    AND t.min_arrival_time IS NOT NULL
 ORDER BY
     t.block_id ASC,
     t.min_arrival_time ASC
@@ -5616,6 +5617,8 @@ type GetTripSpansForBlocksRow struct {
 // Every trip's scheduled span in the given blocks, ordered so the caller can
 // walk one block's trips at a time to test the block's whole span against a
 // window and pick an anchor trip within it -- see inServiceTripIDs.
+// Trips with only flex records have no stop_times and so no span; they would
+// sort first and stop the caller from anchoring their block.
 func (q *Queries) GetTripSpansForBlocks(ctx context.Context, arg GetTripSpansForBlocksParams) ([]GetTripSpansForBlocksRow, error) {
 	query := getTripSpansForBlocks
 	var queryParams []interface{}
