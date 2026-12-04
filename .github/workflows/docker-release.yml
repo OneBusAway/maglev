@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: dockerhub-maglev-release
+  group: dockerhub-maglev-release-${{ github.event.release.tag_name }}
   cancel-in-progress: false
 
 env:
