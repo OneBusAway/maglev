@@ -2,14 +2,11 @@ package restapi
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
@@ -41,13 +38,59 @@ func (api *RestAPI) BuildRouteReferences(ctx context.Context, agencyID string, s
 		return []models.Route{}, nil
 	}
 
-	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, originalRouteIDs)
+	routes, err := utils.QueryInBatches(ctx, originalRouteIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
 	if err != nil {
 		return nil, err
 	}
 
+	// The query orders each batch by ID. Preserve that ordering across batches.
+	if len(originalRouteIDs) > utils.IDsPerBatchedQuery {
+		slices.SortFunc(routes, func(a, b gtfsdb.Route) int { return strings.Compare(a.ID, b.ID) })
+	}
 	filteredRoutes := filterRoutesByExpectedCombinedID(routes, expectedCombinedIDs, agencyID)
 	return buildRouteModels(ctx, agencyID, filteredRoutes)
+}
+
+// candidateRouteIDs returns all possible bare route IDs for a route ID string,
+// including every underscore-separated suffix and the full string itself.
+func candidateRouteIDs(routeID string) []string {
+	parts := strings.Split(routeID, "_")
+	candidates := make([]string, 0, len(parts))
+	for i := 1; i < len(parts); i++ {
+		bareID := strings.Join(parts[i:], "_")
+		if !slices.Contains(candidates, bareID) {
+			candidates = append(candidates, bareID)
+		}
+	}
+	if !slices.Contains(candidates, routeID) {
+		candidates = append(candidates, routeID)
+	}
+	return candidates
+}
+
+// recordRouteCandidates records routeID and its agency-qualified variant into
+// expectedCombinedIDs, and appends previously unseen bare candidates to
+// candidateIDs using seen for deduplication.
+func recordRouteCandidates(
+	routeID, agencyID string,
+	expectedCombinedIDs map[string]bool,
+	seen map[string]bool,
+	candidateIDs []string,
+) []string {
+	if routeID == "" {
+		return candidateIDs
+	}
+	expectedCombinedIDs[routeID] = true
+	if !strings.Contains(routeID, "_") && agencyID != "" {
+		expectedCombinedIDs[utils.FormCombinedID(agencyID, routeID)] = true
+	}
+	for _, candID := range candidateRouteIDs(routeID) {
+		if !seen[candID] {
+			seen[candID] = true
+			candidateIDs = append(candidateIDs, candID)
+		}
+	}
+	return candidateIDs
 }
 
 // expectedRouteIDsForStops walks every stop's StaticRouteIDs and returns the
@@ -65,18 +108,7 @@ func expectedRouteIDsForStops(ctx context.Context, stops []models.Stop, agencyID
 		}
 
 		for _, routeID := range stop.StaticRouteIDs {
-			routeAgencyID, originalRouteID, err := utils.ExtractAgencyIDAndCodeID(routeID)
-			if err != nil {
-				originalRouteID = routeID
-				routeAgencyID = agencyID
-			}
-
-			expectedCombinedIDs[utils.FormCombinedID(routeAgencyID, originalRouteID)] = true
-
-			if !routeIDSet[originalRouteID] {
-				routeIDSet[originalRouteID] = true
-				originalRouteIDs = append(originalRouteIDs, originalRouteID)
-			}
+			originalRouteIDs = recordRouteCandidates(routeID, agencyID, expectedCombinedIDs, routeIDSet, originalRouteIDs)
 		}
 	}
 
@@ -218,6 +250,23 @@ func scheduleLinkedTripIDs(schedule *models.Schedule) []string {
 	return linked
 }
 
+// tripRouteCandidates collects expected combined route IDs and bare route ID
+// candidates for trips whose route is not already present in references.Routes.
+func tripRouteCandidates(trips []models.Trip, present map[string]bool, requestAgencyID string) (map[string]bool, []string) {
+	expectedCombinedIDs := make(map[string]bool)
+	candidateSet := make(map[string]bool)
+	candidateIDs := make([]string, 0)
+
+	for _, trip := range trips {
+		if trip.RouteID == "" || present[trip.RouteID] {
+			continue
+		}
+		candidateIDs = recordRouteCandidates(trip.RouteID, requestAgencyID, expectedCombinedIDs, candidateSet, candidateIDs)
+	}
+
+	return expectedCombinedIDs, candidateIDs
+}
+
 // appendTripRouteReferences adds the route of every referenced trip whose routeId
 // is not already in references.routes, plus that route's agency when it is not
 // requestAgencyID. A route that no longer exists costs the reference, not the
@@ -228,26 +277,29 @@ func (api *RestAPI) appendTripRouteReferences(ctx context.Context, references *m
 		present[route.ID] = true
 	}
 
-	for _, trip := range references.Trips {
-		if trip.RouteID == "" || present[trip.RouteID] {
-			continue
-		}
-		_, routeID, err := utils.ExtractAgencyIDAndCodeID(trip.RouteID)
-		if err != nil {
-			continue
-		}
+	expectedCombinedIDs, candidateIDs := tripRouteCandidates(references.Trips, present, requestAgencyID)
+	if len(candidateIDs) == 0 {
+		return nil
+	}
 
-		route, err := api.routeReferenceByID(ctx, routeID)
-		if errors.Is(err, sql.ErrNoRows) {
+	routes, err := utils.QueryInBatches(ctx, candidateIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+	if err != nil {
+		return err
+	}
+
+	filteredRoutes := filterRoutesByExpectedCombinedID(routes, expectedCombinedIDs, requestAgencyID)
+	routeModels, err := buildRouteModels(ctx, requestAgencyID, filteredRoutes)
+	if err != nil {
+		return err
+	}
+
+	for _, routeModel := range routeModels {
+		if present[routeModel.ID] {
 			continue
 		}
-		if err != nil {
-			return err
-		}
-
-		present[route.ID] = true
-		references.Routes = append(references.Routes, route)
-		api.appendRouteAgencyReference(ctx, references, route.AgencyID, requestAgencyID)
+		present[routeModel.ID] = true
+		references.Routes = append(references.Routes, routeModel)
+		api.appendRouteAgencyReference(ctx, references, routeModel.AgencyID, requestAgencyID)
 	}
 
 	return nil
@@ -382,187 +434,29 @@ func agencyReferencesForStops(agencyRows []gtfsdb.GetAgenciesForStopsRow) []mode
 // BuildSituationReferences converts GTFS-RT alerts into situation models,
 // prefixing route, stop, and trip IDs in allAffects with their agency from
 // the database, and emitting Java-parity consequence entries.
-func (api *RestAPI) BuildSituationReferences(ctx context.Context, alerts []gtfs.Alert) []models.Situation {
+func (api *RestAPI) BuildSituationReferences(ctx context.Context, alerts []internalgtfs.FeedAlert) []models.Situation {
+	agencies := api.loadSituationAgencies(ctx, alerts)
 	situations := make([]models.Situation, 0, len(alerts))
-
-	// Pre-collect candidate IDs for batch database lookup to avoid N+1 queries.
-	var routeCandidateIDs []string
-	var stopCandidateIDs []string
-	var tripCandidateIDs []string
-
 	for _, alert := range alerts {
-		for _, entity := range alert.InformedEntities {
-			routeID, stopID, tripID := extractRawEntityIDs(entity)
-
-			if routeID != "" {
-				routeCandidateIDs = append(routeCandidateIDs, routeID)
-				if parts := strings.SplitN(routeID, "_", 2); len(parts) == 2 {
-					routeCandidateIDs = append(routeCandidateIDs, parts[1])
-				}
-			}
-			if stopID != "" {
-				stopCandidateIDs = append(stopCandidateIDs, stopID)
-				if parts := strings.SplitN(stopID, "_", 2); len(parts) == 2 {
-					stopCandidateIDs = append(stopCandidateIDs, parts[1])
-				}
-			}
-			if tripID != "" {
-				tripCandidateIDs = append(tripCandidateIDs, tripID)
-				if parts := strings.SplitN(tripID, "_", 2); len(parts) == 2 {
-					tripCandidateIDs = append(tripCandidateIDs, parts[1])
-				}
-			}
-		}
+		situations = append(situations, buildSituationReference(alert, agencies))
 	}
-
-	knownAgencies := make(map[string]struct{})
-	routeAgencyMap := make(map[string]string)
-	stopAgencyMap := make(map[string]string)
-	tripAgencyMap := make(map[string]string)
-
-	if api != nil && api.Application != nil && api.GtfsManager != nil && api.GtfsManager.GtfsDB != nil && api.GtfsManager.GtfsDB.Queries != nil {
-		if agencyIDs, err := api.GtfsManager.GtfsDB.Queries.ListAgencyIds(ctx); err == nil {
-			for _, id := range agencyIDs {
-				knownAgencies[id] = struct{}{}
-			}
-		}
-
-		if len(routeCandidateIDs) > 0 {
-			slices.Sort(routeCandidateIDs)
-			uniqueRouteIDs := slices.Compact(routeCandidateIDs)
-			if routes, err := utils.QueryInBatches(ctx, uniqueRouteIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs); err == nil {
-				for _, r := range routes {
-					routeAgencyMap[r.ID] = r.AgencyID
-				}
-			}
-		}
-
-		if len(stopCandidateIDs) > 0 {
-			slices.Sort(stopCandidateIDs)
-			uniqueStopIDs := slices.Compact(stopCandidateIDs)
-			if stopRows, err := utils.QueryInBatches(ctx, uniqueStopIDs, api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops); err == nil {
-				for _, row := range stopRows {
-					if _, exists := stopAgencyMap[row.StopID]; !exists {
-						stopAgencyMap[row.StopID] = row.ID
-					}
-				}
-			}
-		}
-
-		if len(tripCandidateIDs) > 0 {
-			slices.Sort(tripCandidateIDs)
-			uniqueTripIDs := slices.Compact(tripCandidateIDs)
-			if trips, err := utils.QueryInBatches(ctx, uniqueTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs); err == nil {
-				var missingRouteIDs []string
-				for _, t := range trips {
-					if agency, ok := routeAgencyMap[t.RouteID]; ok {
-						tripAgencyMap[t.ID] = agency
-					} else {
-						missingRouteIDs = append(missingRouteIDs, t.RouteID)
-					}
-				}
-				if len(missingRouteIDs) > 0 {
-					slices.Sort(missingRouteIDs)
-					uniqueMissing := slices.Compact(missingRouteIDs)
-					if extraRoutes, err := utils.QueryInBatches(ctx, uniqueMissing, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs); err == nil {
-						for _, r := range extraRoutes {
-							routeAgencyMap[r.ID] = r.AgencyID
-						}
-						for _, t := range trips {
-							if agency, ok := routeAgencyMap[t.RouteID]; ok {
-								tripAgencyMap[t.ID] = agency
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	for _, alert := range alerts {
-		consequences := make([]models.SituationConsequence, 0)
-		if alertHasEffect(alert.Effect) {
-			consequences = append(consequences, models.SituationConsequence{
-				Condition: "",
-				ConditionDetails: &models.SituationConditionDetails{
-					DiversionPath:    models.Polyline{},
-					DiversionStopIDs: []string{},
-				},
-			})
-		}
-
-		situation := models.Situation{
-			ID:                 alert.ID,
-			CreationTime:       models.NewModelTime(time.Time{}),
-			ActiveWindows:      make([]models.ActiveWindow, 0, len(alert.ActivePeriods)),
-			AllAffects:         make([]models.AffectedEntity, 0, len(alert.InformedEntities)),
-			ConsequenceMessage: "",
-			Consequences:       consequences,
-			PublicationWindows: []any{},
-			Reason:             mapAlertCauseToReason(alert.Cause),
-			Severity:           mapAlertEffectToSeverity(alert.Effect),
-		}
-
-		for _, period := range alert.ActivePeriods {
-			window := models.ActiveWindow{}
-			if period.StartsAt != nil {
-				window.From = period.StartsAt.UnixMilli()
-			}
-			if period.EndsAt != nil {
-				window.To = period.EndsAt.UnixMilli()
-			}
-			situation.ActiveWindows = append(situation.ActiveWindows, window)
-		}
-
-		for _, entity := range alert.InformedEntities {
-			rawRouteID, rawStopID, rawTripID := extractRawEntityIDs(entity)
-
-			fallbackAgency := getStringValue(entity.AgencyID)
-			if fallbackAgency == "" {
-				fallbackAgency = agencyIDForAlert(alert, "")
-			}
-
-			routeID := qualifyEntityID(rawRouteID, fallbackAgency, routeAgencyMap, knownAgencies)
-			stopID := qualifyEntityID(rawStopID, fallbackAgency, stopAgencyMap, knownAgencies)
-			tripID := qualifyEntityID(rawTripID, fallbackAgency, tripAgencyMap, knownAgencies)
-
-			affectedEntity := models.AffectedEntity{
-				AgencyID:      getStringValue(entity.AgencyID),
-				ApplicationID: "",
-				DirectionID:   entity.DirectionID.String(),
-				RouteID:       routeID,
-				StopID:        stopID,
-				TripID:        tripID,
-			}
-
-			situation.AllAffects = append(situation.AllAffects, affectedEntity)
-		}
-
-		if len(alert.Header) > 0 && alert.Header[0].Text != "" {
-			situation.Summary = &models.TranslatedString{
-				Value: alert.Header[0].Text,
-				Lang:  alert.Header[0].Language,
-			}
-		}
-
-		if len(alert.Description) > 0 && alert.Description[0].Text != "" {
-			situation.Description = &models.TranslatedString{
-				Value: alert.Description[0].Text,
-				Lang:  alert.Description[0].Language,
-			}
-		}
-
-		if len(alert.URL) > 0 && alert.URL[0].Text != "" {
-			situation.URL = &models.TranslatedString{
-				Value: alert.URL[0].Text,
-				Lang:  alert.URL[0].Language,
-			}
-		}
-
-		situations = append(situations, situation)
-	}
-
 	return situations
+}
+
+// entityFallbackAgency returns the agency an unknown entity ID gets qualified
+// with: the publishing feed's first configured agency, then the entity's own
+// declared agency (a declared difference from Java, see the PR description),
+// then firstStaticAgencyID. Keeping the chain here keeps
+// BuildSituationReferences at its pre-existing cognitive complexity.
+func entityFallbackAgency(alert internalgtfs.FeedAlert, entity gtfs.AlertInformedEntity, firstStaticAgencyID string) string {
+	fallbackAgency := alert.FeedAgencyID
+	if fallbackAgency == "" {
+		fallbackAgency = getStringValue(entity.AgencyID)
+	}
+	if fallbackAgency == "" {
+		fallbackAgency = firstStaticAgencyID
+	}
+	return fallbackAgency
 }
 
 // qualifyEntityID formats an entity identifier with its owning agency ID.
@@ -746,16 +640,22 @@ func stopModelsByIDs(api *RestAPI, ctx context.Context, agencyID string, stopIDs
 // Each added record carries its own route list. The route rows are returned
 // so callers can add them to references.routes.
 func (api *RestAPI) missingParentStops(ctx context.Context, stops []models.Stop) ([]models.Stop, []gtfsdb.GetRoutesForStopsRow, error) {
+	return api.missingParentStopsWithAgencies(ctx, stops, nil)
+}
+
+// agenciesByReferenceID is a request-local map of known stop namespaces.
+// When present, carry each fetched parent's namespace into the next lookup.
+func (api *RestAPI) missingParentStopsWithAgencies(ctx context.Context, stops []models.Stop, agenciesByReferenceID map[string]string) ([]models.Stop, []gtfsdb.GetRoutesForStopsRow, error) {
 	seen := seenStopIDs(stops)
 	var added []models.Stop
 	var parentRoutes []gtfsdb.GetRoutesForStopsRow
 	pending := stops
 	for len(pending) > 0 {
-		byAgency := parentIDsByAgency(pending, seen)
+		byAgency := parentIDsByAgency(pending, seen, agenciesByReferenceID)
 		if len(byAgency) == 0 {
 			break
 		}
-		next, routes, err := api.fetchParentStops(ctx, byAgency)
+		next, routes, err := api.fetchParentStops(ctx, byAgency, agenciesByReferenceID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -778,7 +678,7 @@ func seenStopIDs(stops []models.Stop) map[string]struct{} {
 
 // parentIDsByAgency groups parent station IDs that still need a record.
 // A parent is marked seen even when it cannot be parsed, so a bad ID is not retried.
-func parentIDsByAgency(stops []models.Stop, seen map[string]struct{}) map[string][]string {
+func parentIDsByAgency(stops []models.Stop, seen map[string]struct{}, agenciesByReferenceID map[string]string) map[string][]string {
 	byAgency := make(map[string][]string)
 	for _, stop := range stops {
 		if stop.Parent == "" {
@@ -788,8 +688,14 @@ func parentIDsByAgency(stops []models.Stop, seen map[string]struct{}) map[string
 			continue
 		}
 		seen[stop.Parent] = struct{}{}
-		agencyID, rawID, err := utils.ExtractAgencyIDAndCodeID(stop.Parent)
-		if err != nil || agencyID == "" || rawID == "" {
+		agencyID := agenciesByReferenceID[stop.ID]
+		var rawID string
+		if agencyID == "" {
+			agencyID, rawID, _ = utils.ExtractAgencyIDAndCodeID(stop.Parent)
+		} else {
+			rawID = extractBareEntityID(stop.Parent, agencyID)
+		}
+		if agencyID == "" || rawID == "" {
 			continue
 		}
 		byAgency[agencyID] = append(byAgency[agencyID], rawID)
@@ -797,13 +703,20 @@ func parentIDsByAgency(stops []models.Stop, seen map[string]struct{}) map[string
 	return byAgency
 }
 
-func (api *RestAPI) fetchParentStops(ctx context.Context, byAgency map[string][]string) ([]models.Stop, []gtfsdb.GetRoutesForStopsRow, error) {
+func (api *RestAPI) fetchParentStops(ctx context.Context, byAgency map[string][]string, agenciesByReferenceID map[string]string) ([]models.Stop, []gtfsdb.GetRoutesForStopsRow, error) {
 	var stops []models.Stop
 	var parentRoutes []gtfsdb.GetRoutesForStopsRow
 	for _, agencyID := range slices.Sorted(maps.Keys(byAgency)) {
 		refs, routes, err := stopModelsByIDs(api, ctx, agencyID, byAgency[agencyID])
 		if err != nil {
 			return nil, nil, err
+		}
+		if agenciesByReferenceID != nil {
+			for _, ref := range refs {
+				if ref.Parent != "" {
+					agenciesByReferenceID[ref.ID] = agencyID
+				}
+			}
 		}
 		stops = append(stops, refs...)
 		for _, row := range routes {
@@ -873,23 +786,26 @@ func (api *RestAPI) buildStopModel(ctx context.Context, agencyID string, stop gt
 	}
 }
 
-// stopReferences builds the stop reference block for a set of list entries,
-// labelling each stop with the combined ID the entries actually referred to it
-// by — the referring trip's agency need not own the stop's first route. A stop
-// whose routes do not resolve still gets a reference, with an empty route list,
-// so every stop ID an entry emits resolves in the block.
-//
 // stopRoute pairs a route with the agency that owns it.
 type stopRoute struct {
 	agencyID string
 	routeID  string
 }
 
+// stopReferences builds the stop reference block for a set of list entries,
+// labelling each stop with the combined ID the entries actually referred to it
+// by — the referring trip's agency need not own the stop's first route. A stop
+// whose routes do not resolve still gets a reference, with an empty route list,
+// so every stop ID an entry emits resolves in the block.
+//
 // The routes each stop serves are returned alongside the references, for callers
 // that collect route references from them. idsByBareId is a map of a bare stop id
 // to combined agencyId_stopId
-func (api *RestAPI) stopReferences(ctx context.Context, stops []gtfsdb.Stop, idsByBareID map[string][]string) ([]models.Stop, map[string][]stopRoute) {
-	routesByStop := api.routeIDsForStops(ctx, stops)
+func (api *RestAPI) stopReferences(ctx context.Context, stops []gtfsdb.Stop, idsByBareID map[string][]string) ([]models.Stop, map[string][]stopRoute, error) {
+	routesByStop, err := api.routeIDsForStops(ctx, stops)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	stopList := make([]models.Stop, 0, len(stops))
 	for _, stop := range stops {
@@ -922,10 +838,9 @@ func (api *RestAPI) stopReferences(ctx context.Context, stops []gtfsdb.Stop, ids
 
 	added, err := api.appendResolvedParents(ctx, stopList, routesByStop)
 	if err != nil {
-		logging.ForComponent(ctx, "http_server").Error("failed to resolve parent stop references", "error", err)
-		return stopList, routesByStop
+		return nil, nil, fmt.Errorf("failed to resolve parent stop references: %w", err)
 	}
-	return append(stopList, added...), routesByStop
+	return append(stopList, added...), routesByStop, nil
 }
 
 // appendResolvedParents adds parent-station records that stopList names but does
@@ -945,13 +860,12 @@ func (api *RestAPI) appendResolvedParents(ctx context.Context, stopList []models
 }
 
 // routeIDsForStops maps each stop to the routes serving it.
-func (api *RestAPI) routeIDsForStops(ctx context.Context, stops []gtfsdb.Stop) map[string][]stopRoute {
+func (api *RestAPI) routeIDsForStops(ctx context.Context, stops []gtfsdb.Stop) (map[string][]stopRoute, error) {
 	routeIDsByStop := make(map[string][]stopRoute)
 	if len(stops) == 0 {
-		return routeIDsByStop
+		return routeIDsByStop, nil
 	}
 
-	reqLogger := logging.ForComponent(ctx, "http_server")
 	stopIDs := make([]string, len(stops))
 	for i, stop := range stops {
 		stopIDs[i] = stop.ID
@@ -959,16 +873,16 @@ func (api *RestAPI) routeIDsForStops(ctx context.Context, stops []gtfsdb.Stop) m
 
 	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops)
 	if err != nil {
-		reqLogger.Error("failed to fetch routes for stop references", "error", err)
-		return routeIDsByStop
+		return nil, fmt.Errorf("fetch routes for stop references: %w", err)
 	}
+	utils.SortRouteIDsForStopsRowsByName(rows)
 	for _, row := range rows {
 		routeIDsByStop[row.StopID] = append(routeIDsByStop[row.StopID], stopRoute{
 			agencyID: row.AgencyID,
 			routeID:  row.RouteID,
 		})
 	}
-	return routeIDsByStop
+	return routeIDsByStop, nil
 }
 
 // Situation references
@@ -980,18 +894,18 @@ func (api *RestAPI) routeIDsForStops(ctx context.Context, stops []gtfsdb.Stop) m
 // situation references use to refer to it.
 type situationRef struct {
 	ID    string
-	Alert gtfs.Alert
+	Alert internalgtfs.FeedAlert
 }
 
 // situationRefsFromAlerts drops alerts with no ID and pairs the rest with the
 // situation ID used to refer to them.
-func situationRefsFromAlerts(alerts []gtfs.Alert, agencyID string) []situationRef {
+func situationRefsFromAlerts(alerts []internalgtfs.FeedAlert, firstStaticAgencyID string) []situationRef {
 	refs := make([]situationRef, 0, len(alerts))
 	for _, alert := range alerts {
 		if alert.ID == "" {
 			continue
 		}
-		refs = append(refs, situationRef{ID: internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, agencyID)), Alert: alert})
+		refs = append(refs, situationRef{ID: internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, firstStaticAgencyID)), Alert: alert})
 	}
 	return refs
 }
@@ -1013,19 +927,21 @@ func dedupeSituationRefs(refs []situationRef) []situationRef {
 }
 
 // agencyIDForAlert returns the agency whose prefix an alert's situation ID
-// carries, preferring the alert's own informed entity over the caller's agency.
+// carries. It prefers the alert's own informed entity, then the feed's first
+// configured agency, which is what Java's createId uses. For a feed with no
+// agency-ids, Java defaults to the full agency set, so the first static agency
+// is the fallback.
 //
-// One alert is reachable by more than one path: a stop served by another
-// agency's route matches the same alert through both the route and the stop, and
-// each path knows a different agency. Scoping the ID to the caller's agency
-// would then publish that alert twice under two IDs, and an entry's
-// situationIds would resolve to whichever one it happened to be built from.
-// The informed entity is the only source that does not vary by lookup path.
-func agencyIDForAlert(alert gtfs.Alert, fallbackAgencyID string) string {
-	if agencyID := internalgtfs.AlertAgencyID(alert); agencyID != "" {
+// The result depends only on the alert and the feed, never on the request, so
+// one alert is published under one ID whichever path reaches it.
+func agencyIDForAlert(alert internalgtfs.FeedAlert, firstStaticAgencyID string) string {
+	if agencyID := internalgtfs.AlertAgencyID(alert.Alert); agencyID != "" {
 		return agencyID
 	}
-	return fallbackAgencyID
+	if alert.FeedAgencyID != "" {
+		return alert.FeedAgencyID
+	}
+	return firstStaticAgencyID
 }
 
 // situationCollector deduplicates the alerts referenced by list entries so the
@@ -1040,8 +956,8 @@ func newSituationCollector() *situationCollector {
 }
 
 // add records the alerts affecting one trip and returns their situation IDs.
-func (c *situationCollector) add(alerts []gtfs.Alert, agencyID string) []string {
-	return c.addRefs(situationRefsFromAlerts(alerts, agencyID))
+func (c *situationCollector) add(alerts []internalgtfs.FeedAlert, firstStaticAgencyID string) []string {
+	return c.addRefs(situationRefsFromAlerts(alerts, firstStaticAgencyID))
 }
 
 // addRefs records already-resolved situation references and returns their IDs.
@@ -1066,7 +982,7 @@ func (api *RestAPI) situationReferences(ctx context.Context, refs []situationRef
 		return []models.Situation{}
 	}
 
-	alerts := make([]gtfs.Alert, 0, len(refs))
+	alerts := make([]internalgtfs.FeedAlert, 0, len(refs))
 	for _, ref := range refs {
 		alerts = append(alerts, ref.Alert)
 	}

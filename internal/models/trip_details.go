@@ -70,7 +70,6 @@ const DefaultTripStatusValue = "default"
 
 // IsUntracked reports whether this TripStatus is merely the default placeholder
 // returned by BuildTripStatus when no real-time tracking record exists.
-// Extension 4e requires the status key to be omitted in this case.
 func (ts *TripStatus) IsUntracked() bool {
 	return ts.Status == DefaultTripStatusValue && !ts.Predicted
 }
@@ -80,7 +79,10 @@ func (ts *TripStatus) SetPredicted(predicted bool) {
 	ts.Scheduled = !predicted
 }
 
-// SituationIDs and VehicleFeatures default to empty slices (never null in JSON).
+// NewTripStatus returns a TripStatus with its defaults set. SituationIDs and
+// VehicleFeatures are empty slices, so they are never null in JSON.
+// OccupancyCapacity and OccupancyCount are -1, the value Java's
+// TripStatusBeanServiceImpl reports when no occupancy data is available.
 func NewTripStatus() *TripStatus {
 	status := &TripStatus{
 		OccupancyCapacity: -1,

@@ -99,7 +99,11 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	var stops []gtfsdb.Stop
 	var limitExceeded bool
 	if !outOfRange {
-		stops, limitExceeded = api.GtfsManager.GetStopsForLocation(ctx, loc, query, maxCount, routeTypes)
+		stops, limitExceeded, err = api.GtfsManager.GetStopsForLocation(ctx, loc, query, maxCount, routeTypes)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 	}
 
 	results := []models.Stop{}
@@ -226,13 +230,6 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		if agencies == nil {
-			agencies = []models.AgencyReference{}
-		}
-		if routes == nil {
-			routes = []models.Route{}
-		}
-
 		references.Agencies = agencies
 		references.Routes = routes
 	}
@@ -253,7 +250,7 @@ func parentStationID(agencyID string, stop gtfsdb.Stop) string {
 
 // parentStationReferences builds stop references for the parent stations of
 // the given stops, labelled with the same combined IDs the stops' parent
-// fields carry. It also returns the combined route IDs serving each station,
+// fields carry. It also returns the stopRoute pairs serving each station,
 // keyed by bare station ID, so their routes can be referenced too.
 func (api *RestAPI) parentStationReferences(
 	ctx context.Context,
@@ -281,7 +278,10 @@ func (api *RestAPI) parentStationReferences(
 		return nil, nil, err
 	}
 
-	parentStops, routesByStop := api.stopReferences(ctx, parents, parentIDsByBareID)
+	parentStops, routesByStop, err := api.stopReferences(ctx, parents, parentIDsByBareID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build parent stop references: %w", err)
+	}
 	return parentStops, routesByStop, nil
 }
 
@@ -338,6 +338,7 @@ func (api *RestAPI) routeIDsByStop(
 		if err != nil {
 			return nil, err
 		}
+		utils.SortRouteIDsForStopsRowsByName(rows)
 		for _, row := range rows {
 			collect(row.StopID, row.AgencyID, row.RouteID)
 		}
@@ -355,6 +356,7 @@ func (api *RestAPI) routeIDsByStop(
 	if err != nil {
 		return nil, err
 	}
+	utils.SortActiveRouteIDsForStopsRowsByName(rows)
 	for _, row := range rows {
 		collect(row.StopID, row.AgencyID, row.RouteID)
 	}

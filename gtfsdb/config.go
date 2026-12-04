@@ -2,6 +2,7 @@ package gtfsdb
 
 import (
 	"fmt"
+	"strings"
 
 	"maglev.onebusaway.org/internal/appconf"
 )
@@ -45,4 +46,52 @@ func (c Config) SafeBatchSize(fieldsPerRow int) int {
 		panic(fmt.Sprintf("SafeBatchSize: fieldsPerRow must be > 0, got %d", fieldsPerRow))
 	}
 	return sqliteMaxVariables / fieldsPerRow
+}
+
+// maxOpenConnections is the most connections the pool of a file database
+// opens at once (configureConnectionPool).
+const maxOpenConnections = 25
+
+// connectionCacheKiB is the SQLite page cache of each pooled connection, in
+// KiB. The pool has up to maxOpenConnections connections, so this bounds
+// SQLite's page cache at maxOpenConnections times this value. It equals
+// SQLite's built-in default and is set explicitly so that the bound doesn't
+// depend on how a driver's SQLite was compiled. A larger cache didn't lower
+// latency under the k6 load test, because the operating system already caches
+// the database file.
+const connectionCacheKiB = 2000
+
+// connectionBusyTimeoutMs is how long, in milliseconds, a connection waits for
+// a lock held by another connection before it returns SQLITE_BUSY. Both
+// drivers set it in their DSN, so they behave the same even if a driver's own
+// default changes.
+const connectionBusyTimeoutMs = 5000
+
+// DSN returns the connection string for path with foreign key enforcement,
+// recursive triggers, the page cache size and the busy timeout set. All four
+// are connection-scoped and not persistent, so setting them via PRAGMA on a
+// single connection leaves the rest of the pool without them; they have to
+// ride the DSN. Each driver file spells the settings in its own
+// connectionParams.
+//
+// recursive_triggers makes SQLite fire DELETE triggers for the implicit delete
+// of INSERT OR REPLACE. Without it a feed that repeats a stop_id leaves the
+// first row's stops_rtree and stops_fts entries behind, pointing at a rowid
+// that no longer exists. A feed that repeats a route_id does the same to
+// routes_fts, so the replaced route's name keeps matching. The setting is
+// global, so a trigger that writes to its own table re-fires itself. Every
+// trigger in schema.sql writes to a different table; keep it that way or guard
+// against the recursion in new triggers.
+func DSN(path string) string {
+	return dsn(path, connectionCacheKiB)
+}
+
+// dsn returns the connection string for path with a page cache of cacheKiB
+// KiB. Tests use it to set a cache size that differs from SQLite's default.
+func dsn(path string, cacheKiB int) string {
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + connectionParams(cacheKiB)
 }

@@ -1,11 +1,12 @@
 package gtfsdb
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/nulls"
 )
 
 func TestPerformDatabaseMigration_Idempotency(t *testing.T) {
@@ -35,9 +37,58 @@ func TestPerformDatabaseMigration_Idempotency(t *testing.T) {
 	assert.NoError(t, err, "Second migration should be idempotent and succeed")
 }
 
+func TestNewClient_DoesNotChangeSchemaOnReopen(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "migration.db")
+	client, err := NewClient(Config{
+		DBPath: dbPath,
+		Env:    appconf.Development,
+	})
+	require.NoError(t, err)
+	var versionBefore int
+	err = client.DB.QueryRowContext(
+		ctx,
+		"PRAGMA schema_version",
+	).Scan(&versionBefore)
+	require.NoError(t, err)
+	var userVersionBefore int
+	err = client.DB.QueryRowContext(
+		ctx,
+		"PRAGMA user_version",
+	).Scan(&userVersionBefore)
+
+	require.NoError(t, err)
+	require.Equal(t, schemaVersion, userVersionBefore)
+	require.NoError(t, client.Close())
+	client, err = NewClient(Config{
+		DBPath: dbPath,
+		Env:    appconf.Development,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, client.Close())
+	})
+	var versionAfter int
+	err = client.DB.QueryRowContext(
+		ctx,
+		"PRAGMA schema_version",
+	).Scan(&versionAfter)
+	require.NoError(t, err)
+	require.Equal(t, versionBefore, versionAfter,
+		"reopening an initialized database should not change its schema")
+	var userVersionAfter int
+	err = client.DB.QueryRowContext(
+		ctx,
+		"PRAGMA user_version",
+	).Scan(&userVersionAfter)
+
+	require.NoError(t, err)
+	require.Equal(t, userVersionBefore, userVersionAfter)
+}
+
 func TestPerformDatabaseMigration_ErrorHandling(t *testing.T) {
-	db, err := sql.Open(DriverName, ":memory:")
-	assert.NoError(t, err)
+	db, err := sql.Open(DriverName, DSN(filepath.Join(t.TempDir(), "rollback.db")))
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := db.Close(); err != nil {
 			t.Errorf("failed to close database: %v", err)
@@ -55,8 +106,82 @@ func TestPerformDatabaseMigration_ErrorHandling(t *testing.T) {
 	ctx := context.Background()
 	err = performDatabaseMigration(ctx, db)
 
-	assert.Error(t, err, "Migration should fail on invalid SQL")
-	assert.Contains(t, err.Error(), "error executing DDL statement", "Error should wrap the failing context")
+	require.Error(t, err, "Migration should fail on invalid SQL")
+	assert.ErrorContains(t, err, "error executing DDL statement")
+	var tableCount int
+	err = db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'valid_table'",
+	).Scan(&tableCount)
+
+	require.NoError(t, err)
+	assert.Zero(t, tableCount, "Partial schema changes should be rolled back")
+
+	// Verify a failed migration did not advance the schema version.
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+
+	require.NoError(t, err)
+	assert.Zero(t, version, "Failed migration should not advance user_version")
+}
+
+func TestPerformDatabaseMigration_RecreatesTriggers(t *testing.T) {
+	// File-backed so the second migration runs against an existing database.
+	db, err := sql.Open(DriverName, DSN(filepath.Join(t.TempDir(), "test.db")))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("failed to close database: %v", err)
+		}
+	})
+
+	ctx := t.Context()
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	exec := func(query string) {
+		_, err := db.ExecContext(ctx, query)
+		require.NoError(t, err, query)
+	}
+	count := func(query string) int {
+		var n int
+		require.NoError(t, db.QueryRowContext(ctx, query).Scan(&n), query)
+		return n
+	}
+
+	// Rows for the update and delete checks, inserted while the real triggers
+	// exist so those checks do not depend on the insert triggers.
+	exec(`INSERT INTO stops (id, lat, lon) VALUES ('s-upd', 20.0, -122.0), ('s-del', 10.0, -122.0)`)
+	exec(`INSERT INTO agencies (id, name, url, timezone) VALUES ('a', 'A', 'http://a', 'UTC')`)
+	exec(`INSERT INTO routes (id, agency_id, long_name, type) VALUES ('r-upd', 'a', 'updold', 3), ('r-del', 'a', 'delword', 3)`)
+
+	// Replace each trigger with a no-op, as an older schema.sql would have left it.
+	stubs := []string{
+		`DROP TRIGGER IF EXISTS routes_fts_ai; CREATE TRIGGER routes_fts_ai AFTER INSERT ON routes BEGIN SELECT 1; END;`,
+		`DROP TRIGGER IF EXISTS routes_fts_ad; CREATE TRIGGER routes_fts_ad AFTER DELETE ON routes BEGIN SELECT 1; END;`,
+		`DROP TRIGGER IF EXISTS routes_fts_au; CREATE TRIGGER routes_fts_au AFTER UPDATE ON routes BEGIN SELECT 1; END;`,
+		`DROP TRIGGER IF EXISTS stops_rtree_insert_trigger; CREATE TRIGGER stops_rtree_insert_trigger AFTER INSERT ON stops BEGIN SELECT 1; END;`,
+		`DROP TRIGGER IF EXISTS stops_rtree_update_trigger; CREATE TRIGGER stops_rtree_update_trigger AFTER UPDATE ON stops BEGIN SELECT 1; END;`,
+		`DROP TRIGGER IF EXISTS stops_rtree_delete_trigger; CREATE TRIGGER stops_rtree_delete_trigger AFTER DELETE ON stops BEGIN SELECT 1; END;`,
+	}
+	for _, stub := range stubs {
+		exec(stub)
+	}
+	// Simulate a legacy database that needs a schema upgrade.
+	exec("PRAGMA user_version = 0")
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	exec(`INSERT INTO stops (id, lat, lon) VALUES ('s-ins', 30.0, -122.0)`)
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM stops_rtree WHERE min_lat = 30.0`), "stops_rtree_insert_trigger")
+	exec(`UPDATE stops SET lat = 21.0 WHERE id = 's-upd'`)
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM stops_rtree WHERE min_lat = 21.0`), "stops_rtree_update_trigger")
+	exec(`DELETE FROM stops WHERE id = 's-del'`)
+	assert.Equal(t, 0, count(`SELECT COUNT(*) FROM stops_rtree WHERE min_lat = 10.0`), "stops_rtree_delete_trigger")
+
+	exec(`INSERT INTO routes (id, agency_id, long_name, type) VALUES ('r-ins', 'a', 'insword', 3)`)
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM routes_fts WHERE routes_fts MATCH 'insword'`), "routes_fts_ai")
+	exec(`UPDATE routes SET long_name = 'updnew' WHERE id = 'r-upd'`)
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM routes_fts WHERE routes_fts MATCH 'updnew'`), "routes_fts_au")
+	exec(`DELETE FROM routes WHERE id = 'r-del'`)
+	assert.Equal(t, 0, count(`SELECT COUNT(*) FROM routes_fts WHERE routes_fts MATCH 'delword'`), "routes_fts_ad")
 }
 
 func TestProcessAndStoreGTFSData_ValidationFailurePreservesData(t *testing.T) {
@@ -96,9 +221,6 @@ func TestProcessAndStoreGTFSData_ValidationFailurePreservesData(t *testing.T) {
 
 	// 2. Create a GTFS feed that passes the parser but fails OUR structural validation
 	// We do this by creating a trip that has no stop times.
-	buf := new(bytes.Buffer)
-	w := zip.NewWriter(buf)
-
 	files := map[string]string{
 		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\n1,BrokenFeed,http://test.com,America/Los_Angeles",
 		"routes.txt":     "route_id,agency_id,route_short_name,route_type\n1,1,BrokenRoute,3",
@@ -108,18 +230,7 @@ func TestProcessAndStoreGTFSData_ValidationFailurePreservesData(t *testing.T) {
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n", // But has NO stop times
 	}
 
-	for name, content := range files {
-		f, err := w.Create(name)
-		require.NoError(t, err)
-
-		_, err = f.Write([]byte(content))
-		require.NoError(t, err)
-	}
-
-	err = w.Close()
-	require.NoError(t, err)
-
-	invalidBytes := buf.Bytes()
+	invalidBytes := writeGTFSZip(t, files)
 
 	// 3. Attempt to parse+validate structurally invalid data.
 	// Validation now happens during ParseGtfsData, before the DB is touched,
@@ -198,12 +309,23 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
         agency_id TEXT NOT NULL,
         PRIMARY KEY (stop_id, agency_id)
     );
+    CREATE TABLE IF NOT EXISTS stop_routes (
+        stop_id TEXT NOT NULL,
+        route_id TEXT NOT NULL,
+        PRIMARY KEY (stop_id, route_id)
+    );
     CREATE TABLE IF NOT EXISTS routes (
         id TEXT PRIMARY KEY
     );
     CREATE TABLE IF NOT EXISTS trips (
         id TEXT PRIMARY KEY,
-        route_id TEXT NOT NULL
+        route_id TEXT NOT NULL,
+		block_id TEXT,
+		service_id TEXT NOT NULL
+    );
+	CREATE TABLE IF NOT EXISTS block_trip_entry (
+        trip_id TEXT NOT NULL,
+        block_id TEXT
     );
     CREATE TABLE IF NOT EXISTS stop_times (
         trip_id TEXT NOT NULL
@@ -309,6 +431,23 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 	return db, New(db)
 }
 
+func TestCoalesceYYYYMMDD(t *testing.T) {
+	s, err := CoalesceYYYYMMDD(nil)
+	require.NoError(t, err)
+	assert.Empty(t, s)
+
+	s, err = CoalesceYYYYMMDD("20240101")
+	require.NoError(t, err)
+	assert.Equal(t, "20240101", s)
+
+	s, err = CoalesceYYYYMMDD([]byte("20251231"))
+	require.NoError(t, err)
+	assert.Equal(t, "20251231", s)
+
+	_, err = CoalesceYYYYMMDD(42)
+	require.ErrorContains(t, err, "unexpected type for YYYYMMDD column")
+}
+
 func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	ctx := context.Background()
 	db, q := newFeedExpiryTestDB(t)
@@ -352,6 +491,57 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	got = readExpiresAt(t)
 	require.True(t, got.Valid)
 	assert.Equal(t, expected2.Unix(), got.Int64)
+}
+
+func blocklessTripFeedZip(t *testing.T) []byte {
+	t.Helper()
+
+	files := map[string]string{
+		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\nA,Test,http://example.com,America/Los_Angeles\n",
+		"routes.txt":     "route_id,agency_id,route_short_name,route_type\nR1,A,1,3\n",
+		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nS1,Stop 1,47.60,-122.30\nS2,Stop 2,47.61,-122.31\n",
+		"calendar.txt":   "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nWK,1,1,1,1,1,1,1,20250101,20351231\n",
+		"trips.txt":      "route_id,service_id,trip_id,block_id\nR1,WK,T1,\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n",
+	}
+
+	return writeGTFSZip(t, files)
+}
+
+func TestStoreGtfsData_BlocklessTripStoresNullBlockID(t *testing.T) {
+	ctx := context.Background()
+
+	client, err := NewClient(Config{DBPath: ":memory:", Env: appconf.Test})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+	data, err := ParseGtfsData(blocklessTripFeedZip(t), "test-blockless")
+	require.NoError(t, err)
+
+	_, err = client.StoreGtfsData(ctx, data)
+	require.NoError(t, err)
+
+	var blockIDIsNull bool
+	err = client.DB.QueryRowContext(ctx,
+		"SELECT block_id IS NULL FROM trips WHERE id = 'T1'").Scan(&blockIDIsNull)
+	require.NoError(t, err)
+	assert.True(t, blockIDIsNull, "a trip with no block_id should be stored as NULL, not ''")
+
+	tripIDs, err := client.Queries.GetActiveTripsWithNullBlockForRoute(ctx,
+		GetActiveTripsWithNullBlockForRouteParams{
+			RouteID:        "R1",
+			ServiceIds:     []string{"WK"},
+			TimeRangeStart: nulls.Int64(0),
+			TimeRangeEnd:   nulls.Int64(int64(24 * time.Hour)),
+		})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"T1"}, tripIDs, "the null-block query should find the blockless trip")
+
+	var entryBlockIDIsNull bool
+	err = client.DB.QueryRowContext(ctx,
+		"SELECT block_id IS NULL FROM block_trip_entry WHERE trip_id = 'T1'").Scan(&entryBlockIDIsNull)
+	require.NoError(t, err)
+	assert.True(t, entryBlockIDIsNull, "block_trip_entry should also store NULL for a blockless trip")
 }
 
 func TestUpdateFeedExpiresAtFromCalendar_Timezones(t *testing.T) {
@@ -565,4 +755,20 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		expected := time.Date(2025, 6, 15, 23, 59, 59, 0, locLA)
 		assert.Equal(t, expected, expiry)
 	})
+}
+func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
+	// Append a new entry when bumping schemaVersion.
+	// Do not overwrite hashes for existing versions.
+	knownHashes := map[int]string{
+		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+	}
+
+	expectedHash, ok := knownHashes[schemaVersion]
+	require.True(t, ok, "schemaVersion %d has no recorded hash", schemaVersion)
+
+	hash := sha256.Sum256([]byte(ddl))
+	actualHash := hex.EncodeToString(hash[:])
+
+	require.Equal(t, expectedHash, actualHash,
+		"schema.sql changed: bump schemaVersion and add a new hash entry")
 }

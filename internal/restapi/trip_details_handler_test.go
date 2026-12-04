@@ -1,20 +1,27 @@
 package restapi
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/clock"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
+	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -117,6 +124,47 @@ func TestTripDetailsHandlerWithInvalidTripID(t *testing.T) {
 	assert.Equal(t, "resource not found", model.Text)
 }
 
+func TestTripDetailsHandlerWithInvalidAgencyPrefix(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	ctx := context.Background()
+	trip := mustGetTrip(t, api)
+	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, trip.RouteID)
+	require.NoError(t, err)
+
+	// Create a second valid agency in the DB so "OTHER" is a known but mismatched agency
+	_, err = api.GtfsManager.GtfsDB.Queries.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID:       "OTHER",
+		Name:     "Other Transit Agency",
+		Url:      "https://example.com/other",
+		Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		agencyID string
+	}{
+		{"unknown agency not in database", "UNKNOWN"},
+		{"known agency mismatched from route agency", "OTHER"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NotEqual(t, route.AgencyID, tt.agencyID)
+
+			tripID := utils.FormCombinedID(tt.agencyID, trip.ID)
+			resp, model := callAPIHandler[TripDetailsResponse](t, api,
+				"/api/where/trip-details/"+tripID+".json?key=TEST")
+
+			assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+			assert.Equal(t, http.StatusNotFound, model.Code)
+			assert.Equal(t, "resource not found", model.Text)
+		})
+	}
+}
+
 func TestTripDetailsHandlerWithServiceDate(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -194,11 +242,10 @@ func TestTripDetailsHandlerWithIncludeTrip(t *testing.T) {
 	tripID := utils.FormCombinedID(agency.ID, trip.ID)
 
 	resp, model := callAPIHandler[TripDetailsResponse](t, api,
-		"/api/where/trip-details/"+tripID+".json?key=TEST&includeTrip=false")
+		"/api/where/trip-details/"+tripID+".json?key=TEST&includeTrip=false&includeStatus=false")
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	// Verify includeTrip=false omits the main trip but keeps related block and active trips.
 	for _, refTrip := range model.Data.References.Trips {
 		assert.NotEqual(t, tripID, refTrip.ID,
 			"main trip should not be included in references when includeTrip=false")
@@ -214,10 +261,10 @@ func TestTripDetailsHandlerIncludeTripFalseKeepsBlockTrips(t *testing.T) {
 	tripID := utils.FormCombinedID(agency.ID, trip.ID)
 
 	_, withTrip := callAPIHandler[TripDetailsResponse](t, api,
-		"/api/where/trip-details/"+tripID+".json?key=TEST&includeTrip=true&includeSchedule=true")
+		"/api/where/trip-details/"+tripID+".json?key=TEST&includeTrip=true&includeSchedule=true&includeStatus=false")
 
 	resp, withoutTrip := callAPIHandler[TripDetailsResponse](t, api,
-		"/api/where/trip-details/"+tripID+".json?key=TEST&includeTrip=false&includeSchedule=true")
+		"/api/where/trip-details/"+tripID+".json?key=TEST&includeTrip=false&includeSchedule=true&includeStatus=false")
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -242,6 +289,217 @@ func TestTripDetailsHandlerIncludeTripFalseKeepsBlockTrips(t *testing.T) {
 	for blockTripID := range expectedBlockTrips {
 		assert.True(t, gotTrips[blockTripID],
 			"block trip %s should still be referenced when includeTrip=false", blockTripID)
+	}
+}
+
+func TestTripDetailsHandlerActiveTripReference(t *testing.T) {
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(blockSequenceClock),
+		"trip-details-block-sequence.zip", blockSequenceFiles())
+	router := api.SetupAPIRoutes()
+
+	previousTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-1")
+	activeTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-2")
+	nextTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-3")
+	tests := []struct {
+		name            string
+		includeTrip     bool
+		includeSchedule bool
+		includeStatus   bool
+		wantTripIDs     []string
+	}{
+		{
+			name:            "schedule and status without requested trip",
+			includeSchedule: true,
+			includeStatus:   true,
+			wantTripIDs:     []string{nextTripID, previousTripID, activeTripID},
+		},
+		{
+			name:          "status only",
+			includeStatus: true,
+			wantTripIDs:   []string{activeTripID},
+		},
+		{
+			name:            "requested trip with schedule and status",
+			includeTrip:     true,
+			includeSchedule: true,
+			includeStatus:   true,
+			wantTripIDs:     []string{activeTripID, nextTripID, previousTripID},
+		},
+		{
+			name:            "schedule only",
+			includeSchedule: true,
+			wantTripIDs:     []string{nextTripID, previousTripID},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query := url.Values{
+				"key":             {"TEST"},
+				"time":            {strconv.FormatInt(blockSequenceClock.UnixMilli(), 10)},
+				"serviceDate":     {blockSequenceClock.Format(serviceDateLayout)},
+				"includeTrip":     {strconv.FormatBool(tt.includeTrip)},
+				"includeSchedule": {strconv.FormatBool(tt.includeSchedule)},
+				"includeStatus":   {strconv.FormatBool(tt.includeStatus)},
+			}
+			endpoint := "/api/where/trip-details/" + activeTripID + ".json?" + query.Encode()
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, endpoint, nil))
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+			var model TripDetailsResponse
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &model))
+			entry := model.Data.Entry
+			if tt.includeSchedule {
+				require.NotNil(t, entry.Schedule)
+				assert.Equal(t, previousTripID, entry.Schedule.PreviousTripID)
+				assert.Equal(t, nextTripID, entry.Schedule.NextTripID)
+			} else {
+				assert.Nil(t, entry.Schedule)
+			}
+			if tt.includeStatus {
+				require.NotNil(t, entry.Status)
+				assert.Equal(t, activeTripID, entry.Status.ActiveTripID)
+			} else {
+				assert.Nil(t, entry.Status)
+			}
+
+			trips := model.Data.References.Trips
+			gotTripIDs := make([]string, 0, len(trips))
+			for _, trip := range trips {
+				gotTripIDs = append(gotTripIDs, trip.ID)
+				if trip.ID == activeTripID {
+					assert.Equal(t, "Headsign 2", trip.TripHeadsign)
+				}
+			}
+			assert.Equal(t, tt.wantTripIDs, gotTripIDs)
+		})
+	}
+}
+
+func TestTripDetailsHandlerVehicleFilterMatchesBlockInstance(t *testing.T) {
+	const (
+		previousTrip = "tfr-trip-1"
+		activeTrip   = "tfr-trip-2"
+		busID        = "hunt-bus"
+		serviceDay   = "2025-06-12"
+	)
+	files := blockSequenceFiles()
+	files["trips.txt"] += "tfr-route,tfr-svc,other-block-trip,Other block,0,other-block\n" +
+		"tfr-route,tfr-svc,other-shift-trip,Other shift,0,tfr-seq-block\n"
+	files["stop_times.txt"] += "other-block-trip,09:40:00,09:40:00,tfr-stop1,1\n" +
+		"other-block-trip,10:10:00,10:10:00,tfr-stop2,2\n" +
+		"other-shift-trip,10:00:00,10:00:00,tfr-stop1,1\n" +
+		"other-shift-trip,10:08:00,10:08:00,tfr-stop2,2\n"
+
+	tests := []struct {
+		name          string
+		tripID        string
+		filter        string
+		serviceDate   string
+		omitStatus    bool
+		competingBus  bool
+		namedUpdate   bool
+		recordAge     time.Duration
+		missingBounds bool
+		relationship  gtfs.TripScheduleRelationship
+		wantCode      int
+	}{
+		{name: "previous trip without filter", tripID: previousTrip, serviceDate: serviceDay, wantCode: http.StatusOK},
+		{name: "previous trip with returned vehicle", tripID: previousTrip, filter: busID, serviceDate: serviceDay, wantCode: http.StatusOK},
+		{name: "current trip with vehicle", tripID: activeTrip, filter: busID, serviceDate: serviceDay, wantCode: http.StatusOK},
+		{name: "previous trip without explicit service date", tripID: previousTrip, filter: busID, wantCode: http.StatusOK},
+		{name: "previous trip without status", tripID: previousTrip, filter: busID, serviceDate: serviceDay, omitStatus: true, wantCode: http.StatusOK},
+		{name: "requested vehicle differs from automatic selection", tripID: previousTrip, filter: busID, serviceDate: serviceDay, competingBus: true, wantCode: http.StatusOK},
+		{name: "requested trip update names a different vehicle", tripID: previousTrip, filter: busID, serviceDate: serviceDay, competingBus: true, namedUpdate: true, wantCode: http.StatusNotFound},
+		{name: "fresh sibling record on exact ID fallback", tripID: previousTrip, filter: busID, serviceDate: serviceDay, competingBus: true, recordAge: time.Minute, wantCode: http.StatusOK},
+		{name: "expired sibling record", tripID: previousTrip, filter: busID, serviceDate: serviceDay, recordAge: 20 * time.Minute, wantCode: http.StatusNotFound},
+		{name: "expired sibling record on exact ID fallback", tripID: previousTrip, filter: busID, serviceDate: serviceDay, competingBus: true, recordAge: 20 * time.Minute, wantCode: http.StatusNotFound},
+		{name: "different block", tripID: "other-block-trip", filter: busID, serviceDate: serviceDay, wantCode: http.StatusNotFound},
+		{name: "overlapping shift in same block", tripID: "other-shift-trip", filter: busID, serviceDate: serviceDay, wantCode: http.StatusNotFound},
+		{name: "different service date", tripID: previousTrip, filter: busID, serviceDate: "2025-06-13", wantCode: http.StatusNotFound},
+		{name: "added trip runs its own schedule", tripID: previousTrip, filter: busID, serviceDate: serviceDay, relationship: gtfsrt.TripDescriptor_ADDED, wantCode: http.StatusNotFound},
+		{name: "shift cannot be resolved with missing trip bounds", tripID: previousTrip, filter: busID, serviceDate: serviceDay, missingBounds: true, wantCode: http.StatusNotFound},
+		{name: "unknown vehicle", tripID: previousTrip, filter: "unknown", serviceDate: serviceDay, wantCode: http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := blockSequenceClock
+			startDate := servicedate.Of(now).Midnight(time.UTC)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "trip-details-vehicle-block.zip", files)
+			lat, lon := float32(37.78), float32(-122.415)
+			api.GtfsManager.MockSetAgencyVehicles("_test", tripsForRouteAgencyID, []gtfs.Vehicle{{
+				ID: &gtfs.VehicleID{ID: busID},
+				Trip: &gtfs.Trip{ID: gtfs.TripID{
+					ID: activeTrip, RouteID: tripsForRouteRouteID, HasStartDate: true, StartDate: startDate,
+					ScheduleRelationship: tt.relationship,
+				}},
+				Timestamp:         &now,
+				Position:          &gtfs.Position{Latitude: &lat, Longitude: &lon},
+				IsEntityInMessage: true,
+			}})
+			if tt.competingBus {
+				api.GtfsManager.MockAddVehicleWithOptions("other-bus", previousTrip, tripsForRouteRouteID,
+					internalgtfs.MockVehicleOptions{Timestamp: &now})
+			}
+			if tt.namedUpdate {
+				api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+					ID:        gtfs.TripID{ID: previousTrip, HasStartDate: true, StartDate: startDate},
+					Vehicle:   &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: "other-bus"}},
+					Timestamp: &now,
+				})
+			}
+			if tt.recordAge > 0 {
+				recordTime := now.Add(-tt.recordAge)
+				api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+					ID:        gtfs.TripID{ID: activeTrip, HasStartDate: true, StartDate: startDate},
+					Vehicle:   &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: busID}},
+					Timestamp: &recordTime,
+				})
+			}
+			if tt.missingBounds {
+				_, err := api.GtfsManager.GtfsDB.Queries.CreateTrip(context.Background(), gtfsdb.CreateTripParams{
+					ID: "no-stop-times", RouteID: tripsForRouteRouteID, ServiceID: "tfr-svc", BlockID: nulls.String("tfr-seq-block"),
+				})
+				require.NoError(t, err)
+			}
+
+			tripID := utils.FormCombinedID(tripsForRouteAgencyID, tt.tripID)
+			query := url.Values{"key": {"TEST"}, "time": {strconv.FormatInt(now.UnixMilli(), 10)}}
+			if tt.serviceDate != "" {
+				query.Set("serviceDate", tt.serviceDate)
+			}
+			if tt.filter != "" {
+				query.Set("vehicleId", utils.FormCombinedID(tripsForRouteAgencyID, tt.filter))
+			}
+			if tt.omitStatus {
+				query.Set("includeStatus", "false")
+			}
+			endpoint := "/api/where/trip-details/" + tripID + ".json?" + query.Encode()
+			recorder := httptest.NewRecorder()
+			api.SetupAPIRoutes().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, endpoint, nil))
+			require.Equal(t, tt.wantCode, recorder.Code, recorder.Body.String())
+			var model TripDetailsResponse
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &model))
+			require.Equal(t, tt.wantCode, model.Code)
+			if tt.wantCode != http.StatusOK {
+				return
+			}
+
+			entry := model.Data.Entry
+			assert.Equal(t, tripID, entry.TripID)
+			assert.Equal(t, startDate.UnixMilli(), entry.ServiceDate.UnixMilli())
+			require.NotNil(t, entry.Schedule)
+			if tt.tripID == previousTrip {
+				assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, activeTrip), entry.Schedule.NextTripID)
+			}
+			if tt.omitStatus {
+				assert.Nil(t, entry.Status)
+				return
+			}
+			require.NotNil(t, entry.Status)
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, busID), entry.Status.VehicleID)
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, activeTrip), entry.Status.ActiveTripID)
+		})
 	}
 }
 
@@ -276,8 +534,103 @@ func TestTripDetailsHandlerWithIncludeStatus(t *testing.T) {
 	assert.Nil(t, model.Data.Entry.Status)
 }
 
-// TestTripDetailsHandlerStatusOmittedWhenNoTracking verifies Extension 4e:
-// The status key must be absent entirely when there is no tracking record, even if includeStatus=true.
+// runningTripAt returns a trip whose schedule has it running at t, with t's service date
+// active for it.
+func runningTripAt(t *testing.T, api *RestAPI, at time.Time) string {
+	t.Helper()
+	ctx := context.Background()
+	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, at.Format("20060102"))
+	require.NoError(t, err)
+	require.NotEmpty(t, serviceIDs)
+
+	offset := at.Sub(servicedate.OffsetBase(at)).Nanoseconds()
+	for _, serviceID := range serviceIDs {
+		var tripID string
+		err := api.GtfsManager.GtfsDB.DB.QueryRowContext(ctx,
+			"SELECT id FROM trips WHERE service_id = ? AND min_arrival_time <= ? AND max_departure_time >= ? LIMIT 1",
+			serviceID, offset, offset).Scan(&tripID)
+		if err == nil {
+			return tripID
+		}
+	}
+	t.Fatalf("no trip running at %v", at)
+	return ""
+}
+
+// Java reports where the schedule puts a running trip even with no tracking record,
+// so an untracked trip mid-run still gets a status.
+func TestTripDetailsHandlerScheduledStatusWhileRunningUntracked(t *testing.T) {
+	api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+	defer api.Shutdown()
+
+	agency := mustGetAgencies(t, api)[0]
+	tripID := utils.FormCombinedID(agency.ID, runningTripAt(t, api, arrivalsTestClock))
+
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{"service date from query time", ""},
+		{"explicit service date", "&serviceDate=" + arrivalsTestClock.Format(serviceDateLayout)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, model := callAPIHandler[TripDetailsResponse](t, api,
+				"/api/where/trip-details/"+tripID+".json?key=TEST&includeStatus=true"+tc.query)
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			require.NotNil(t, model.Data.Entry.Status, "a running trip has a schedule-derived status")
+			assert.False(t, model.Data.Entry.Status.Predicted)
+			assert.Equal(t, tripID, model.Data.Entry.Status.ActiveTripID)
+			assert.NotEmpty(t, model.Data.Entry.Status.ClosestStop)
+		})
+	}
+}
+
+// tripInWindowButInactiveAt returns a trip whose stop-time span covers at but whose
+// service does not run on at's date.
+func tripInWindowButInactiveAt(t *testing.T, api *RestAPI, at time.Time) string {
+	t.Helper()
+	ctx := context.Background()
+	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, at.Format("20060102"))
+	require.NoError(t, err)
+
+	offset := at.Sub(servicedate.OffsetBase(at)).Nanoseconds()
+	rows, err := api.GtfsManager.GtfsDB.DB.QueryContext(ctx,
+		"SELECT id, service_id FROM trips WHERE min_arrival_time <= ? AND max_departure_time >= ?",
+		offset, offset)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var tripID, serviceID string
+		require.NoError(t, rows.Scan(&tripID, &serviceID))
+		if !slices.Contains(serviceIDs, serviceID) {
+			return tripID
+		}
+	}
+	require.NoError(t, rows.Err())
+	t.Skipf("fixture has no in-window trip inactive at %v", at)
+	return ""
+}
+
+// A trip whose service does not run on the query date is not running, even when the
+// time of day falls within its stop-time span.
+func TestTripDetailsHandlerStatusOmittedWhenServiceInactive(t *testing.T) {
+	api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+	defer api.Shutdown()
+
+	agency := mustGetAgencies(t, api)[0]
+	tripID := utils.FormCombinedID(agency.ID, tripInWindowButInactiveAt(t, api, arrivalsTestClock))
+
+	resp, model := callAPIHandler[TripDetailsResponse](t, api,
+		"/api/where/trip-details/"+tripID+".json?key=TEST&includeStatus=true")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Nil(t, model.Data.Entry.Status, "a trip not in service that day has no status")
+}
+
+// TestTripDetailsHandlerStatusOmittedWhenNoTracking: with no tracking record and the
+// trip not running at the query time, the status key is absent entirely.
 func TestTripDetailsHandlerStatusOmittedWhenNoTracking(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -293,7 +646,7 @@ func TestTripDetailsHandlerStatusOmittedWhenNoTracking(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Nil(t, model.Data.Entry.Status,
-		"status must be absent when the block has no current tracking record (extension 4e)")
+		"status must be absent when the trip is untracked and not running")
 
 	// Verify at the raw JSON level that "status" key is truly absent, not just null.
 	// assert.Nil passes for both absent and null after unmarshal; the spec requires absence.
@@ -303,7 +656,7 @@ func TestTripDetailsHandlerStatusOmittedWhenNoTracking(t *testing.T) {
 	entry := data["entry"].(map[string]any)
 	_, hasStatus := entry["status"]
 	assert.False(t, hasStatus,
-		"status key must not be present in JSON (not even as null) per extension 4e")
+		"status key must not be present in JSON (not even as null)")
 }
 
 func TestTripDetailsHandlerWithTimeParameter(t *testing.T) {
@@ -579,10 +932,7 @@ func TestTripDetailsHandlerWithVehicleId(t *testing.T) {
 		assert.Equal(t, tripID, model.Data.Entry.TripID)
 	})
 
-	t.Run("vehicleId on a different trip returns 404", func(t *testing.T) {
-		// Java's TripDetailsBeanService rejects a vehicle whose current trip
-		// isn't the trip being described, so the response can't conflate two
-		// unrelated trips. See trip_details_handler.go:220-223.
+	t.Run("vehicleId on an unrelated trip returns 404", func(t *testing.T) {
 		api.GtfsManager.MockAddVehicle("mismatched-vehicle", "some-other-trip-id", trip.RouteID)
 
 		resp, model := callAPIHandler[TripDetailsResponse](t, api,
@@ -750,4 +1100,94 @@ func TestTripDetailsHandlerAcceptsTripIDWithSpaces(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, resp.StatusCode, model.Text)
 	assert.Equal(t, tripID, model.Data.Entry.TripID)
+}
+
+func TestTripSpanCovers(t *testing.T) {
+	absoluteTemplate := gtfsdb.Trip{
+		MinArrivalTime:   nulls.Int64(int64(6 * time.Hour)),
+		MaxDepartureTime: nulls.Int64(int64(6*time.Hour + 30*time.Minute)),
+	}
+	relativeTemplate := gtfsdb.Trip{
+		MinArrivalTime:   nulls.Int64(0),
+		MaxDepartureTime: nulls.Int64(int64(30 * time.Minute)),
+	}
+	freqs := []gtfsdb.Frequency{{StartTime: int64(6 * time.Hour), EndTime: int64(10 * time.Hour)}}
+
+	tests := []struct {
+		name   string
+		trip   gtfsdb.Trip
+		freqs  []gtfsdb.Frequency
+		offset time.Duration
+		want   bool
+	}{
+		{"within stop-time span", absoluteTemplate, nil, 6*time.Hour + 10*time.Minute, true},
+		{"after stop-time span, no frequencies", absoluteTemplate, nil, 8 * time.Hour, false},
+		{"within frequency window", absoluteTemplate, freqs, 8 * time.Hour, true},
+		{"last frequency run still underway", absoluteTemplate, freqs, 10*time.Hour + 20*time.Minute, true},
+		{"after last frequency run", absoluteTemplate, freqs, 10*time.Hour + 40*time.Minute, false},
+		{"relative template times, outside window", relativeTemplate, freqs, 10 * time.Minute, false},
+		{"relative template times, within window", relativeTemplate, freqs, 8 * time.Hour, true},
+		{"relative template times, last run underway", relativeTemplate, freqs, 10*time.Hour + 20*time.Minute, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tripSpanCovers(tc.trip, tc.freqs, tc.offset))
+		})
+	}
+}
+
+func TestTripDetailsTripReferencesLeaveRouteShortNameEmpty(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[TripDetailsResponse](t, api,
+		"/api/where/trip-details/25_84f4520e-88b6-4ee6-8975-856799bc1359.json?key=TEST&time=1749740400000")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotEmpty(t, model.Data.References.Trips)
+	for _, trip := range model.Data.References.Trips {
+		assert.Equal(t, "", trip.RouteShortName, "trip %s should not copy route short_name into routeShortName", trip.ID)
+	}
+}
+
+func TestTripDetailsHandlerAcceptsTripIDWithParentheses(t *testing.T) {
+	tripCodeID := "0700 - Copy (10)"
+
+	files := basicTripsForRouteFiles()
+
+	files["trips.txt"] =
+		"route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+			tripsForRouteRouteID + ",tfr-svc," +
+			tripCodeID + "," + tripsForRouteHeadsign + ",0,tfr-block\n"
+
+	files["stop_times.txt"] =
+		"trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			tripCodeID + ",11:55:00,11:55:00," +
+			tripsForRouteStop1ID + ",1\n" +
+			tripCodeID + ",12:05:00,12:05:00," +
+			tripsForRouteStop2ID + ",2\n"
+
+	api := createTestApiWithGTFSFixture(
+		t,
+		clock.NewMockClock(tripsForRouteTestClock),
+		"trip-parentheses.zip",
+		files,
+	)
+
+	combinedTripID := utils.FormCombinedID(
+		tripsForRouteAgencyID,
+		tripCodeID,
+	)
+
+	endpoint := "/api/where/trip-details/" +
+		url.PathEscape(combinedTripID) +
+		".json?key=TEST"
+
+	resp, model := callAPIHandler[TripDetailsResponse](
+		t, api, endpoint,
+	)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, model.Code)
+	assert.Equal(t, combinedTripID, model.Data.Entry.TripID)
 }

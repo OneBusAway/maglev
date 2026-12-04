@@ -13,6 +13,7 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/servicedate"
 )
 
 func CalculateServiceDate(currentTime time.Time) time.Time {
@@ -173,6 +174,9 @@ func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
+// ParseTimeParameter parses an epoch millisecond timestamp or legacy date-time
+// string (yyyy-MM-dd_HH-mm-ss) in the provided location. If timeParam is empty,
+// it uses the current time from the provided clock.
 func ParseTimeParameter(timeParam string, currentLocation *time.Location, c clock.Clock) (string, time.Time, map[string][]string, bool) {
 	if timeParam == "" {
 		// No time parameter, use the provided clock's current time
@@ -189,14 +193,8 @@ func ParseTimeParameter(timeParam string, currentLocation *time.Location, c cloc
 		parsedTime = time.UnixMilli(epochTime).In(currentLocation)
 		validFormat = true
 	} else if strings.Contains(timeParam, "-") {
-		// Try yyyy-MM-dd_HH-mm-ss first (e.g. "2024-03-15_12-00-00")
+		// Try yyyy-MM-dd_HH-mm-ss (e.g. "2024-03-15_12-00-00") matching Java DateTimeConverter
 		parsed, err := time.ParseInLocation("2006-01-02_15-04-05", timeParam, currentLocation)
-		if err != nil {
-			// If it fails, fall back to yyyy-MM-dd (e.g. "2024-03-15")
-			parsed, err = time.ParseInLocation("2006-01-02", timeParam, currentLocation)
-		}
-
-		// If either parsing attempt succeeded, apply the result
 		if err == nil {
 			parsedTime = parsed
 			validFormat = true
@@ -223,6 +221,45 @@ func ParseTimeParameterOrNow(timeParam string, currentLocation *time.Location, c
 		timeParam = ""
 	}
 	return ParseTimeParameter(timeParam, currentLocation, c)
+}
+
+// LocationDateTimeLayout is the only datetime format the arrivals time
+// parameter accepts besides epoch millis.
+const LocationDateTimeLayout = "2006-01-02_15-04-05"
+
+// ParseArrivalTimeParam validates that a time query parameter is either
+// absent, empty, an ASCII non-negative integer representing epoch milliseconds,
+// or a local datetime formatted as yyyy-MM-dd_HH-mm-ss. Bare dates, negative
+// numbers, and unparseable values add an error to fieldErrors matching Java.
+func ParseArrivalTimeParam(timeParam string, fieldErrors map[string][]string) (string, map[string][]string) {
+	if timeParam == "" {
+		return "", fieldErrors
+	}
+	if _, ok := ParseEpochMillis(timeParam); ok {
+		return timeParam, fieldErrors
+	}
+	if _, err := time.ParseInLocation(LocationDateTimeLayout, timeParam, time.UTC); err == nil {
+		return timeParam, fieldErrors
+	}
+	if fieldErrors == nil {
+		fieldErrors = make(map[string][]string)
+	}
+	fieldErrors["time"] = append(fieldErrors["time"], `Invalid field value for field "time".`)
+	return "", fieldErrors
+}
+
+// ResolveArrivalTime turns a validated time parameter into the query instant.
+// Epoch millis are absolute; datetime values are read in the agency's timezone.
+// An empty value falls back to now in the given location.
+func ResolveArrivalTime(timeParam string, loc *time.Location, now time.Time) time.Time {
+	if timeParam == "" {
+		return now.In(loc)
+	}
+	if ms, ok := ParseEpochMillis(timeParam); ok {
+		return time.UnixMilli(ms).In(loc)
+	}
+	parsed, _ := time.ParseInLocation(LocationDateTimeLayout, timeParam, loc)
+	return parsed
 }
 
 // isZeroEpoch reports whether value is an epoch timestamp equal to 0.
@@ -265,9 +302,9 @@ func parseMaxCount(queryParams url.Values, defaultCount, ceiling int, overflow m
 
 	maxCount := defaultCount
 	if maxCountStr := queryParams.Get("maxCount"); maxCountStr != "" {
-		parsedMaxCount, err := strconv.Atoi(maxCountStr)
+		parsedMaxCount, err := strconv.ParseInt(maxCountStr, 10, 32)
 		if err == nil {
-			maxCount = parsedMaxCount
+			maxCount = int(parsedMaxCount)
 			if maxCount <= 0 {
 				fieldErrors["maxCount"] = []string{"must be greater than zero"}
 				maxCount = defaultCount
@@ -386,30 +423,28 @@ func ParseEpochMillis(value string) (int64, bool) {
 	return epochMillis, true
 }
 
-// ParseDate parses date strings in YYYY-MM-DD format or as a Unix millisecond integer.
-// It returns a time.Time set to midnight (start of day) in the provided location.
-func ParseDate(date string, loc *time.Location) (time.Time, error) {
+// ParseServiceDate parses date strings in YYYY-MM-DD format or as a Unix millisecond integer.
+// It returns a servicedate.Date representing the calendar date in the provided location,
+// avoiding local midnight construction on DST transition days.
+func ParseServiceDate(date string, loc *time.Location) (servicedate.Date, error) {
 	if date == "" {
-		return time.Time{}, errors.New("date cannot be empty")
+		return servicedate.Date{}, errors.New("date cannot be empty")
 	}
 
 	// Parsing as an integer (Unix milliseconds)
 	if v, err := strconv.ParseInt(date, 10, 64); err == nil {
-		if v < minUnixMillis || v > maxUnixMillis {
-			return time.Time{}, errors.New("unix millisecond timestamp out of reasonable bounds")
+		if strings.HasPrefix(date, "+") || strings.HasPrefix(date, "-") || v < minUnixMillis || v > maxUnixMillis {
+			return servicedate.Date{}, errors.New("unix millisecond timestamp out of reasonable bounds")
 		}
-		// Convert to the provided timezone and explicitly set to midnight
-		t := time.UnixMilli(v).In(loc)
-		y, m, d := t.Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, loc), nil
+		return servicedate.Of(time.UnixMilli(v).In(loc)), nil
 	}
 
 	// Parsing in YYYY-MM-DD format
-	if parsedDate, err := time.ParseInLocation("2006-01-02", date, loc); err == nil {
-		return parsedDate, nil
+	if parsedDate, err := time.Parse("2006-01-02", date); err == nil {
+		return servicedate.Of(parsedDate), nil
 	}
 
-	return time.Time{}, errors.New("invalid date format, use YYYY-MM-DD or a Unix millisecond integer")
+	return servicedate.Date{}, errors.New("invalid date format, use YYYY-MM-DD or a Unix millisecond integer")
 }
 
 // ParseRequiredStringParam retrieves a required string parameter.

@@ -3,7 +3,6 @@ package restapi
 import (
 	"net/http"
 
-	"github.com/OneBusAway/go-gtfs"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
@@ -18,13 +17,13 @@ func (api *RestAPI) situationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	alert, found := findSituationAlert(api.GtfsManager.Alerts(), agencyID, utils.FormCombinedID(agencyID, codeID))
+	alert, found := findSituationAlert(api.GtfsManager.Alerts(), api.GtfsManager.FirstStaticAgencyID(), utils.FormCombinedID(agencyID, codeID))
 	if !found {
 		api.sendNotFound(w, r)
 		return
 	}
 
-	refs := situationRefsFromAlerts([]gtfs.Alert{alert}, agencyID)
+	refs := situationRefsFromAlerts([]internalgtfs.FeedAlert{alert}, api.GtfsManager.FirstStaticAgencyID())
 	situations := api.situationReferences(r.Context(), refs)
 	api.sendResponse(w, r, models.NewEntryResponse(situations[0], *models.NewEmptyReferences(), api.Clock))
 }
@@ -32,19 +31,19 @@ func (api *RestAPI) situationHandler(w http.ResponseWriter, r *http.Request) {
 // findSituationAlert returns the alert whose published situation id is
 // requested, otherwise the first alert whose raw id is. Published ids are
 // checked first so an earlier alert whose raw id equals another alert's
-// published id does not hide it. agencyID is the fallback other endpoints
-// use when the alert names no agency.
-func findSituationAlert(alerts []gtfs.Alert, agencyID, requested string) (gtfs.Alert, bool) {
+// published id does not hide it. firstStaticAgencyID is the prefix an alert
+// gets when neither it nor its feed names an agency, as in the list endpoints.
+func findSituationAlert(alerts []internalgtfs.FeedAlert, firstStaticAgencyID, requested string) (internalgtfs.FeedAlert, bool) {
 	if requested == "" {
-		return gtfs.Alert{}, false
+		return internalgtfs.FeedAlert{}, false
 	}
-	var rawMatch gtfs.Alert
+	var rawMatch internalgtfs.FeedAlert
 	foundRaw := false
 	for _, alert := range alerts {
 		if alert.ID == "" {
 			continue
 		}
-		if internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, agencyID)) == requested {
+		if internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, firstStaticAgencyID)) == requested {
 			return alert, true
 		}
 		if !foundRaw && alert.ID == requested {
@@ -55,5 +54,5 @@ func findSituationAlert(alerts []gtfs.Alert, agencyID, requested string) (gtfs.A
 	if foundRaw {
 		return rawMatch, true
 	}
-	return gtfs.Alert{}, false
+	return internalgtfs.FeedAlert{}, false
 }
