@@ -459,25 +459,24 @@ const defaultServiceIntervalEnd = 24 * time.Hour
 // itself), limited to stops served by a route running in the service interval,
 // measured against the centre of the search area and ordered nearest first.
 //
-// It is deliberately not "every stop in the bounding box" — a matched stop with
-// no neighbour within 100 m does not appear, while a stop just outside the box
-// does if it neighbours one that is inside. One expanded spatial query covers
-// all matched stops instead of one lookup per stop.
+// The candidate query covers all per-stop boxes, which can extend beyond the
+// primary search's capped bounds.
 func (api *RestAPI) nearbyStopsForLocation(
 	ctx context.Context,
 	stops []gtfsdb.Stop,
 	agencies *stopAgencyIndex,
 	params arrivalsForLocationParams,
 ) ([]models.StopWithDistance, error) {
-	candidates, err := api.GtfsManager.GetStopsInBounds(ctx, expandLocationForNearby(params.Location), 0, true)
+	boxes, candidateBounds, err := nearbyStopBoxes(ctx, stops)
 	if err != nil {
 		return nil, err
 	}
-	if len(candidates) == 0 {
-		return nil, nil
+	candidates, err := api.GtfsManager.GetActiveStopsWithinBounds(ctx, candidateBounds)
+	if err != nil {
+		return nil, err
 	}
 
-	nearIDs, err := nearbyCandidateIDs(ctx, candidates, stops)
+	nearIDs, err := nearbyCandidateIDs(ctx, candidates, boxes)
 	if err != nil {
 		return nil, err
 	}
@@ -518,26 +517,45 @@ func (api *RestAPI) nearbyStopsForLocation(
 	return buildNearbyResults(nearbyStops, servesRouteType, activeOnDate, combinedByBare, params.Location), nil
 }
 
-// nearbyCandidateIDs returns the union of the stops within a 100 m square box
-// around a matched stop, excluding each stop itself.
-func nearbyCandidateIDs(ctx context.Context, candidates, stops []gtfsdb.Stop) (map[string]bool, error) {
-	boxes := make(map[string]utils.CoordinateBounds, len(stops))
-	for _, stop := range stops {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+type nearbyStopBox struct {
+	stopID string
+	bounds utils.CoordinateBounds
+}
+
+func nearbyStopBoxes(ctx context.Context, stops []gtfsdb.Stop) ([]nearbyStopBox, utils.CoordinateBounds, error) {
+	boxes := make([]nearbyStopBox, 0, len(stops))
+	var bounds utils.CoordinateBounds
+	for i, stop := range stops {
+		if err := ctx.Err(); err != nil {
+			return nil, utils.CoordinateBounds{}, err
 		}
-		boxes[stop.ID] = utils.CalculateBounds(stop.Lat, stop.Lon, nearbyBoxHalfSizeMeters)
+		box := utils.CalculateBounds(stop.Lat, stop.Lon, nearbyBoxHalfSizeMeters)
+		boxes = append(boxes, nearbyStopBox{stopID: stop.ID, bounds: box})
+		if i == 0 {
+			bounds = box
+			continue
+		}
+		bounds.MinLat = min(bounds.MinLat, box.MinLat)
+		bounds.MaxLat = max(bounds.MaxLat, box.MaxLat)
+		bounds.MinLon = min(bounds.MinLon, box.MinLon)
+		bounds.MaxLon = max(bounds.MaxLon, box.MaxLon)
 	}
+	return boxes, bounds, nil
+}
+
+// nearbyCandidateIDs returns the stops within any of the boxes, excluding the
+// stop that defines each box.
+func nearbyCandidateIDs(ctx context.Context, candidates []gtfsdb.Stop, boxes []nearbyStopBox) (map[string]bool, error) {
 	nearIDs := make(map[string]bool)
 	for _, candidate := range candidates {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		for _, stop := range stops {
-			if stop.ID == candidate.ID {
+		for _, box := range boxes {
+			if box.stopID == candidate.ID {
 				continue
 			}
-			if utils.BoundsContain(boxes[stop.ID], candidate.Lat, candidate.Lon) {
+			if utils.BoundsContain(box.bounds, candidate.Lat, candidate.Lon) {
 				nearIDs[candidate.ID] = true
 				break
 			}
@@ -597,27 +615,6 @@ func buildNearbyResults(nearbyStops []gtfsdb.Stop, servesRouteType, activeOnDate
 		return results[i].StopID < results[j].StopID
 	})
 	return results
-}
-
-// expandLocationForNearby returns a copy of loc whose search box covers the
-// original box plus a 100 m margin on every side, so one uncapped spatial query
-// fetches every candidate nearby stop. The active location mode is preserved:
-// radius mode grows the radius, span mode grows the spans.
-func expandLocationForNearby(loc *internalgtfs.LocationParams) *internalgtfs.LocationParams {
-	expanded := *loc
-	if loc.Radius > 0 || !(loc.LatSpan > 0 && loc.LonSpan > 0) {
-		radius := loc.Radius
-		if radius <= 0 {
-			radius = models.DefaultSearchRadiusInMeters
-		}
-		expanded.Radius = radius + nearbyBoxHalfSizeMeters
-		return &expanded
-	}
-
-	margin := utils.CalculateBounds(loc.Lat, loc.Lon, nearbyBoxHalfSizeMeters)
-	expanded.LatSpan = loc.LatSpan + (margin.MaxLat - margin.MinLat)
-	expanded.LonSpan = loc.LonSpan + (margin.MaxLon - margin.MinLon)
-	return &expanded
 }
 
 // nearbyStopsActiveOnDate reports which routes serve each stop on the query
