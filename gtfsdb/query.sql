@@ -843,7 +843,7 @@ SELECT
 FROM trips t
 WHERE t.block_id = ?
   AND t.service_id IN (sqlc.slice('service_ids'))
-ORDER BY t.min_arrival_time;
+ORDER BY t.min_arrival_time, t.id;
 
 -- name: GetStopsByIDs :many
 SELECT
@@ -1276,7 +1276,7 @@ WHERE t.route_id = sqlc.arg('route_id')
   AND t.max_departure_time >= sqlc.arg('from_time')
   AND bte.block_trip_index_id IN (sqlc.slice('index_ids'))
   AND bte.service_id IN (sqlc.slice('service_ids'))
-ORDER BY t.min_arrival_time DESC
+ORDER BY t.min_arrival_time DESC, t.id DESC
 LIMIT 1;
 
 -- name: GetBlockTripIndexIDsForBlocks :many
@@ -1460,7 +1460,7 @@ FROM (
 -- name: GetBlockTripSequence :one
 -- Calculates a trip's zero-based index within its block's ordered sequence,
 WITH BlockTrips AS (
-    SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time) - 1 AS seq
+    SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
@@ -1472,8 +1472,8 @@ SELECT seq FROM BlockTrips WHERE id = @trip_id;
 WITH NavTrips AS (
     SELECT
         id,
-        LAG(id)  OVER (ORDER BY min_arrival_time) AS prev_trip_id,
-        LEAD(id) OVER (ORDER BY min_arrival_time) AS next_trip_id
+        LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
+        LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
@@ -1488,7 +1488,7 @@ SELECT st.*
 FROM stop_times st
 WHERE st.trip_id = (
     SELECT next_trip_id FROM (
-        SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time) AS next_trip_id
+        SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
         FROM trips
         WHERE block_id = @block_id
           AND service_id IN (sqlc.slice('service_ids'))
