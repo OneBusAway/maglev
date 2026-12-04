@@ -997,6 +997,8 @@ WHERE
 -- Every trip's scheduled span in the given blocks, ordered so the caller can
 -- walk one block's trips at a time to test the block's whole span against a
 -- window and pick an anchor trip within it -- see inServiceTripIDs.
+-- Trips with only flex records have no stop_times and so no span; they would
+-- sort first and stop the caller from anchoring their block.
 SELECT
     t.block_id,
     t.id,
@@ -1007,6 +1009,7 @@ FROM
 WHERE
     t.block_id IN (sqlc.slice('block_ids'))
     AND t.service_id IN (sqlc.slice('service_ids'))
+    AND t.min_arrival_time IS NOT NULL
 ORDER BY
     t.block_id ASC,
     t.min_arrival_time ASC;
