@@ -440,7 +440,7 @@ func (manager *Manager) GetStopsForLocation(
 
 	bounds := BoundsFromParams(loc)
 
-	stops, err := manager.queryStopsInBounds(ctx, bounds)
+	stops, err := manager.GetActiveStopsWithinBounds(ctx, bounds)
 	if err != nil {
 		return nil, false, fmt.Errorf("query stops within bounds: %w", err)
 	}
@@ -566,7 +566,7 @@ func (manager *Manager) GetStopsInBounds(
 	clamp ...bool,
 ) ([]gtfsdb.Stop, error) {
 	bounds := BoundsFromParams(loc, clamp...)
-	stops, err := manager.queryStopsInBounds(ctx, bounds)
+	stops, err := manager.GetActiveStopsWithinBounds(ctx, bounds)
 	if err != nil {
 		return nil, fmt.Errorf("could not query stops within bounds: %w", err)
 	}
@@ -598,9 +598,9 @@ func (manager *Manager) GetStopIDsWithinBounds(
 	return ids, nil
 }
 
-// queryStopsInBounds retrieves all active stops within the given geographic bounds
+// GetActiveStopsWithinBounds retrieves all active stops within the given geographic bounds
 // from the database's stops_rtree spatial index.
-func (manager *Manager) queryStopsInBounds(ctx context.Context, bounds utils.CoordinateBounds) ([]gtfsdb.Stop, error) {
+func (manager *Manager) GetActiveStopsWithinBounds(ctx context.Context, bounds utils.CoordinateBounds) ([]gtfsdb.Stop, error) {
 	if bounds.MinLat > bounds.MaxLat {
 		return nil, fmt.Errorf("query min lat %f exceeds max lat %f", bounds.MinLat, bounds.MaxLat)
 	}
