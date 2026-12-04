@@ -306,10 +306,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		numberOfStopsAway int
 	)
 
-	// If vehicleId is provided, validate it matches the trip
+	// If vehicleId is provided, validate it matches the trip's block instance:
+	// the plural endpoint reports a vehicle that is still on an earlier trip.
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight, positionOnTrip)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight, positionOnBlockInstance)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
