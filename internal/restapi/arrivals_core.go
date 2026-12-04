@@ -1283,13 +1283,16 @@ func isRouteTypeAllowed(routeType int64, allowed []int) bool {
 	return false
 }
 
-// arrivalsReferencesInput describes how to namespace the entities gathered in an
-// arrivalsAccumulator. stopAgencies maps a bare stop ID to its owning agency;
-// stops missing from it fall back to fallbackAgencyID.
+// stopRouteSets holds agency-prefixed route IDs per stop.
+type stopRouteSets map[string]map[string]bool
+
+// arrivalsReferencesInput supplies agency IDs and optional route filters for the
+// entities gathered in an arrivalsAccumulator.
 type arrivalsReferencesInput struct {
 	fallbackAgencyID string
 	stopAgencies     map[string]string
 	primaryAgency    *gtfsdb.Agency
+	stopRouteIDs     stopRouteSets // keyed by serialized stop ID; an empty set means no routes qualify
 }
 
 // buildArrivalsReferences assembles the references block for a set of arrivals:
@@ -1390,7 +1393,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			continue
 		}
 
-		combinedRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
+		staticRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
 		stop := models.Stop{
 			Name:               nulls.StringOrEmpty(stopData.Name),
 			Lat:                stopData.Lat,
@@ -1399,11 +1402,19 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
-			RouteIDs:           combinedRouteIDs,
-			StaticRouteIDs:     combinedRouteIDs,
+			StaticRouteIDs:     staticRouteIDs,
 		}
 		for _, agencyID := range agencyIDs {
 			stop.ID = utils.FormCombinedID(agencyID, stopID)
+			stop.RouteIDs = staticRouteIDs
+			if eligibleRoutes, filtered := in.stopRouteIDs[stop.ID]; filtered {
+				stop.RouteIDs = make([]string, 0, len(eligibleRoutes))
+				for _, routeID := range staticRouteIDs {
+					if eligibleRoutes[routeID] {
+						stop.RouteIDs = append(stop.RouteIDs, routeID)
+					}
+				}
+			}
 			stop.Parent = parentStationID(agencyID, stopData)
 			if stop.Parent != "" {
 				agenciesByReferenceID[stop.ID] = agencyID

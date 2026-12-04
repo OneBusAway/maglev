@@ -747,13 +747,13 @@ func TestTruncateLocationListsCapsAtEndpointCeiling(t *testing.T) {
 		stops:    stops,
 		stopIDs:  stopIDs,
 		arrivals: arrivals,
-		nearby:   nearby,
+		nearby:   nearbyLocationStops{stops: nearby},
 	}, models.MaxCountForArrivalsForLocation)
 
 	assert.Len(t, lists.stops, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.stopIDs, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.arrivals, models.MaxCountForArrivalsForLocation)
-	assert.Len(t, lists.nearby, models.MaxCountForArrivalsForLocation)
+	assert.Len(t, lists.nearby.stops, models.MaxCountForArrivalsForLocation)
 	assert.True(t, lists.limitExceeded, "truncating any list must set limitExceeded")
 }
 
@@ -920,7 +920,8 @@ func TestBuildNearbyResultsDropsStopsInactiveOnDate(t *testing.T) {
 	combined := map[string]string{"active": "25_active", "inactive": "25_inactive"}
 	loc := &internalgtfs.LocationParams{Lat: 40.0, Lon: -122.0}
 
-	results := buildNearbyResults(stops, nil, map[string]bool{"active": true, "inactive": false}, combined, loc)
+	routes := stopRouteSets{"active": {"25_route": true}, "inactive": nil}
+	results := buildNearbyResults(stops, routes, combined, loc)
 
 	require.Len(t, results, 1, "stops with no active routes must be dropped")
 	assert.Equal(t, "25_active", results[0].StopID)
