@@ -447,6 +447,66 @@ func TestArrivalsAndDeparturesForStopHandler_RouteAlertReferences(t *testing.T) 
 		"arrival situationId %q must resolve in references.situations", wantSituationID)
 }
 
+// TestArrivalsAndDeparturesForStopHandler_TripAlertReferences verifies that a
+// plain trip-scoped alert appears on the matching arrival and its TripStatus,
+// resolves in references.situations, and stays off entry.situationIds (which
+// holds only stop and serving-route alerts).
+func TestArrivalsAndDeparturesForStopHandler_TripAlertReferences(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	requestURL := arrivalsAndDeparturesURL(arrivalsTestStopID,
+		url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}})
+	_, initial := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.NotEmpty(t, initial.Data.Entry.ArrivalsAndDepartures,
+		"fixture stop should have an arrival in the test window")
+
+	target := initial.Data.Entry.ArrivalsAndDepartures[0]
+	agencyID, tripID, err := utils.ExtractAgencyIDAndCodeID(target.TripID)
+	require.NoError(t, err)
+
+	const alertID = "plural-arrivals-trip-alert"
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID:               alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{TripID: &gtfs.TripID{ID: tripID}}},
+		Header:           []gtfs.AlertText{{Text: "Plural arrivals trip alert", Language: "en"}},
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	wantSituationID := utils.FormCombinedID(agencyID, alertID)
+	var matchedCount int
+	for i := range model.Data.Entry.ArrivalsAndDepartures {
+		arrival := &model.Data.Entry.ArrivalsAndDepartures[i]
+		if arrival.TripID == target.TripID {
+			matchedCount++
+			require.NotNil(t, arrival.TripStatus)
+			assert.Contains(t, arrival.SituationIDs, wantSituationID,
+				"matching arrival must include the trip-level alert")
+			assert.Contains(t, arrival.TripStatus.SituationIDs, wantSituationID,
+				"trip-level alert must remain on TripStatus")
+		} else {
+			assert.NotContains(t, arrival.SituationIDs, wantSituationID,
+				"other trips at this stop must not get the trip-level alert")
+		}
+	}
+	require.Positive(t, matchedCount, "expected an arrival on the alerted trip")
+	assert.NotContains(t, model.Data.Entry.SituationIDs, wantSituationID,
+		"trip-level alert stays off entry.situationIds; that list is stop + serving-route only")
+
+	var referenced bool
+	for _, situation := range model.Data.References.Situations {
+		if situation.ID == wantSituationID {
+			referenced = true
+			break
+		}
+	}
+	assert.True(t, referenced,
+		"arrival situationId %q must resolve in references.situations", wantSituationID)
+}
+
 func TestArrivalsAndDeparturesForStopHandler_AgencyAlertWithoutArrivals(t *testing.T) {
 	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
 	defer cleanup()
