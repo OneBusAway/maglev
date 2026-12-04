@@ -29,14 +29,10 @@ func tripForVehicleURL(vehicleID string, params ...url.Values) string {
 	return "/api/where/trip-for-vehicle/" + vehicleID + ".json?" + q.Encode()
 }
 
-// setupTestApiWithMockVehicle builds an API with a mock vehicle pointing at the
-// first static trip and returns the API plus the vehicle's combined ID.
-func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID string) {
+// addMockVehicle adds a mock vehicle pointing at the first static trip and returns
+// the vehicle's combined ID.
+func addMockVehicle(t *testing.T, api *RestAPI) string {
 	t.Helper()
-	api = createTestApi(t)
-	t.Cleanup(api.Shutdown)
-	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
-
 	trip := mustGetTrip(t, api)
 	const mockVehicleID = "MOCK_VEHICLE_1"
 	combinedRouteID := utils.FormCombinedID(testdata.Raba.ID, trip.RouteID)
@@ -48,7 +44,19 @@ func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID 
 	// in the package-shared test database for every test that runs afterwards.
 	api.GtfsManager.MockAddVehicle(mockVehicleID, trip.ID, combinedRouteID)
 
-	return api, utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+	return utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+}
+
+// setupTestApiWithMockVehicle builds an API with a mock vehicle pointing at the
+// first static trip and returns the API plus the vehicle's combined ID.
+func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID string) {
+	t.Helper()
+	api = createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	vehicleCombinedID = addMockVehicle(t, api)
+	return api, vehicleCombinedID
 }
 
 func TestTripForVehicleHandler_UnattributedVehicleNotFound(t *testing.T) {
@@ -639,18 +647,10 @@ func TestTripForVehicleHandlerWithInvalidParams(t *testing.T) {
 // params returns a field error (400) instead of 404.
 func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
 	api := createTestApiForValidationTests(t)
-	defer api.Shutdown()
+	t.Cleanup(api.Shutdown)
 	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
-	// Add mock vehicle for the "known vehicle" test case
-	trip := mustGetTrip(t, api)
-	const mockVehicleID = "MOCK_VEHICLE_1"
-	combinedRouteID := utils.FormCombinedID(testdata.Raba.ID, trip.RouteID)
-	api.GtfsManager.MockAddAgency(testdata.Raba.ID, "unitrans")
-	api.GtfsManager.MockAddRoute(combinedRouteID, testdata.Raba.ID, combinedRouteID)
-	api.GtfsManager.MockAddVehicle(mockVehicleID, trip.ID, combinedRouteID)
-
-	knownVehicleID := utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+	knownVehicleID := addMockVehicle(t, api)
 
 	unknownVehicleID := utils.FormCombinedID(testdata.Raba.ID, "invalid")
 	unknownAgencyVehicleID := utils.FormCombinedID("INVALID_AGENCY", "MOCK_VEHICLE_1")
