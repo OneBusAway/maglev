@@ -70,7 +70,13 @@ jobs:
         run: |
           commit=$(git rev-parse 'HEAD^{commit}')
           # Resolve the mutable SHA tag once; a missing build fails rather than rebuilding.
-          digest=$(docker buildx imagetools inspect "$IMAGE:sha-$commit" --format '{{.Manifest.Digest}}')
+          if ! digest=$(docker buildx imagetools inspect "$IMAGE:sha-$commit" --format '{{.Manifest.Digest}}' 2> "$RUNNER_TEMP/source-inspect.err"); then
+            tee < "$RUNNER_TEMP/source-inspect.err" >&2
+            if grep -Fq "$IMAGE:sha-$commit: not found" "$RUNNER_TEMP/source-inspect.err"; then
+              echo "::error::No pre-built image exists at $IMAGE:sha-$commit. This workflow promotes existing images; it does not build them. Wait for the Docker publishing workflow for this commit to finish, or publish an image tagged sha-$commit, then open this failed run in GitHub Actions and select 'Re-run failed jobs'. You do not need to recreate the GitHub release or Git tag."
+            fi
+            exit 1
+          fi
 
           if existing=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}' 2> "$RUNNER_TEMP/version-inspect.err"); then
             if [[ "$existing" != "$digest" ]]; then
