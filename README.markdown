@@ -63,6 +63,30 @@ Run the server with command-line flags:
 
 ```
 
+| Flag | Type | Default | Description |
+| ---- | ---- | ------- | ----------- |
+| `-f` | string | `""` | Path to JSON config file (mutually exclusive with other flags except `-dump-config`) |
+| `-dump-config` | bool | `false` | Dump current configuration as JSON (with secrets redacted) and exit |
+| `-role` | string | `"all"` | Server role (`all`, `ingester`, `server`; currently runs in monolithic mode) |
+| `-port` | int | `4000` | API server port |
+| `-host` | string | `""` | Address to bind the server to (all interfaces when empty) |
+| `-env` | string | `"development"` | Environment (`development`, `test`, `production`) |
+| `-api-keys` | string | `"test"` | Comma-separated API keys |
+| `-exempt-api-keys` | string | `"org.onebusaway.iphone"` | Comma-separated API keys exempt from rate limiting |
+| `-protected-api-keys` | string | `""` | Comma-separated protected API keys (defaults to `GTFS_PROTECTED_API_KEYS`, or `"protected-test-key"` in `development`/`test`; required in `production`) |
+| `-rate-limit` | int | `100` | Requests per second across the entire service (global shared bucket; exempt keys bypass it) |
+| `-gtfs-url` | string | (Sound Transit) | URL or local path for a static GTFS zip file (`https://www.soundtransit.org/GTFS-rail/40_gtfs.zip`) |
+| `-gtfs-static-auth-header-name` | string | `""` | Optional HTTP header name for static GTFS feed auth |
+| `-gtfs-static-auth-header-value` | string | `""` | Optional HTTP header value for static GTFS feed auth |
+| `-trip-updates-url` | string | (Sound Transit) | URL for a GTFS-RT trip updates feed |
+| `-vehicle-positions-url` | string | (Sound Transit) | URL for a GTFS-RT vehicle positions feed |
+| `-service-alerts-url` | string | `""` | URL for a GTFS-RT service alerts feed |
+| `-realtime-auth-header-name` | string | `""` | Optional HTTP header name for GTFS-RT auth |
+| `-realtime-auth-header-value` | string | `""` | Optional HTTP header value for GTFS-RT auth |
+| `-data-path` | string | `"./gtfs.db"` | Path to the SQLite database containing GTFS data |
+| `-tls-cert-path` | string | `""` | Path to TLS certificate file (enables HTTPS when set with `-tls-key-path`) |
+| `-tls-key-path` | string | `""` | Path to TLS private key file (enables HTTPS when set with `-tls-cert-path`) |
+
 ### JSON Configuration File
 
 Alternatively, use a JSON configuration file with the `-f` flag:
@@ -132,7 +156,7 @@ To load the static feeds that obacloud publishes, replace the static feed key wi
 
 Maglev reads the manifest once, at startup, and retries a failed fetch with backoff before it gives up. The daily static reload downloads the feed URLs the manifest listed at startup, so restart Maglev to pick up a changed manifest. A query string in the manifest URL, such as a signature, is redacted in logs and in `-dump-config` output.
 
-**Note:** The `-f` flag is mutually exclusive with other command-line flags. If you use `-f`, all other configuration flags will be ignored. The system will return an error if you try to use both.
+**Note:** The `-f` flag is mutually exclusive with other configuration flags, except `-dump-config`. Combining `-f` with any other flag logs an error and exits with status 1.
 
 **Dump Current Configuration:**
 
@@ -160,11 +184,13 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 
 | Option             | Type    | Default         | Description                                 |
 | ------------------ | ------- | --------------- | ------------------------------------------- |
+| `role`               | string  | `"all"`         | Server role (`all`, `ingester`, `server`; currently runs in monolithic mode) |
 | `port`               | integer | 4000            | API server port                             |
+| `host`               | string  | `""`            | Address to bind the server to (all interfaces when empty) |
 | `env`                | string  | "development"   | Environment (development, test, production) |
 | `api-keys`           | array   | ["test"]        | API keys for authentication                 |
-| `protected-api-keys` | array   | (test keys)     | Secret API keys for sensitive endpoints     |
-| `exempt-api-keys`    | array   | (Sound Transit) | API keys exempt from rate limiting          |
+| `protected-api-keys` | array   | `["protected-test-key"]` (`development`/`test`); none (`production`) | Secret API keys for sensitive endpoints (required explicitly in `production` unless `GTFS_PROTECTED_API_KEYS` is set) |
+| `exempt-api-keys`    | array   | `["org.onebusaway.iphone"]` | API keys exempt from rate limiting          |
 | `log-level`          | string  | "info"          | Log level (debug, info, warn, error)        |
 | `log-format`         | string  | "text"          | Log format (text, json)                     |
 | `rate-limit`         | integer | 100             | Requests per second across the whole service (shared bucket; exempt keys bypass it) |
@@ -172,7 +198,24 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 | `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
 | `gtfs-bundle-inputs-url` | string | (none)      | URL or path of an obacloud `bundle-inputs.json` manifest that lists the static feeds, read at startup. Replaces both static feed keys (only the first manifest feed is imported for now) |
 | `gtfs-rt-feeds`      | array   | (Sound Transit) | GTFS-RT feed configurations (see below)     |
-| `data-path`          | string  | "./gtfs.db"     | Path to SQLite database                     |
+| `data-path`          | string  | "./gtfs.db"     | Path to SQLite database (cannot contain `..`) |
+| `tls-cert-path`      | string  | `""`            | Path to TLS certificate file (enables HTTPS when set together with `tls-key-path`) |
+| `tls-key-path`       | string  | `""`            | Path to TLS private key file (enables HTTPS when set together with `tls-cert-path`) |
+
+#### Static GTFS Feed Options
+
+Each entry in `gtfs-static-feeds` (and `gtfs-static-feed`) supports:
+
+| Field                | Type    | Default                          | Description |
+| -------------------- | ------- | -------------------------------- | ----------- |
+| `id`                 | string  | auto (`"feed-0"`, `"feed-1"`, …) | Unique name for this feed in logs and metrics |
+| `url`                | string  | (required; Sound Transit on `gtfs-static-feed` if omitted) | `http`/`https` URL or local file path for a static GTFS zip file |
+| `default-agency-id`  | string  | `""`                             | Agency ID for entities naming no agency; must be unique across feeds and omit `_` (validated; not applied until multi-feed import lands) |
+| `agency-id-mappings` | object  | `{}`                             | Map of `old` to `new` agency IDs for `agency.txt` and `routes.txt`; targets must be non-empty and omit `_` (validated; not applied until multi-feed import lands) |
+| `auth-header-name`   | string  | `""`                             | Optional HTTP header name for static GTFS feed auth (must be paired with `auth-header-value`) |
+| `auth-header-value`  | string  | `""`                             | Optional HTTP header value for static GTFS feed auth (must be paired with `auth-header-name`) |
+| `headers`            | object  | `{}`                             | Optional HTTP headers for feed requests (accepted; not applied until multi-feed import lands — use `auth-header-name`/`auth-header-value` for now) |
+| `enable-gtfs-tidy`   | boolean | `false`                          | Enable GTFS tidying with `gtfstidy` (requires `gtfstidy` to be installed) |
 
 #### GTFS-RT Feed Options
 
