@@ -218,6 +218,21 @@ func TestValidateAndFilterGTFSData_ForeignKeys_Filtering(t *testing.T) {
 			expectError:   false,
 		},
 		{
+			name: "stop time with coordinateless stop - filters invalid",
+			mutate: func(d *gtfs.Static) {
+				d.Trips = append(d.Trips, d.Trips[0])
+				valid := d.Trips[1].StopTimes[0]
+				noCoord := gtfs.Stop{Id: "nocoord"}
+				d.Stops = append(d.Stops, noCoord)
+				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
+					valid,
+					{Stop: &noCoord, StopSequence: 2},
+				}
+			},
+			expectedTrips: 1,
+			expectError:   false,
+		},
+		{
 			name: "all trips invalid returns error",
 			mutate: func(d *gtfs.Static) {
 				d.Trips[0].StopTimes = nil
@@ -274,18 +289,29 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 		Parent:    &validParent,
 	})
 
+	// Add a fourth stop whose parent_station exists in Stops but lacks coordinates; it should be cleared.
+	noCoordParent := gtfs.Stop{Id: "coordinateless-parent"}
+	data.Stops = append(data.Stops, noCoordParent, gtfs.Stop{
+		Id:        "stop4",
+		Latitude:  &lat,
+		Longitude: &lon,
+		Parent:    &noCoordParent,
+	})
+
 	if err := ValidateAndFilterGTFSData(data, nil); err != nil {
 		t.Fatalf("expected validation to succeed, got error: %v", err)
 	}
 
-	// stop2's orphan parent should be cleared.
-	var stop2, stop3 *gtfs.Stop
+	// stop2's orphan parent and stop4's coordinateless parent should be cleared.
+	var stop2, stop3, stop4 *gtfs.Stop
 	for i := range data.Stops {
 		switch data.Stops[i].Id {
 		case "stop2":
 			stop2 = &data.Stops[i]
 		case "stop3":
 			stop3 = &data.Stops[i]
+		case "stop4":
+			stop4 = &data.Stops[i]
 		}
 	}
 	if stop2 == nil {
@@ -301,5 +327,12 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 	}
 	if stop3.Parent == nil || stop3.Parent.Id != validParent.Id {
 		t.Errorf("expected stop3.Parent to reference %q, got %+v", validParent.Id, stop3.Parent)
+	}
+
+	if stop4 == nil {
+		t.Fatal("stop4 was unexpectedly removed")
+	}
+	if stop4.Parent != nil {
+		t.Errorf("expected stop4.Parent to be cleared, got %+v", stop4.Parent)
 	}
 }
