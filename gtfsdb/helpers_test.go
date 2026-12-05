@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -251,8 +253,16 @@ type queryMetricCall struct {
 	hadErr    bool
 }
 
+type queryDurationCall struct {
+	queryName string
+	op        string
+	duration  time.Duration
+	hadErr    bool
+}
+
 type testQueryMetricsRecorder struct {
-	calls []queryMetricCall
+	calls         []queryMetricCall
+	durationCalls []queryDurationCall
 }
 
 func (r *testQueryMetricsRecorder) RecordDBQuery(queryName, op string, err error) {
@@ -263,32 +273,193 @@ func (r *testQueryMetricsRecorder) RecordDBQuery(queryName, op string, err error
 	})
 }
 
-func TestSlowQueryDB_RecordsQueryMetrics(t *testing.T) {
-	db, err := sql.Open(DriverName, ":memory:")
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+func (r *testQueryMetricsRecorder) RecordDBQueryDuration(queryName, op string, duration time.Duration, err error) {
+	r.durationCalls = append(r.durationCalls, queryDurationCall{
+		queryName: queryName,
+		op:        op,
+		duration:  duration,
+		hadErr:    err != nil,
+	})
+}
 
+func findQueryMetric(calls []queryMetricCall, queryName, op string, hadErr bool) bool {
+	for _, call := range calls {
+		if call.queryName == queryName && call.op == op && call.hadErr == hadErr {
+			return true
+		}
+	}
+	return false
+}
+
+func findQueryDuration(calls []queryDurationCall, queryName, op string, hadErr bool) (time.Duration, bool) {
+	for _, call := range calls {
+		if call.queryName == queryName && call.op == op && call.hadErr == hadErr {
+			return call.duration, true
+		}
+	}
+	return 0, false
+}
+
+type delayedTestRows struct {
+	delay   time.Duration
+	emitted bool
+}
+
+func (r *delayedTestRows) Columns() []string {
+	return []string{"value"}
+}
+
+func (r *delayedTestRows) Close() error {
+	return nil
+}
+
+func (r *delayedTestRows) Next(dest []driver.Value) error {
+	if r.emitted {
+		return io.EOF
+	}
+
+	time.Sleep(r.delay)
+	dest[0] = int64(1)
+	r.emitted = true
+	return nil
+}
+
+func TestInstrumentedRows_RecordsDurationThroughConsumption(t *testing.T) {
+	recorder := &testQueryMetricsRecorder{}
+	const rowDelay = 40 * time.Millisecond
+
+	rows := newInstrumentedRows(
+		context.Background(),
+		&delayedTestRows{delay: rowDelay},
+		"ReadLatencyProbe",
+		"query",
+		recorder,
+		time.Now(),
+	)
+
+	dest := make([]driver.Value, 1)
+
+	require.NoError(t, rows.Next(dest))
+	require.Equal(t, int64(1), dest[0])
+	require.ErrorIs(t, rows.Next(dest), io.EOF)
+	require.NoError(t, rows.Close())
+
+	duration, ok := findQueryDuration(
+		recorder.durationCalls,
+		"ReadLatencyProbe",
+		"query",
+		false,
+	)
+
+	require.True(t, ok, "missing read duration")
+	assert.GreaterOrEqual(t, duration, rowDelay)
+	require.Len(t, recorder.durationCalls, 1)
+}
+
+func TestInstrumentedRows_RecordsCancelledContextAsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	recorder := &testQueryMetricsRecorder{}
+	rows := newInstrumentedRows(
+		ctx,
+		&delayedTestRows{},
+		"CancelledRead",
+		"query",
+		recorder,
+		time.Now(),
+	)
+
+	dest := make([]driver.Value, 1)
+	require.NoError(t, rows.Next(dest))
+
+	cancel()
+	// database/sql can close driver rows after context cancellation while the
+	// driver's Close still returns nil. The metric must retain the context error.
+	require.NoError(t, rows.Close())
+
+	assert.True(t, findQueryMetric(recorder.calls, "CancelledRead", "query", true))
+	_, ok := findQueryDuration(recorder.durationCalls, "CancelledRead", "query", true)
+	require.True(t, ok, "cancelled reads should record an error duration")
+	require.Len(t, recorder.durationCalls, 1)
+}
+
+func TestDriverMetrics_RecordPreparedQueriesAndTransactionExecutions(t *testing.T) {
 	ctx := context.Background()
 	recorder := &testQueryMetricsRecorder{}
+	db, err := createDB(Config{
+		DBPath:               ":memory:",
+		Env:                  appconf.Test,
+		QueryMetricsRecorder: recorder,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	wrapper := newMetricsWrapper(db)
-	wrapper.queryMetrics = recorder
+	queries, err := Prepare(ctx, db)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, queries.Close()) })
 
-	_, err = wrapper.QueryContext(ctx, "-- name: ListAgencies :many\nSELECT 1")
+	// Exercise a prepared sqlc statement through Queries.WithTx. This used to
+	// bypass wrapper-level instrumentation because sqlc rebinds the statement to *sql.Tx.
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	qtx := queries.WithTx(tx)
+	_, err = qtx.CreateAgency(ctx, CreateAgencyParams{
+		ID:       "agency-metrics",
+		Name:     "Metrics Agency",
+		Url:      "https://example.com",
+		Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	agencies, err := queries.ListAgencies(ctx)
+	require.NoError(t, err)
+	require.Len(t, agencies, 1)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, queries.WithTx(tx).ClearAgencies(ctx))
+	require.NoError(t, tx.Commit())
+
+	// Verify that ordinary SQLite reads produce query metrics.
+	rows, err := db.QueryContext(ctx, `-- name: ReadLatencyProbe :many
+SELECT 1`)
 	require.NoError(t, err)
 
-	_, err = wrapper.ExecContext(ctx, "-- name: BrokenExec :exec\nTHIS IS INVALID SQL")
+	readRows := 0
+	for rows.Next() {
+		var value int64
+		require.NoError(t, rows.Scan(&value))
+		readRows++
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Equal(t, 1, readRows)
+
+	_, err = db.ExecContext(ctx, "-- name: BrokenExec :exec\nTHIS IS INVALID SQL")
 	require.Error(t, err)
 
-	row := wrapper.QueryRowContext(ctx, "SELECT 1")
-	var n int
-	require.NoError(t, row.Scan(&n))
-	assert.Equal(t, 1, n)
+	assert.True(t, findQueryMetric(recorder.calls, "CreateAgency", "query", false))
+	assert.True(t, findQueryMetric(recorder.calls, "ListAgencies", "query", false))
+	assert.True(t, findQueryMetric(recorder.calls, "ClearAgencies", "exec", false))
+	assert.True(t, findQueryMetric(recorder.calls, "ReadLatencyProbe", "query", false))
+	assert.True(t, findQueryMetric(recorder.calls, "BrokenExec", "exec", true))
 
-	require.Len(t, recorder.calls, 3)
-	assert.Equal(t, queryMetricCall{queryName: "ListAgencies", op: "query", hadErr: false}, recorder.calls[0])
-	assert.Equal(t, queryMetricCall{queryName: "BrokenExec", op: "exec", hadErr: true}, recorder.calls[1])
-	assert.Equal(t, queryMetricCall{queryName: "unknown", op: "query_row", hadErr: false}, recorder.calls[2])
+	for _, query := range []struct{ name, op string }{
+		{"CreateAgency", "query"},
+		{"ListAgencies", "query"},
+		{"ClearAgencies", "exec"},
+	} {
+		_, ok := findQueryDuration(recorder.durationCalls, query.name, query.op, false)
+		require.Truef(t, ok, "missing duration for %s (%s)", query.name, query.op)
+	}
+
+	_, ok := findQueryDuration(recorder.durationCalls, "ReadLatencyProbe", "query", false)
+	require.True(t, ok, "missing read duration")
+
+	_, ok = findQueryDuration(recorder.durationCalls, "BrokenExec", "exec", true)
+	assert.True(t, ok, "failed executions should record their duration and error status")
 }
 
 func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
@@ -355,9 +526,9 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
 	agencies, err := client.Queries.ListAgencies(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, agencies)
-
-	require.Len(t, recorder.calls, 1)
-	assert.Equal(t, queryMetricCall{queryName: "ListAgencies", op: "query", hadErr: false}, recorder.calls[0])
+	assert.True(t, findQueryMetric(recorder.calls, "ListAgencies", "query", false))
+	_, ok := findQueryDuration(recorder.durationCalls, "ListAgencies", "query", false)
+	assert.True(t, ok)
 }
 
 func TestExtractQueryName(t *testing.T) {
