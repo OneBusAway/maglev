@@ -1082,6 +1082,9 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 	api.applyTripStatusPrediction(ctx, arrival, tripStatus, statusExtras, in, acc.deviationSamples)
 
 	arrival.TripStatus = tripStatus
+	if tripStatus != nil {
+		arrival.OccupancyStatus = tripStatus.OccupancyStatus
+	}
 	applyVehicleRecordUpdateTime(arrival, tripStatus, statusExtras)
 	arrival.DistanceFromStop = distanceFromStop
 	arrival.NumberOfStopsAway = numberOfStopsAway
