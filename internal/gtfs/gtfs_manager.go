@@ -288,6 +288,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	// Startup validation and logging for agency filtering
 	validAgencies, err := manager.GtfsDB.Queries.ListAgencyIds(ctx)
 	if err != nil {
+		_ = gtfsDB.Close()
 		return nil, err
 	}
 
