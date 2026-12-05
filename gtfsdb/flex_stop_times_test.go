@@ -164,15 +164,18 @@ func TestStreamedImportKeepsStopsOfLocationDeviatedTrip(t *testing.T) {
 }
 
 func TestStopTimesAtStops(t *testing.T) {
-	s1, s2 := &gtfs.Stop{Id: "S1"}, &gtfs.Stop{Id: "S2"}
+	lat, lon := 47.6, -122.3
+	s1 := &gtfs.Stop{Id: "S1", Latitude: &lat, Longitude: &lon}
+	s2 := &gtfs.Stop{Id: "S2", Latitude: &lat, Longitude: &lon}
+	noCoord := &gtfs.Stop{Id: "NC"}
 
 	allAtStops := []gtfs.ScheduledStopTime{{Stop: s1}, {Stop: s2}}
 	got := stopTimesAtStops(allAtStops)
 	assert.Equal(t, allAtStops, got)
-	assert.Same(t, &allAtStops[0], &got[0], "with no Flex rows the slice is returned unchanged")
+	assert.Same(t, &allAtStops[0], &got[0], "with no Flex or coordinateless rows the slice is returned unchanged")
 
-	mixed := []gtfs.ScheduledStopTime{{Stop: s1}, {}, {Stop: s2}, {}}
+	mixed := []gtfs.ScheduledStopTime{{Stop: s1}, {}, {Stop: noCoord}, {Stop: s2}, {}}
 	assert.Equal(t, []gtfs.ScheduledStopTime{{Stop: s1}, {Stop: s2}}, stopTimesAtStops(mixed))
 
-	assert.Empty(t, stopTimesAtStops([]gtfs.ScheduledStopTime{{}, {}}))
+	assert.Empty(t, stopTimesAtStops([]gtfs.ScheduledStopTime{{}, {Stop: noCoord}}))
 }
