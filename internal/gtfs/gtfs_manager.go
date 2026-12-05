@@ -51,6 +51,8 @@ type Manager struct {
 	staticUpdateMutex sync.Mutex // Protects against concurrent ReloadStatic calls
 	config            Config
 	shutdownChan      chan struct{}
+	shutdownCtx       context.Context
+	shutdownCancel    context.CancelFunc
 	wg                sync.WaitGroup
 	shutdownOnce      sync.Once
 	shutdownErr       error
@@ -279,7 +281,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
 	}
 
-	manager.PrintStatistics()
+	manager.PrintStatistics(ctx)
 
 	// Startup validation and logging for agency filtering
 	validAgencies, err := manager.GtfsDB.Queries.ListAgencyIds(ctx)
@@ -323,6 +325,8 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	// Everything is now warm and ready for traffic
 	manager.MarkReady()
 
+	manager.shutdownCtx, manager.shutdownCancel = context.WithCancel(context.Background())
+
 	if !config.isLocalFile() {
 		manager.wg.Add(1)
 		go manager.updateStaticGTFS()
@@ -345,6 +349,13 @@ func (manager *Manager) SetGtfsURL(url string) {
 	manager.config.GtfsURL = url
 }
 
+func (manager *Manager) workerContext() context.Context {
+	if manager.shutdownCtx != nil {
+		return manager.shutdownCtx
+	}
+	return context.Background()
+}
+
 // Shutdown stops the background workers and closes the database once they
 // have exited. It waits only until ctx is done, because a real-time feed
 // fetch that never returns would otherwise block the caller forever. On
@@ -353,6 +364,9 @@ func (manager *Manager) SetGtfsURL(url string) {
 func (manager *Manager) Shutdown(ctx context.Context) error {
 	manager.shutdownOnce.Do(func() {
 		close(manager.shutdownChan)
+		if manager.shutdownCancel != nil {
+			manager.shutdownCancel()
+		}
 		logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
 		closed := make(chan error, 1)
@@ -838,12 +852,11 @@ func (manager *Manager) GetAllTripUpdates() []gtfs.Trip {
 }
 
 // IMPORTANT: Caller must hold manager.RLock() before calling this method.
-func (manager *Manager) PrintStatistics() {
+func (manager *Manager) PrintStatistics(ctx context.Context) {
 	if manager.GtfsDB == nil || manager.GtfsDB.Queries == nil {
 		return
 	}
 
-	ctx := context.Background()
 	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
 	countOrZero := func(n int64, err error) int64 {
