@@ -1035,3 +1035,65 @@ func TestRedactURLError_QuotedURLWithControlCharacter(t *testing.T) {
 	assert.Contains(t, got.URL, RedactedValue)
 	assert.NotContains(t, got.Error(), "QUOTED_URL_SECRET")
 }
+
+func TestRedactURLError_RedactsRedirectLocation(t *testing.T) {
+	const sourceURL = "https://feeds.example.test/feed?token=SOURCE_SECRET"
+
+	tests := []struct {
+		name     string
+		location string
+		secrets  []string
+	}{
+		{
+			name:     "malformed absolute redirect",
+			location: "https://cdn.example.test/bad%zz?token=ABSOLUTE_REDIRECT_SECRET",
+			secrets:  []string{"ABSOLUTE_REDIRECT_SECRET"},
+		},
+		{
+			name:     "malformed relative redirect",
+			location: "/bad%zz?token=RELATIVE_REDIRECT_SECRET",
+			secrets:  []string{"RELATIVE_REDIRECT_SECRET"},
+		},
+		{
+			name:     "malformed relative redirect with fragment",
+			location: "/bad%zz?token=FRAGMENT_REDIRECT_SECRET#section",
+			secrets:  []string{"FRAGMENT_REDIRECT_SECRET"},
+		},
+		{
+			name:     "apostrophe in quoted location",
+			location: "/bad%zz?token='APOSTROPHE_REDIRECT_SECRET",
+			secrets:  []string{"APOSTROPHE_REDIRECT_SECRET"},
+		},
+		{
+			name:     "scheme-relative redirect with userinfo",
+			location: "//REDIRECT_USER:REDIRECT_PASSWORD@cdn.example.test/bad%zz?token=SCHEME_RELATIVE_SECRET",
+			secrets:  []string{"REDIRECT_USER", "REDIRECT_PASSWORD", "SCHEME_RELATIVE_SECRET"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, parseErr := url.Parse(tt.location)
+			require.Error(t, parseErr)
+
+			cause := fmt.Errorf("failed to parse Location header %q: %v", tt.location, parseErr)
+			original := &url.Error{Op: "Get", URL: sourceURL, Err: cause}
+
+			redacted := RedactURLError(original, sourceURL)
+			require.Error(t, redacted)
+			assert.NotContains(t, redacted.Error(), "SOURCE_SECRET")
+			assert.Contains(t, redacted.Error(), "failed to parse Location header")
+
+			var gotURL *url.Error
+			require.ErrorAs(t, redacted, &gotURL)
+			require.Error(t, gotURL.Err)
+			assert.NotContains(t, gotURL.URL, "SOURCE_SECRET")
+			assert.NotContains(t, gotURL.Error(), "SOURCE_SECRET")
+			for _, secret := range tt.secrets {
+				assert.NotContains(t, redacted.Error(), secret)
+				assert.NotContains(t, gotURL.Error(), secret)
+				assert.NotContains(t, gotURL.Err.Error(), secret)
+			}
+		})
+	}
+}

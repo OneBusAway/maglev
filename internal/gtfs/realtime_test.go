@@ -210,6 +210,57 @@ func TestLoadRealtimeData_RedactsQueryFromTransportError(t *testing.T) {
 	assert.Contains(t, urlErr.URL, appconf.RedactedValue)
 }
 
+func TestLoadRealtimeData_RedactsMalformedRedirectLocation(t *testing.T) {
+	const sourceSecret = "REALTIME_REDIRECT_SOURCE_SECRET"
+	const redirectSecret = "REALTIME_REDIRECT_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/bad%zz?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.pb?token=" + sourceSecret
+	_, err := loadRealtimeData(context.Background(), sourceURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+	assert.Contains(t, err.Error(), "failed to parse Location header")
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.Error(), sourceSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
+}
+
+func TestLoadRealtimeData_RedactsRedirectLoopLocation(t *testing.T) {
+	const sourceSecret = "REALTIME_REDIRECT_LOOP_SOURCE_SECRET"
+	const redirectSecret = "REALTIME_REDIRECT_LOOP_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/loop?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/start?token=" + sourceSecret
+	_, err := loadRealtimeData(context.Background(), sourceURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.URL, redirectSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
+}
+
 func TestLoadRealtimeData_Non200StatusCode(t *testing.T) {
 	tests := []struct {
 		name       string
