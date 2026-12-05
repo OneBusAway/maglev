@@ -217,7 +217,7 @@ func situationAffectedEntities(alert internalgtfs.FeedAlert, agencies situationA
 		affectedEntity := models.AffectedEntity{
 			AgencyID:      getStringValue(entity.AgencyID),
 			ApplicationID: "",
-			DirectionID:   entity.DirectionID.String(),
+			DirectionID:   "",
 			RouteID:       routeID,
 			StopID:        stopID,
 			TripID:        tripID,
