@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
@@ -2334,4 +2335,64 @@ func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	assert.Empty(t, model.Data.References.Routes, "references.routes must be empty when includeReferences=false")
 	assert.Empty(t, model.Data.References.Trips, "references.trips must be empty when includeReferences=false")
 	assert.Empty(t, model.Data.References.Stops, "references.stops must be empty when includeReferences=false")
+}
+
+// TestArrivalAndDepartureForStopHandler_OccupancyStatusFromVehicle verifies that
+// when an active vehicle reports occupancy, arrival-and-departure-for-stop
+// populates entry.occupancyStatus matching entry.tripStatus.occupancyStatus (#2270).
+func TestArrivalAndDepartureForStopHandler_OccupancyStatusFromVehicle(t *testing.T) {
+	t.Run("reported occupancy is populated on arrival entry", func(t *testing.T) {
+		api := createTestApi(t)
+		defer api.Shutdown()
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		tripIDRaw := "0f36bccf-c435-4b31-b001-da345d06a57d"
+		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripIDRaw)
+		require.NoError(t, err)
+
+		occ := gtfsrt.VehiclePosition_OccupancyStatus(gtfsrt.VehiclePosition_STANDING_ROOM_ONLY)
+		api.GtfsManager.MockAddVehicleWithOptions("v_occ_test", trip.ID, trip.RouteID, internalgtfs.MockVehicleOptions{
+			OccupancyStatus: &occ,
+		})
+
+		stopID := utils.FormCombinedID("25", "4062")
+		tripID := utils.FormCombinedID("25", trip.ID)
+		serviceDate := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC)
+
+		endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+			stopID, tripID, serviceDate.UnixMilli())
+		resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotNil(t, model.Data.Entry.TripStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", model.Data.Entry.TripStatus.OccupancyStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", model.Data.Entry.OccupancyStatus)
+	})
+
+	t.Run("omitted occupancy leaves entry occupancyStatus empty", func(t *testing.T) {
+		api := createTestApi(t)
+		defer api.Shutdown()
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		tripIDRaw := "0f36bccf-c435-4b31-b001-da345d06a57d"
+		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripIDRaw)
+		require.NoError(t, err)
+
+		api.GtfsManager.MockAddVehicleWithOptions("v_no_occ", trip.ID, trip.RouteID, internalgtfs.MockVehicleOptions{
+			OccupancyStatus: nil,
+		})
+
+		stopID := utils.FormCombinedID("25", "4062")
+		tripID := utils.FormCombinedID("25", trip.ID)
+		serviceDate := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC)
+
+		endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+			stopID, tripID, serviceDate.UnixMilli())
+		resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotNil(t, model.Data.Entry.TripStatus)
+		assert.Equal(t, "", model.Data.Entry.TripStatus.OccupancyStatus)
+		assert.Equal(t, "", model.Data.Entry.OccupancyStatus)
+	})
 }
