@@ -2335,3 +2335,47 @@ func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	assert.Empty(t, model.Data.References.Trips, "references.trips must be empty when includeReferences=false")
 	assert.Empty(t, model.Data.References.Stops, "references.stops must be empty when includeReferences=false")
 }
+
+func TestArrivalAndDepartureHandler_MultiAgencyReferences(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"a1,Agency A1,http://a1.example.com,America/Los_Angeles\n" +
+			"a2,Agency A2,http://a2.example.com,America/Los_Angeles\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc1,1,1,1,1,1,1,1,20250101,20251231\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r1,a1,10,A1 Route One,3\n" +
+			"r2,a2,20,A2 Route Two,3\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r1,svc1,trip_a1\n" +
+			"r2,svc1,trip_a2\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"stop_1,Shared Stop 1,47.6062,-122.3321\n" +
+			"stop_2,Shared Stop 2,47.6100,-122.3321\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"trip_a1,08:05:00,08:05:00,stop_1,1\n" +
+			"trip_a1,08:15:00,08:15:00,stop_2,2\n" +
+			"trip_a2,08:10:00,08:10:00,stop_1,1\n" +
+			"trip_a2,08:20:00,08:20:00,stop_2,2\n",
+	}
+
+	testClock := clock.NewMockClock(time.Date(2025, time.June, 15, 8, 0, 0, 0, time.UTC))
+	api := createTestApiWithGTFSFixture(t, testClock, "reference-agencies.zip", files)
+
+	serviceDate := time.Date(2025, time.June, 15, 0, 0, 0, 0, time.UTC)
+	endpoint := fmt.Sprintf(
+		"/api/where/arrival-and-departure-for-stop/a1_stop_1.json?key=TEST&tripId=a1_trip_a1&serviceDate=%d",
+		serviceDate.UnixMilli(),
+	)
+	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.References.Agencies, 2)
+
+	agencyIDs := make(map[string]bool, len(model.Data.References.Agencies))
+	for _, a := range model.Data.References.Agencies {
+		agencyIDs[a.ID] = true
+	}
+	assert.True(t, agencyIDs["a1"], "expected agency a1 in references.Agencies")
+	assert.True(t, agencyIDs["a2"], "expected agency a2 in references.Agencies")
+}
