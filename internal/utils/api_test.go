@@ -75,6 +75,44 @@ func TestCalculateSecondsSinceServiceDate(t *testing.T) {
 		currentTime := time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC)
 		assert.Equal(t, int64(43200), CalculateSecondsSinceServiceDate(currentTime, serviceDate))
 	})
+
+	t.Run("DST spring forward with servicedate.Start and Midnight (America/Los_Angeles)", func(t *testing.T) {
+		spring := servicedate.New(2025, time.March, 9)
+		currentTime := time.Date(2025, time.March, 9, 8, 0, 0, 0, la)
+
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, spring.Start(la)))
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, spring.Midnight(la)))
+	})
+
+	t.Run("DST fall back with servicedate.Start and Midnight (America/Los_Angeles)", func(t *testing.T) {
+		fallBack := servicedate.New(2024, time.November, 3)
+		currentTime := time.Date(2024, time.November, 3, 8, 0, 0, 0, la)
+
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, fallBack.Start(la)))
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, fallBack.Midnight(la)))
+
+		first130 := time.Date(2024, time.November, 3, 1, 30, 0, 0, la)
+		second130 := time.Date(2024, time.November, 3, 2, 0, 0, 0, la).Add(-30 * time.Minute)
+		assert.Equal(t, int64(5400), CalculateSecondsSinceServiceDate(first130, fallBack.Start(la)))
+		assert.Equal(t, int64(5400), CalculateSecondsSinceServiceDate(second130, fallBack.Start(la)))
+	})
+
+	t.Run("DST midnight spring forward (America/Santiago)", func(t *testing.T) {
+		santiago, err := time.LoadLocation("America/Santiago")
+		require.NoError(t, err)
+
+		spring := servicedate.New(2026, time.September, 6)
+		currentTime := time.Date(2026, time.September, 6, 10, 0, 0, 0, santiago)
+
+		assert.Equal(t, int64(36000), CalculateSecondsSinceServiceDate(currentTime, spring.Midnight(santiago)))
+		assert.Equal(t, int64(36000), CalculateSecondsSinceServiceDate(currentTime, spring.Start(santiago)))
+
+		// At 23:00 on the previous evening (which equals spring.Start), a trip running on
+		// the previous service date must still measure 23:00 (82800s), not 47:00.
+		prevDay := servicedate.New(2026, time.September, 5)
+		elevenPM := time.Date(2026, time.September, 5, 23, 0, 0, 0, santiago)
+		assert.Equal(t, int64(82800), CalculateSecondsSinceServiceDate(elevenPM, prevDay.Start(santiago)))
+	})
 }
 
 func TestExtractCodeID(t *testing.T) {
