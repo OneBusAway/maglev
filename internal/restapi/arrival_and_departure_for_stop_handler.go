@@ -617,12 +617,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	agencies, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesByIDs(ctx, agencyIDs)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch agencies", "error", err)
+		references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
 	}
 	agencyRefs := make([]models.AgencyReference, len(agencies))
 	for i, agency := range agencies {
 		agencyRefs[i] = models.AgencyReferenceFromDatabase(&agency)
 	}
-	references.Agencies = agencyRefs
+	references.Agencies = append(references.Agencies, agencyRefs...)
 
 	if !includeReferences {
 		references = models.NewEmptyReferences()
