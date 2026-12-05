@@ -1751,7 +1751,7 @@ func (manager *Manager) pollFeed(feedCfg RTFeedConfig) {
 			func() {
 				start := time.Now()
 
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				ctx, cancel := context.WithTimeout(manager.workerContext(), 15*time.Second)
 				defer cancel()
 				ctx = logging.WithLogger(ctx, logger)
 
