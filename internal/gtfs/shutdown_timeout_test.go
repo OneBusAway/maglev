@@ -3,10 +3,17 @@ package gtfs
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
+	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
 )
@@ -148,5 +155,113 @@ func TestShutdownClosesDatabaseAfterWorkersExit(t *testing.T) {
 			t.Fatalf("database still open after the worker exited, ping error = %v", pingErr)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Shutdown must cancel an in-flight pollFeed HTTP request rather than waiting
+// for the per-tick 15s context or 10s HTTP client timeout to expire.
+func TestShutdownCancelsInFlightRealtimeFetch(t *testing.T) {
+	testDataPath, err := filepath.Abs(filepath.Join("..", "..", "testdata", "raba.zip"))
+	if err != nil {
+		t.Fatalf("Abs: %v", err)
+	}
+
+	emptyFeed, err := proto.Marshal(&gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0")},
+	})
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+
+	var reqCount atomic.Int32
+	fetchStarted := make(chan struct{})
+	var fetchOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reqCount.Add(1) == 1 {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(emptyFeed)
+			return
+		}
+		fetchOnce.Do(func() { close(fetchStarted) })
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	})
+
+	manager, err := InitGTFSManager(context.Background(), Config{
+		GtfsURL:      testDataPath,
+		GTFSDataPath: ":memory:",
+		Env:          appconf.Test,
+		RTFeeds: []RTFeedConfig{
+			{
+				ID:              "slow-feed",
+				TripUpdatesURL:  server.URL,
+				RefreshInterval: 1,
+				Enabled:         true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("InitGTFSManager: %v", err)
+	}
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		manager.wg.Wait()
+	})
+
+	select {
+	case <-fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pollFeed to start in-flight request")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err = manager.Shutdown(shutdownCtx)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("Shutdown returned %v after %v, want nil (in-flight realtime fetch should be cancelled)", err, elapsed)
+	}
+	if !errors.Is(manager.workerContext().Err(), context.Canceled) {
+		t.Errorf("workerContext().Err() = %v, want context.Canceled after Shutdown", manager.workerContext().Err())
+	}
+}
+
+func TestWorkerContextFallbackAndShutdownCancel(t *testing.T) {
+	direct := &Manager{shutdownChan: make(chan struct{})}
+	if ctx := direct.workerContext(); ctx == nil {
+		t.Fatal("workerContext() on zero-context Manager returned nil")
+	} else if ctx.Err() != nil {
+		t.Errorf("workerContext().Err() on zero-context Manager = %v, want nil", ctx.Err())
+	}
+	if err := direct.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown on zero-context Manager returned %v, want nil", err)
+	}
+
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	managed := &Manager{
+		shutdownChan:   make(chan struct{}),
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
+	}
+	if managed.workerContext().Err() != nil {
+		t.Fatalf("workerContext().Err() before Shutdown = %v, want nil", managed.workerContext().Err())
+	}
+	if err := managed.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown returned %v, want nil", err)
+	}
+	if !errors.Is(managed.workerContext().Err(), context.Canceled) {
+		t.Errorf("workerContext().Err() after Shutdown = %v, want context.Canceled", managed.workerContext().Err())
 	}
 }
