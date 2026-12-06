@@ -447,7 +447,7 @@ func TestMetricsForStop_DwellAtFinalStop(t *testing.T) {
 	}
 
 	currentTime := serviceDate.Add(330 * time.Second)
-	snap := buildSnapshotFromStops(stops, nil, currentTime, serviceDate)
+	snap := snapshotFromStops(stops, currentTime, serviceDate)
 
 	// Target = final stop (Sequence 3). Bus is dwelling at this stop.
 	d, n, ok := snap.metricsForStop("A", 3)
@@ -539,7 +539,7 @@ func TestBlockTripsForServiceDate_CarriesEachTripsShapeID(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	refs := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
+	refs, _ := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
 	require.NotEmpty(t, refs)
 
 	ids := make([]string, len(refs))
@@ -563,7 +563,7 @@ func TestBlockTripsForServiceDate_FallbackCarriesTripShape(t *testing.T) {
 	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: "blockless", RouteID: "route", ServiceID: "service", ShapeID: sql.NullString{String: "shape", Valid: true}})
 	require.NoError(t, err)
 
-	refs := api.blockTripsForServiceDate(ctx, "blockless", rabaServiceDate)
+	refs, _ := api.blockTripsForServiceDate(ctx, "blockless", rabaServiceDate)
 
 	assert.Equal(t, []blockTripRef{{id: "blockless", shapeID: "shape"}}, refs)
 }
@@ -616,7 +616,7 @@ func TestLoadBlockTripData_PopulatesStopTimesAndShape(t *testing.T) {
 	ctx := context.Background()
 
 	tripID := findTripWithBlockAndShape(t, api)
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
+	data, _ := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
 
 	require.Len(t, data, 1)
 	d := data[0]
@@ -645,11 +645,11 @@ func TestLoadBlockTripData_SharesShapeAcrossBlockMates(t *testing.T) {
 	).Scan(&firstTripID, &secondTripID)
 	require.NoError(t, err, "RABA fixture should contain two trips sharing a shape")
 
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, firstTripID, secondTripID))
+	data, _ := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, firstTripID, secondTripID))
 	require.Len(t, data, 2)
 
 	for _, d := range data {
-		alone := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, d.id))
+		alone, _ := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, d.id))
 		require.Len(t, alone, 1)
 		assert.Equal(t, alone[0].shapePoints, d.shapePoints, "trip %s shape points", d.id)
 		assert.Equal(t, alone[0].cumDistances, d.cumDistances, "trip %s cumulative distances", d.id)
@@ -682,8 +682,9 @@ func TestLoadBlockShapes_OmitsShapelessTrip(t *testing.T) {
 	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: "shapeless", RouteID: "route", ServiceID: "service"})
 	require.NoError(t, err)
 
-	shapes := api.loadBlockShapes(ctx, []blockTripRef{{id: "shaped", shapeID: "shape"}, {id: "shapeless"}})
+	shapes, complete := api.loadBlockShapes(ctx, []blockTripRef{{id: "shaped", shapeID: "shape"}, {id: "shapeless"}})
 
+	assert.True(t, complete, "a trip with no shape is missing data, not a failed lookup")
 	require.Contains(t, shapes, "shaped")
 	assert.Len(t, shapes["shaped"].Points, 2)
 	assert.Len(t, shapes["shaped"].CumulativeDistances, 2)
@@ -698,17 +699,37 @@ func TestLoadBlockTripData_KeepsInputOrder(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	refs := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
+	refs, _ := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
 	require.Greater(t, len(refs), 2, "need a block with several trips")
 	slices.Reverse(refs)
 
 	for range 5 {
-		data := api.loadBlockTripData(ctx, refs)
+		data, _ := api.loadBlockTripData(ctx, refs)
 		require.Len(t, data, len(refs), "every RABA block trip has stop times")
 		for i, d := range data {
 			require.Equal(t, refs[i].id, d.id)
 		}
 	}
+}
+
+// emitTestBlockStops runs emitBlockStops with the trips' stop coordinates
+// loaded from the fixture, as buildBlockLayout does.
+func emitTestBlockStops(t testing.TB, api *RestAPI, trips []blockTripData) ([]blockStopMetric, []float64) {
+	t.Helper()
+	var stopIDs []string
+	for _, trip := range trips {
+		stopIDs = append(stopIDs, trip.stopIDs()...)
+	}
+	stopByID, err := api.fetchStopCoords(context.Background(), stopIDs)
+	require.NoError(t, err)
+	return emitBlockStops(trips, newBlockProjectionCache(stopByID))
+}
+
+// snapshotFromStops places a shift made of stops alone, with no trips, at
+// currentTime.
+func snapshotFromStops(stops []blockStopMetric, currentTime, serviceDate time.Time) *scheduledBlockSnapshot {
+	shift := newShiftLayout(nil, stops, nil)
+	return snapshotFromLayout(&shift, currentTime, serviceDate)
 }
 
 // TestEmitBlockStops_ShapelessTripFromStopTimesAlone checks that a block trip's
@@ -730,7 +751,7 @@ func TestEmitBlockStops_ShapelessTripFromStopTimesAlone(t *testing.T) {
 		},
 	}
 
-	metrics, tripOffsets := api.emitBlockStops(ctx, []blockTripData{trip})
+	metrics, tripOffsets := emitTestBlockStops(t, api, []blockTripData{trip})
 
 	require.Len(t, metrics, 2)
 	assert.Equal(t, []float64{0}, tripOffsets)
@@ -745,7 +766,7 @@ func TestLoadBlockTripData_SkipsTripsWithNoData(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	data := api.loadBlockTripData(ctx, []blockTripRef{{id: "trip-does-not-exist"}})
+	data, _ := api.loadBlockTripData(ctx, []blockTripRef{{id: "trip-does-not-exist"}})
 	assert.Empty(t, data)
 }
 
@@ -1034,7 +1055,7 @@ func TestProjectStopsInSequence_MonotonicAlongShape(t *testing.T) {
 	ctx := context.Background()
 
 	tripID := findTripWithBlockAndShape(t, api)
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
+	data, _ := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
 	require.Len(t, data, 1)
 	td := data[0]
 	require.GreaterOrEqual(t, len(td.stopTimes), 2)
@@ -1261,7 +1282,7 @@ func BenchmarkProjectStopsInSequence(b *testing.B) {
 	}
 	for _, trip := range trips {
 		b.Run(trip.name, func(b *testing.B) {
-			data := api.loadBlockTripData(ctx, blockTripRefsFor(b, api, trip.id))
+			data, _ := api.loadBlockTripData(ctx, blockTripRefsFor(b, api, trip.id))
 			require.Len(b, data, 1)
 			tripData := data[0]
 			stopIDs := tripData.stopIDs()
@@ -1291,7 +1312,7 @@ func TestApplyScheduledTripPositionToStatus_PopulatesFields(t *testing.T) {
 	ctx := context.Background()
 
 	tripID := findTripWithBlockAndShape(t, api)
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
+	data, _ := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
 	require.Len(t, data, 1)
 	td := data[0]
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, tripID)
@@ -1575,7 +1596,7 @@ func TestScheduledBlockSnapshot_ClosestAndNextStops(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			snap := buildSnapshotFromStops(stops, nil, time.Unix(0, 0).UTC().Add(time.Duration(tt.currentSeconds)*time.Second), time.Unix(0, 0).UTC())
+			snap := snapshotFromStops(stops, time.Unix(0, 0).UTC().Add(time.Duration(tt.currentSeconds)*time.Second), time.Unix(0, 0).UTC())
 			got, ok := snap.closestAndNextStops()
 			require.True(t, ok)
 			assert.Equal(t, tt.want, got)
@@ -1598,14 +1619,14 @@ func TestScheduledBlockSnapshot_ClosestAndNextStops(t *testing.T) {
 		{"halfway from the departure", 1450, scheduledStops{"second", 150, "second", 150}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			snap := buildSnapshotFromStops(dwell, nil, time.Unix(tt.currentSeconds, 0).UTC(), time.Unix(0, 0).UTC())
+			snap := snapshotFromStops(dwell, time.Unix(tt.currentSeconds, 0).UTC(), time.Unix(0, 0).UTC())
 			got, ok := snap.closestAndNextStops()
 			require.True(t, ok)
 			assert.Equal(t, tt.want, got)
 		})
 	}
 
-	outside := buildSnapshotFromStops(stops, nil, time.Unix(2000, 0).UTC(), time.Unix(0, 0).UTC())
+	outside := snapshotFromStops(stops, time.Unix(2000, 0).UTC(), time.Unix(0, 0).UTC())
 	_, ok := outside.closestAndNextStops()
 	assert.False(t, ok, "past the block's last stop")
 	var none *scheduledBlockSnapshot
@@ -1641,7 +1662,7 @@ func TestBuildSnapshotFromStops_DwellAtStop(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			currentTime := serviceDate.Add(time.Duration(tt.seconds) * time.Second)
 
-			snap := buildSnapshotFromStops(stops, nil, currentTime, serviceDate)
+			snap := snapshotFromStops(stops, currentTime, serviceDate)
 
 			assert.Equal(t, tt.wantNext, snap.NextStopIndex)
 			assert.InDelta(t, tt.wantDistance, snap.DistanceAlongBlock, 0.001)
@@ -1659,7 +1680,7 @@ func TestBuildSnapshotFromStops_NonMonotonicDwell(t *testing.T) {
 	}
 	currentTime := serviceDate.Add(150 * time.Second)
 
-	snap := buildSnapshotFromStops(stops, nil, currentTime, serviceDate)
+	snap := snapshotFromStops(stops, currentTime, serviceDate)
 
 	// The out-of-order final stop makes interpolation clamp to the block's
 	// end. The dwell at index 1 must not override that fallback position.
@@ -1692,7 +1713,7 @@ func TestBuildSnapshotFromStops_DwellAtFinalStop(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			currentTime := serviceDate.Add(time.Duration(tt.seconds) * time.Second)
 
-			snap := buildSnapshotFromStops(stops, nil, currentTime, serviceDate)
+			snap := snapshotFromStops(stops, currentTime, serviceDate)
 
 			assert.Equal(t, tt.wantNext, snap.NextStopIndex)
 			assert.InDelta(t, tt.wantDistance, snap.DistanceAlongBlock, 0.001)
@@ -1712,7 +1733,7 @@ func TestBuildSnapshotFromStops_NonMonotonicFinalStopDwell(t *testing.T) {
 
 	// 330 is inside final stop's arrival (300) to departure (360) window
 	currentTime := serviceDate.Add(330 * time.Second)
-	snap := buildSnapshotFromStops(stops, nil, currentTime, serviceDate)
+	snap := snapshotFromStops(stops, currentTime, serviceDate)
 
 	assert.Equal(t, 3, snap.NextStopIndex)
 	assert.Equal(t, float64(2000), snap.DistanceAlongBlock)
@@ -1720,7 +1741,7 @@ func TestBuildSnapshotFromStops_NonMonotonicFinalStopDwell(t *testing.T) {
 
 	// After departure (370s), dwell check should not apply
 	pastTime := serviceDate.Add(370 * time.Second)
-	pastSnap := buildSnapshotFromStops(stops, nil, pastTime, serviceDate)
+	pastSnap := snapshotFromStops(stops, pastTime, serviceDate)
 
 	assert.Equal(t, -1, pastSnap.NextStopIndex)
 	assert.False(t, pastSnap.InRange)
@@ -1754,7 +1775,7 @@ func TestApplySnapshotStops_DwellAtFinalStop(t *testing.T) {
 	}
 
 	currentTime := serviceDate.Add(330 * time.Second)
-	snap := buildSnapshotFromStops(stops, nil, currentTime, serviceDate)
+	snap := snapshotFromStops(stops, currentTime, serviceDate)
 
 	status := models.NewTripStatus()
 	applySnapshotStops(status, snap, "1")
@@ -2014,7 +2035,7 @@ func TestBlockProjectionReuseSeparatesStopPatternsAndShapes(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 	ctx := t.Context()
-	trips := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, benchTripManyStops))
+	trips, _ := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, benchTripManyStops))
 	require.Len(t, trips, 1)
 	full := trips[0]
 	require.Greater(t, len(full.stopTimes), 3)
@@ -2029,16 +2050,16 @@ func TestBlockProjectionReuseSeparatesStopPatternsAndShapes(t *testing.T) {
 	permuted.stopTimes = slices.Clone(full.stopTimes)
 	last := len(permuted.stopTimes) - 1
 	permuted.stopTimes[0], permuted.stopTimes[last] = permuted.stopTimes[last], permuted.stopTimes[0]
-	original, _ := api.emitBlockStops(ctx, []blockTripData{full})
-	reordered, _ := api.emitBlockStops(ctx, []blockTripData{permuted})
+	original, _ := emitTestBlockStops(t, api, []blockTripData{full})
+	reordered, _ := emitTestBlockStops(t, api, []blockTripData{permuted})
 	require.False(t, slices.EqualFunc(original, reordered, func(a, b blockStopMetric) bool {
 		return a.DistanceAlongTrip == b.DistanceAlongTrip
 	}), "the permutation must change at least one uncached projection")
 	patterns := []blockTripData{full, skip, short, permuted, full}
-	batch, _ := api.emitBlockStops(ctx, patterns)
+	batch, _ := emitTestBlockStops(t, api, patterns)
 	index := 0
 	for _, trip := range patterns {
-		single, _ := api.emitBlockStops(ctx, []blockTripData{trip})
+		single, _ := emitTestBlockStops(t, api, []blockTripData{trip})
 		for _, stop := range single {
 			require.Equal(t, stop.DistanceAlongTrip, batch[index].DistanceAlongTrip)
 			index++
@@ -2145,7 +2166,7 @@ func TestScheduledBlockSnapshot_ScheduledPositionWithoutShape(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			snap := buildSnapshotFromStops(stops, nil, time.Unix(tt.currentSeconds, 0).UTC(), time.Unix(0, 0).UTC())
+			snap := snapshotFromStops(stops, time.Unix(tt.currentSeconds, 0).UTC(), time.Unix(0, 0).UTC())
 			pos, orientation := snap.scheduledPosition()
 			require.NotNil(t, pos)
 			assert.InDelta(t, tt.wantLat, pos.Lat, 1e-9)
@@ -2158,7 +2179,7 @@ func TestScheduledBlockSnapshot_ScheduledPositionWithoutShape(t *testing.T) {
 		})
 	}
 
-	outside := buildSnapshotFromStops(stops, nil, time.Unix(2000, 0).UTC(), time.Unix(0, 0).UTC())
+	outside := snapshotFromStops(stops, time.Unix(2000, 0).UTC(), time.Unix(0, 0).UTC())
 	pos, _ := outside.scheduledPosition()
 	assert.Nil(t, pos, "past the block's last stop")
 }

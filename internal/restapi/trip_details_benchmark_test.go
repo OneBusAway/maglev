@@ -72,7 +72,13 @@ func (db *queryCountingDB) QueryContext(ctx context.Context, query string, args 
 }
 
 func (db *queryCountingDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	db.record(query)
+	if db.record(query) {
+		// *sql.Row has no public constructor, so fail the row with a canceled
+		// context instead.
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		return db.DBTX.QueryRowContext(canceled, query, args...)
+	}
 	return db.DBTX.QueryRowContext(ctx, query, args...)
 }
 
