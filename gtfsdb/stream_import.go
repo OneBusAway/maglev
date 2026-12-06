@@ -116,8 +116,9 @@ func stopTimesAtStops(stopTimes []gtfs.ScheduledStopTime) []gtfs.ScheduledStopTi
 // feedRows reads a feed's stop times and shape points from its stream for
 // StoreGtfsData, one trip or shape at a time.
 type feedRows struct {
-	stream      *gtfs.StaticStream
-	storedTrips map[string]bool
+	stream       *gtfs.StaticStream
+	storedTrips  map[string]bool
+	replacements StopReplacements
 
 	// tripEnds holds the ends of every stored trip once stopTimes has been
 	// read to the end.
@@ -131,14 +132,14 @@ func (data *GtfsData) rows() *feedRows {
 	for _, trip := range data.Static.Trips {
 		storedTrips[trip.ID] = true
 	}
-	return &feedRows{stream: data.stream, storedTrips: storedTrips}
+	return &feedRows{stream: data.stream, storedTrips: storedTrips, replacements: data.StopReplacements}
 }
 
 // errStopped ends a stream early when the rows' consumer stops reading.
 var errStopped = errors.New("stopped reading")
 
 // stopTimes yields the stop times of the stored trips, one trip at a time,
-// and records each trip's ends.
+// with stop consolidation applied, and records each trip's ends.
 func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 	return func(yield func(CreateStopTimeParams) bool) {
 		err := r.stream.EachTripStopTimes(func(tripIndex int, stopTimes []gtfs.ScheduledStopTime) error {
@@ -146,8 +147,10 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 			if !r.storedTrips[trip.ID] {
 				return nil
 			}
-			// Validation already removed trips left with too few.
-			stopTimes = stopTimesAtStops(stopTimes)
+			stopTimes = r.replacements.consolidate(stopTimesAtStops(stopTimes))
+			if len(stopTimes) == 0 {
+				return nil
+			}
 			r.tripEnds = append(r.tripEnds, newTripEnds(trip, stopTimes[0], stopTimes[len(stopTimes)-1]))
 			for _, stopTime := range stopTimes {
 				if !yield(stopTimeParams(trip.ID, stopTime)) {

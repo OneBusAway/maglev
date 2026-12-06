@@ -51,6 +51,10 @@
     "rows": 354,
     "sha256": "bbccc8dd20814ae5f7ee2df2ef5f1969ac68cb204071ab23300aa6fd84ee414e"
   },
+  "stop_consolidations": {
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
   "stop_routes": {
     "rows": 417,
     "sha256": "e0d38a1f7d8b779afcbfe15aecaffb120fbe03012361e2652d8d53f2df87d689"
