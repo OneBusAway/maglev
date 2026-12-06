@@ -24,7 +24,7 @@ import (
 func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Request) {
 	// Trip status for trips on one block repeats the block's trip and service
 	// lookups; the read memo fetches each once.
-	ctx := gtfsdb.WithReadMemo(r.Context())
+	ctx := api.GtfsManager.GtfsDB.WithReadMemo(r.Context())
 
 	parsedReq, fieldErrors, err := api.parseAndValidateRequest(r)
 	if len(fieldErrors) > 0 {

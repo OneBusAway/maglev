@@ -210,7 +210,7 @@ func (api *RestAPI) computeScheduledBlockSnapshot(
 		return hit
 	}
 
-	layout, _ := api.buildBlockLayout(ctx, targetTripID, serviceDate)
+	layout := api.blockLayoutFor(ctx, targetTripID, serviceDate)
 	shift, ok := layout.shiftFor(targetTripID)
 	if !ok {
 		return nil
@@ -363,14 +363,16 @@ func (s *scheduledBlockSnapshot) positionBetweenStops() (*models.Location, float
 		return nil, -1
 	}
 	next := s.Stops[index]
+	// The stop's location is shared with the layout cache, so hand out a copy.
+	atNext := *next.Location
 	if atStop || index == 0 {
-		return next.Location, 0
+		return &atNext, 0
 	}
 	previous := s.Stops[index-1]
 	departed := previous.departureSeconds()
 	span := next.EffectiveStopSeconds - departed
 	if previous.Location == nil || span <= 0 {
-		return next.Location, 0
+		return &atNext, 0
 	}
 	ratio := float64(s.CurrentSeconds-departed) / float64(span)
 	from, to := *previous.Location, *next.Location
@@ -449,7 +451,8 @@ func populateSnapshotCache(
 // projections holds the block's stop coordinates and is shared by its shifts,
 // which often run the same shapes and stop patterns.
 func emitBlockStops(trips []blockTripData, projections *blockProjectionCache) ([]blockStopMetric, []float64) {
-	stops := make([]blockStopMetric, 0, len(trips)*40)
+	// Layouts are cached for a whole import, so size the stops exactly.
+	stops := make([]blockStopMetric, 0, countStopTimes(trips))
 	tripOffsets := make([]float64, len(trips))
 	stopByID := projections.stopByID
 	var cumulativeBlockDist float64
@@ -474,13 +477,17 @@ func emitBlockStops(trips []blockTripData, projections *blockProjectionCache) ([
 			tripStopDistances, tripLength = haversineStopDistances(stopIDs, stopByID)
 		}
 		for k, st := range t.stopTimes {
+			// Each stop-time row carries its own copy of the stop ID; the
+			// stop row's copy is shared by every visit to that stop.
+			stopID := st.StopID
 			var location *models.Location
 			if stop, ok := stopByID[st.StopID]; ok {
+				stopID = stop.ID
 				location = &models.Location{Lat: stop.Lat, Lon: stop.Lon}
 			}
 			stops = append(stops, blockStopMetric{
 				TripID:               t.id,
-				StopID:               st.StopID,
+				StopID:               stopID,
 				StopSequenceInTrip:   int(st.StopSequence),
 				BlockSequence:        blockSeq,
 				EffectiveStopSeconds: utils.EffectiveStopTimeSeconds(st.ArrivalTime, st.DepartureTime),
@@ -495,6 +502,16 @@ func emitBlockStops(trips []blockTripData, projections *blockProjectionCache) ([
 		cumulativeBlockDist += tripLength
 	}
 	return stops, tripOffsets
+}
+
+// countStopTimes returns how many stop times trips have in total, which is
+// how many stops emitBlockStops emits for them.
+func countStopTimes(trips []blockTripData) int {
+	count := 0
+	for _, trip := range trips {
+		count += len(trip.stopTimes)
+	}
+	return count
 }
 
 // blockProjectionCache reuses stop projections within one block snapshot for
@@ -747,7 +764,7 @@ func (api *RestAPI) blockTripIDsForServiceDate(
 	targetTripID string,
 	serviceDate time.Time,
 ) []string {
-	blockTrips, _ := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+	blockTrips, _, _ := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
 	ids := make([]string, len(blockTrips))
 	for i, blockTrip := range blockTrips {
 		ids[i] = blockTrip.id
@@ -757,12 +774,14 @@ func (api *RestAPI) blockTripIDsForServiceDate(
 
 // blockTripsForServiceDate is blockTripIDsForServiceDate with each trip's
 // shape ID, read from the same rows, so loading the block's shapes needs no
-// further trip lookup. complete is false when a query failed.
+// further trip lookup. layoutKey names the block's layout in the layout
+// cache; it is zero when the result is the one-trip fallback, which is not
+// cached. complete is false when a query failed.
 func (api *RestAPI) blockTripsForServiceDate(
 	ctx context.Context,
 	targetTripID string,
 	serviceDate time.Time,
-) (blockTrips []blockTripRef, complete bool) {
+) (blockTrips []blockTripRef, layoutKey blockLayoutKey, complete bool) {
 	// Distinguish "this trip legitimately has no block" (sql.ErrNoRows + invalid
 	// nullable) from "DB blip" so that infrastructure problems don't silently
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
@@ -774,42 +793,44 @@ func (api *RestAPI) blockTripsForServiceDate(
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
-		return []blockTripRef{{id: targetTripID}}, !isRealDBError(err)
+		return []blockTripRef{{id: targetTripID}}, blockLayoutKey{}, !isRealDBError(err)
 	}
 	fallback := []blockTripRef{{id: targetTripID, shapeID: nulls.StringOrEmpty(trip.ShapeID)}}
 	blockIDStr := nulls.StringOrEmpty(trip.BlockID)
 	if blockIDStr == "" {
-		return fallback, true
+		return fallback, blockLayoutKey{}, true
 	}
 	tripsInBlock, err := q.GetTripsByBlockID(ctx, trip.BlockID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
-		return fallback, false
+		return fallback, blockLayoutKey{}, false
 	}
 	if len(tripsInBlock) == 0 {
-		return fallback, true
+		return fallback, blockLayoutKey{}, true
 	}
 	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("date", serviceDate.Format("20060102")))
-		return fallback, false
+		return fallback, blockLayoutKey{}, false
 	}
 	activeSet := make(map[string]struct{}, len(activeServiceIDs))
 	for _, id := range activeServiceIDs {
 		activeSet[id] = struct{}{}
 	}
 	active := make([]blockTripRef, 0, len(tripsInBlock))
+	var blockServiceIDs []string
 	for _, bt := range tripsInBlock {
 		if _, ok := activeSet[bt.ServiceID]; ok {
 			active = append(active, blockTripRef{id: bt.ID, shapeID: nulls.StringOrEmpty(bt.ShapeID)})
+			blockServiceIDs = append(blockServiceIDs, bt.ServiceID)
 		}
 	}
 	if len(active) == 0 {
-		return fallback, true
+		return fallback, blockLayoutKey{}, true
 	}
-	return active, true
+	return active, newBlockLayoutKey(blockIDStr, blockServiceIDs), true
 }
 
 // loadBlockTripData fetches stop_times and shape for every tripID in batched

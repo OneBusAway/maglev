@@ -158,7 +158,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Share database reads and block snapshots across service-date and status lookups.
-	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
+	ctx := WithSnapshotCache(api.GtfsManager.GtfsDB.WithReadMemo(r.Context()), newSnapshotCache())
 	defaults := TripParamDefaults{IncludeTrip: true, IncludeSchedule: true}
 
 	// Format errors do not need the agency timezone. Catch them before GetTrip so

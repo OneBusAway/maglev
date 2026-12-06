@@ -539,7 +539,7 @@ func TestBlockTripsForServiceDate_CarriesEachTripsShapeID(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	refs, _ := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
+	refs, _, _ := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
 	require.NotEmpty(t, refs)
 
 	ids := make([]string, len(refs))
@@ -563,7 +563,7 @@ func TestBlockTripsForServiceDate_FallbackCarriesTripShape(t *testing.T) {
 	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: "blockless", RouteID: "route", ServiceID: "service", ShapeID: sql.NullString{String: "shape", Valid: true}})
 	require.NoError(t, err)
 
-	refs, _ := api.blockTripsForServiceDate(ctx, "blockless", rabaServiceDate)
+	refs, _, _ := api.blockTripsForServiceDate(ctx, "blockless", rabaServiceDate)
 
 	assert.Equal(t, []blockTripRef{{id: "blockless", shapeID: "shape"}}, refs)
 }
@@ -699,7 +699,7 @@ func TestLoadBlockTripData_KeepsInputOrder(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	refs, _ := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
+	refs, _, _ := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
 	require.Greater(t, len(refs), 2, "need a block with several trips")
 	slices.Reverse(refs)
 
@@ -2171,6 +2171,9 @@ func TestScheduledBlockSnapshot_ScheduledPositionWithoutShape(t *testing.T) {
 			require.NotNil(t, pos)
 			assert.InDelta(t, tt.wantLat, pos.Lat, 1e-9)
 			assert.InDelta(t, -122.0, pos.Lon, 1e-9)
+			for _, stop := range stops {
+				assert.NotSame(t, stop.Location, pos, "the stop's location is shared with the layout cache")
+			}
 			if tt.wantAtStop {
 				assert.Zero(t, orientation)
 			} else {

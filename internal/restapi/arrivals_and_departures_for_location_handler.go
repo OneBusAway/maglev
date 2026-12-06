@@ -47,7 +47,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 	// One snapshot cache for the whole request. Trip status runs only for the
 	// arrivals that survive maxCount, and those rows still share block snapshots.
 	// The read memo shares the rows they look up across every stop in the box.
-	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
+	ctx := WithSnapshotCache(api.GtfsManager.GtfsDB.WithReadMemo(r.Context()), newSnapshotCache())
 
 	// Uncapped and clamped: Java computes arrivals for every stop in the box and
 	// only trims the three output lists at the end, so capping the stop query
