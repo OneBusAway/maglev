@@ -158,6 +158,8 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	}
 
 	newRegionBounds := computeRegionBounds(ctx, manager.GtfsDB)
+	manager.refreshConsolidatedStops(ctx, logger)
+
 	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
 	if agencyErr != nil {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
@@ -178,6 +180,19 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	manager.logFeedExpiry(ctx, logger)
 
 	return changed, nil
+}
+
+// refreshConsolidatedStops reloads the absorbed-to-canonical stop map that
+// realtime translation uses. Translation is best effort, so a failed read
+// keeps the previous map rather than failing a reload whose import already
+// succeeded.
+func (manager *Manager) refreshConsolidatedStops(ctx context.Context, logger *slog.Logger) {
+	consolidatedStops, err := loadConsolidatedStopIDs(ctx, manager.GtfsDB)
+	if err != nil {
+		logging.LogError(logger, "Error loading consolidated stops; keeping the previous map", err)
+		return
+	}
+	manager.consolidatedStops.Store(&consolidatedStops)
 }
 
 // storeConfiguredFeed fetches the configured feed and, unless the database
