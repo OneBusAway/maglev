@@ -469,15 +469,8 @@ func (api *RestAPI) nearbyStopsForLocation(
 	agencies *stopAgencyIndex,
 	params arrivalsForLocationParams,
 ) ([]models.StopWithDistance, error) {
-	candidates, err := api.GtfsManager.GetStopsInBounds(ctx, expandLocationForNearby(params.Location), 0, true)
-	if err != nil {
-		return nil, err
-	}
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	nearIDs, err := nearbyCandidateIDs(ctx, candidates, stops)
+	// Candidate stops can lie beyond the primary search bounds.
+	nearIDs, err := api.nearbyStopCandidateIDs(ctx, stops, params.Location)
 	if err != nil {
 		return nil, err
 	}
@@ -516,6 +509,37 @@ func (api *RestAPI) nearbyStopsForLocation(
 	}
 
 	return buildNearbyResults(nearbyStops, servesRouteType, activeOnDate, combinedByBare, params.Location), nil
+}
+
+// expandLocationForNearby adds a 100 m margin to the request location,
+// preserving its radius or span mode.
+func expandLocationForNearby(loc *internalgtfs.LocationParams) *internalgtfs.LocationParams {
+	expanded := *loc
+	if loc.Radius > 0 || !(loc.LatSpan > 0 && loc.LonSpan > 0) {
+		radius := loc.Radius
+		if radius <= 0 {
+			radius = models.DefaultSearchRadiusInMeters
+		}
+		expanded.Radius = radius + nearbyBoxHalfSizeMeters
+		return &expanded
+	}
+
+	margin := utils.CalculateBounds(loc.Lat, loc.Lon, nearbyBoxHalfSizeMeters)
+	expanded.LatSpan = loc.LatSpan + (margin.MaxLat - margin.MinLat)
+	expanded.LonSpan = loc.LonSpan + (margin.MaxLon - margin.MinLon)
+	return &expanded
+}
+
+// nearbyStopCandidateIDs collects nearby stop IDs before service filters run.
+func (api *RestAPI) nearbyStopCandidateIDs(ctx context.Context, stops []gtfsdb.Stop, location *internalgtfs.LocationParams) (map[string]bool, error) {
+	candidates, err := api.GtfsManager.GetStopsInBounds(ctx, expandLocationForNearby(location), 0, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	return nearbyCandidateIDs(ctx, candidates, stops)
 }
 
 // nearbyCandidateIDs returns the union of the stops within a 100 m square box
@@ -597,27 +621,6 @@ func buildNearbyResults(nearbyStops []gtfsdb.Stop, servesRouteType, activeOnDate
 		return results[i].StopID < results[j].StopID
 	})
 	return results
-}
-
-// expandLocationForNearby returns a copy of loc whose search box covers the
-// original box plus a 100 m margin on every side, so one uncapped spatial query
-// fetches every candidate nearby stop. The active location mode is preserved:
-// radius mode grows the radius, span mode grows the spans.
-func expandLocationForNearby(loc *internalgtfs.LocationParams) *internalgtfs.LocationParams {
-	expanded := *loc
-	if loc.Radius > 0 || !(loc.LatSpan > 0 && loc.LonSpan > 0) {
-		radius := loc.Radius
-		if radius <= 0 {
-			radius = models.DefaultSearchRadiusInMeters
-		}
-		expanded.Radius = radius + nearbyBoxHalfSizeMeters
-		return &expanded
-	}
-
-	margin := utils.CalculateBounds(loc.Lat, loc.Lon, nearbyBoxHalfSizeMeters)
-	expanded.LatSpan = loc.LatSpan + (margin.MaxLat - margin.MinLat)
-	expanded.LonSpan = loc.LonSpan + (margin.MaxLon - margin.MinLon)
-	return &expanded
 }
 
 // nearbyStopsActiveOnDate reports which routes serve each stop on the query
