@@ -396,7 +396,9 @@ Common nullable fields: `ShortName`, `LongName`, `Desc`, `Url`, `Color`, `TextCo
 
 ## Testing
 
-Choose one of the two supported SQLite modes. Prefer **CGO (fast mode)** when a working C compiler (GCC/Clang) is available; this matches CI's main test job. If no C compiler is available or CGO cannot be configured, use **pure Go (compatible mode)** instead. Do not use untagged `go test`: the default SQLite driver requires FTS5 for database migrations.
+Follow **Before Committing** in `CONTRIBUTING.md`: run checks relevant to the change, not unrelated unit tests before every commit.
+
+When Go tests are needed, choose one of the two supported SQLite modes. Prefer **CGO (fast mode)** when a working C compiler (GCC/Clang) is available; this matches CI's main test job. If no C compiler is available or CGO cannot be configured, use **pure Go (compatible mode)** instead. Do not use untagged `go test`: the default SQLite driver requires FTS5 for database migrations.
 
 | Task | CGO / fast mode (C compiler required) | Pure Go / compatible mode (no C compiler required) |
 | --- | --- | --- |
