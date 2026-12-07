@@ -459,24 +459,18 @@ const defaultServiceIntervalEnd = 24 * time.Hour
 // itself), limited to stops served by a route running in the service interval,
 // measured against the centre of the search area and ordered nearest first.
 //
-// The candidate query covers all per-stop boxes, which can extend beyond the
-// primary search's capped bounds.
+// It is deliberately not "every stop in the bounding box" — a matched stop with
+// no neighbour within 100 m does not appear, while a stop just outside the box
+// does if it neighbours one that is inside. One expanded spatial query covers
+// all matched stops instead of one lookup per stop.
 func (api *RestAPI) nearbyStopsForLocation(
 	ctx context.Context,
 	stops []gtfsdb.Stop,
 	agencies *stopAgencyIndex,
 	params arrivalsForLocationParams,
 ) ([]models.StopWithDistance, error) {
-	boxes, candidateBounds, err := nearbyStopBoxes(ctx, stops)
-	if err != nil {
-		return nil, err
-	}
-	candidates, err := api.GtfsManager.GetActiveStopsWithinBounds(ctx, candidateBounds)
-	if err != nil {
-		return nil, err
-	}
-
-	nearIDs, err := nearbyCandidateIDs(ctx, candidates, boxes)
+	// Candidate stops can lie beyond the primary search bounds.
+	nearIDs, err := api.nearbyStopCandidateIDs(ctx, stops)
 	if err != nil {
 		return nil, err
 	}
@@ -515,6 +509,20 @@ func (api *RestAPI) nearbyStopsForLocation(
 	}
 
 	return buildNearbyResults(nearbyStops, servesRouteType, activeOnDate, combinedByBare, params.Location), nil
+}
+
+// nearbyStopCandidateIDs queries the union of the per-stop boxes before
+// filtering the candidates to their individual boxes.
+func (api *RestAPI) nearbyStopCandidateIDs(ctx context.Context, stops []gtfsdb.Stop) (map[string]bool, error) {
+	boxes, candidateBounds, err := nearbyStopBoxes(ctx, stops)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := api.GtfsManager.GetActiveStopsWithinBounds(ctx, candidateBounds)
+	if err != nil {
+		return nil, err
+	}
+	return nearbyCandidateIDs(ctx, candidates, boxes)
 }
 
 type nearbyStopBox struct {
