@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"time"
 
 	gtfs "github.com/OneBusAway/go-gtfs"
@@ -235,7 +234,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate, positionOnBlockInstance)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -523,7 +522,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			ShapeID:        utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
 			TripHeadsign:   nulls.StringOrEmpty(refTrip.TripHeadsign),
 			TripShortName:  nulls.StringOrEmpty(refTrip.TripShortName),
-			DirectionID:    strconv.FormatInt(refTrip.DirectionID.Int64, 10),
+			DirectionID:    nulls.DirectionIDString(refTrip.DirectionID),
 			BlockID:        blockID,
 			RouteShortName: "",
 			TimeZone:       "",

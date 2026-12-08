@@ -29,14 +29,10 @@ func tripForVehicleURL(vehicleID string, params ...url.Values) string {
 	return "/api/where/trip-for-vehicle/" + vehicleID + ".json?" + q.Encode()
 }
 
-// setupTestApiWithMockVehicle builds an API with a mock vehicle pointing at the
-// first static trip and returns the API plus the vehicle's combined ID.
-func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID string) {
+// addMockVehicle adds a mock vehicle pointing at the first static trip and returns
+// the vehicle's combined ID.
+func addMockVehicle(t *testing.T, api *RestAPI) string {
 	t.Helper()
-	api = createTestApi(t)
-	t.Cleanup(api.Shutdown)
-	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
-
 	trip := mustGetTrip(t, api)
 	const mockVehicleID = "MOCK_VEHICLE_1"
 	combinedRouteID := utils.FormCombinedID(testdata.Raba.ID, trip.RouteID)
@@ -48,7 +44,19 @@ func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID 
 	// in the package-shared test database for every test that runs afterwards.
 	api.GtfsManager.MockAddVehicle(mockVehicleID, trip.ID, combinedRouteID)
 
-	return api, utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+	return utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+}
+
+// setupTestApiWithMockVehicle builds an API with a mock vehicle pointing at the
+// first static trip and returns the API plus the vehicle's combined ID.
+func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID string) {
+	t.Helper()
+	api = createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	vehicleCombinedID = addMockVehicle(t, api)
+	return api, vehicleCombinedID
 }
 
 func TestTripForVehicleHandler_UnattributedVehicleNotFound(t *testing.T) {
@@ -630,6 +638,97 @@ func TestTripForVehicleHandlerWithInvalidParams(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			resp, _ := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(vehicleID, tt.param))
 			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		})
+	}
+}
+
+// TestTripForVehicleHandlerParamValidationPrecedesLookup verifies that format
+// errors are caught before the vehicle lookup, so an unknown vehicle with invalid
+// params returns a field error (400) instead of 404.
+func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
+	api := createTestApiForValidationTests(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	knownVehicleID := addMockVehicle(t, api)
+
+	unknownVehicleID := utils.FormCombinedID(testdata.Raba.ID, "invalid")
+	unknownAgencyVehicleID := utils.FormCombinedID("INVALID_AGENCY", "MOCK_VEHICLE_1")
+
+	tests := []struct {
+		name           string
+		vehicleID      string
+		query          string
+		expectedStatus int
+		expectFieldKey string
+	}{
+		{
+			name:           "unknown agency with an invalid serviceDate",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "serviceDate=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "serviceDate",
+		},
+		{
+			name:           "unknown agency with an invalid time",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "time=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "time",
+		},
+		{
+			name:           "known vehicle with an invalid serviceDate",
+			vehicleID:      knownVehicleID,
+			query:          "serviceDate=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "serviceDate",
+		},
+		{
+			name:           "unknown vehicle with a valid serviceDate",
+			vehicleID:      unknownVehicleID,
+			query:          "serviceDate=2025-06-12",
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name:           "unknown agency with invalid includeStatus",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "includeStatus=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeStatus",
+		},
+		{
+			name:           "unknown agency with invalid includeSchedule",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "includeSchedule=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeSchedule",
+		},
+		{
+			name:           "unknown agency with invalid includeTrip",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "includeTrip=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeTrip",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := "/api/where/trip-for-vehicle/" + tt.vehicleID + ".json?key=TEST"
+			if tt.query != "" {
+				u += "&" + tt.query
+			}
+			resp, model := callAPIHandler[TripDetailsResponse](t, api, u)
+
+			assert.Equal(t, tt.expectedStatus, resp.StatusCode)
+			assert.Equal(t, tt.expectedStatus, model.Code)
+
+			if tt.expectFieldKey == "" {
+				return
+			}
+
+			assert.Contains(t, model.Data.FieldErrors, tt.expectFieldKey)
+			assert.NotEmpty(t, model.Data.FieldErrors[tt.expectFieldKey])
 		})
 	}
 }

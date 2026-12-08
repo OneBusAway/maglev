@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -678,10 +677,12 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 		return nil
 	}
 
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForStopsInWindow(ctx, gtfsdb.GetStopTimesForStopsInWindowParams{
-		StopIds:          group.stopIDs,
-		WindowStartNanos: windowStartNanos,
-		WindowEndNanos:   windowEndNanos,
+	rows, err := utils.QueryInBatchesReserving(ctx, group.stopIDs, 2, func(ctx context.Context, batch []string) ([]gtfsdb.GetStopTimesForStopsInWindowRow, error) {
+		return api.GtfsManager.GtfsDB.Queries.GetStopTimesForStopsInWindow(ctx, gtfsdb.GetStopTimesForStopsInWindowParams{
+			StopIds:          batch,
+			WindowStartNanos: windowStartNanos,
+			WindowEndNanos:   windowEndNanos,
+		})
 	})
 	if err != nil {
 		// Mirrors stopTimesForServiceDay: an unreadable stop_times
@@ -881,12 +882,12 @@ func (api *RestAPI) batchArrivalEntities(ctx context.Context, allActiveStopTimes
 ) {
 	uniqueRouteIDs, uniqueTripIDs := uniqueRouteAndTripIDs(allActiveStopTimes)
 
-	allRoutes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, uniqueRouteIDs)
+	allRoutes, err := utils.QueryInBatches(ctx, uniqueRouteIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
 	if err != nil {
 		return nil, nil, tripStopIndex{}, nil, err
 	}
 
-	allTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, uniqueTripIDs)
+	allTrips, err := utils.QueryInBatches(ctx, uniqueTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
 	if err != nil {
 		return nil, nil, tripStopIndex{}, nil, err
 	}
@@ -1004,7 +1005,7 @@ func (api *RestAPI) buildTripStopIndex(ctx context.Context, tripIDs []string) (t
 
 	// Ordered by (trip_id, stop_sequence), so each trip's running count is also
 	// the next row's position within that trip.
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, tripIDs)
+	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
 	if err != nil {
 		return tripStopIndex{}, fmt.Errorf("query stop times for trip index: %w", err)
 	}
@@ -1377,7 +1378,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormCombinedID(routeAgencyID, trip.ServiceID), // Use route agency for service ID
 			nulls.StringOrEmpty(trip.TripHeadsign),
 			"",
-			strconv.FormatInt(trip.DirectionID.Int64, 10),
+			nulls.DirectionIDString(trip.DirectionID),
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
@@ -1476,7 +1477,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 	error,
 ) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch stop references", slog.Any("error", err))
 		stops = nil
@@ -1488,7 +1489,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 	}
 
 	routesByStop := make(map[string][]gtfsdb.GetRoutesForStopsRow)
-	routeRows, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDs)
+	routeRows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch routes for stop references", slog.Any("error", err))
 		return stopsByID, routesByStop, nil

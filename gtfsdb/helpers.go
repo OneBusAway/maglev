@@ -18,6 +18,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/compass"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/nulls"
 )
@@ -439,7 +440,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Timezone:           nulls.String(s.Timezone),
 			WheelchairBoarding: toNullInt64(int64(s.WheelchairBoarding)),
 			PlatformCode:       nulls.String(s.PlatformCode),
-			Direction:          sql.NullString{}, // Will be computed later
+			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
 		}
 

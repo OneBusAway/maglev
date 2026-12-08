@@ -54,7 +54,7 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 				params.MinutesAfter = int(minutesAfter)
 			}
 		} else {
-			fieldErrors["minutesAfter"] = []string{"must be a valid integer"}
+			fieldErrors["minutesAfter"] = []string{`Invalid field value for field "minutesAfter".`}
 		}
 	}
 
@@ -69,7 +69,7 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 				params.MinutesBefore = int(minutesBefore)
 			}
 		} else {
-			fieldErrors["minutesBefore"] = []string{"must be a valid integer"}
+			fieldErrors["minutesBefore"] = []string{`Invalid field value for field "minutesBefore".`}
 		}
 	}
 
@@ -100,7 +100,7 @@ func parseArrivalAndDepartureParams(r *http.Request, loc ...*time.Location) (Arr
 			seq := int(stopSequence)
 			params.StopSequence = &seq
 		} else {
-			fieldErrors["stopSequence"] = []string{"must be a valid integer"}
+			fieldErrors["stopSequence"] = []string{`Invalid field value for field "stopSequence".`}
 		}
 	}
 
@@ -149,32 +149,25 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// once we know the agency timezone).
 	params, fieldErrors := parseArrivalAndDepartureParams(r)
 	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
-	if len(fieldErrors) > 0 {
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
-	}
+
+	var tripAgencyID, tripID string
+	var err error
 
 	if params.TripID == "" {
-		fieldErrors := map[string][]string{
-			"tripId": {"missingRequiredField"},
+		fieldErrors["tripId"] = []string{"missingRequiredField"}
+	} else {
+		tripAgencyID, tripID, err = utils.ExtractAgencyIDAndCodeID(params.TripID)
+		if err != nil {
+			fieldErrors["tripId"] = []string{err.Error()}
 		}
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
 	}
 
-	if params.ServiceDate == nil {
-		fieldErrors := map[string][]string{
-			"serviceDate": {"missingRequiredField"},
-		}
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
+	_, exists := fieldErrors["serviceDate"]
+	if params.ServiceDate == nil && !exists {
+		fieldErrors["serviceDate"] = []string{"missingRequiredField"}
 	}
 
-	_, tripID, err := utils.ExtractAgencyIDAndCodeID(params.TripID)
-	if err != nil {
-		fieldErrors := map[string][]string{
-			"tripId": {err.Error()},
-		}
+	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
 	}
@@ -211,6 +204,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, trip.RouteID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
+		return
+	}
+
+	if tripAgencyID != route.AgencyID {
+		api.sendNotFound(w, r)
 		return
 	}
 
@@ -310,7 +308,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// the plural endpoint reports a vehicle that is still on an earlier trip.
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight, positionOnBlockInstance)
+		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight)
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -395,7 +393,12 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	blockTripSequence := api.calculateBlockTripSequence(ctx, tripID, serviceMidnight)
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
-	situationIDs, situationRefs := api.situationsFromRefs(ctx, statusExtras.situations)
+	situationIDs := situationIDsFromRefs(statusExtras.situations)
+
+	var occupancyStatus string
+	if tripStatus != nil {
+		occupancyStatus = tripStatus.OccupancyStatus
+	}
 
 	tripHeadsignAtStop := nulls.StringOrNonEmpty(matchedStopTime.StopHeadsign, nulls.StringOrEmpty(trip.TripHeadsign))
 
@@ -422,7 +425,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		blockTripSequence,                              // blockTripSequence
 		distanceFromStop,                               // distanceFromStop
 		"default",                                      // status
-		"",                                             // occupancyStatus
+		occupancyStatus,                                // occupancyStatus
 		"",                                             // predictedOccupancy
 		"",                                             // historicalOccupancy
 		tripStatus,                                     // tripStatus
@@ -437,6 +440,12 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	references := models.NewEmptyReferences()
+
+	if !includeReferences {
+		response := models.NewEntryResponse(arrival, *references, api.Clock)
+		api.sendResponse(w, r, response)
+		return
+	}
 
 	// Add Stop Agency Reference
 	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
@@ -457,7 +466,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormCombinedID(route.AgencyID, trip.ServiceID),
 		nulls.StringOrEmpty(trip.TripHeadsign),
 		"", // trip short name
-		strconv.FormatInt(trip.DirectionID.Int64, 10),
+		nulls.DirectionIDString(trip.DirectionID),
 		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
@@ -479,7 +488,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.ServiceID),
 						nulls.StringOrEmpty(activeTrip.TripHeadsign),
 						"", // trip short name
-						strconv.FormatInt(activeTrip.DirectionID.Int64, 10),
+						nulls.DirectionIDString(activeTrip.DirectionID),
 						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
@@ -608,11 +617,8 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	references.Routes = utils.MapValues(routeRefs)
 
+	situationRefs := api.situationReferences(ctx, statusExtras.situations)
 	references.Situations = append(references.Situations, situationRefs...)
-
-	if !includeReferences {
-		references = models.NewEmptyReferences()
-	}
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)
