@@ -2,6 +2,8 @@ package restapi
 
 import (
 	"fmt"
+	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -676,4 +678,55 @@ func TestArrivalsBlockTripSequenceAcrossSkippedMidnight(t *testing.T) {
 			assert.Equal(t, 1, arrival.TripStatus.BlockTripSequence, "tripStatus.blockTripSequence")
 		})
 	}
+}
+
+// TestVehiclesBlockTripSequenceAtSkippedMidnightStartInstant verifies that
+// vehicles-for-agency still resolves blockTripSequence when `time` is exactly
+// the next service day's Start (23:00 of the previous calendar day on zones
+// that skip local midnight). Passing that raw instant into blockTripSequence
+// would look up the next day's services via FromInstant; the handler must use
+// the calendar service date instead.
+func TestVehiclesBlockTripSequenceAtSkippedMidnightStartInstant(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+
+	sunday := servicedate.New(2026, time.September, 6)
+	startInstant := sunday.Start(santiago) // 2026-09-05 23:00 -04
+	require.Equal(t, time.Saturday, startInstant.Weekday())
+	require.Equal(t, sunday, servicedate.FromInstant(startInstant, santiago))
+
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Agency,http://example.com,America/Santiago\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Stop 1,47.60,-122.33\n" +
+			"s2,Stop 2,47.61,-122.33\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R,A,R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20260101,20261231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\n" +
+			"R,sat,sat-trip-1,B\n" +
+			"R,sat,sat-trip-2,B\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"sat-trip-1,09:00:00,09:00:00,s1,1\n" +
+			"sat-trip-1,09:30:00,09:30:00,s2,2\n" +
+			"sat-trip-2,22:00:00,22:00:00,s1,1\n" +
+			"sat-trip-2,22:30:00,22:30:00,s2,2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(startInstant),
+		"dst-vehicle-block-seq-start.zip", files)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	const vehicleID = "v-sat-block"
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "sat-trip-2", "R", internalgtfs.MockVehicleOptions{})
+
+	params := url.Values{"time": {strconv.FormatInt(startInstant.UnixMilli(), 10)}}
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("A", params))
+	entry := findVehicleStatusByID(model.Data.List, vehicleID)
+	require.NotNil(t, entry)
+	require.NotNil(t, entry.TripStatus)
+	assert.Equal(t, 1, entry.TripStatus.BlockTripSequence,
+		"Saturday trip at Sunday's Start instant must keep Saturday's block index, not -1")
 }
