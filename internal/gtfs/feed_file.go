@@ -332,6 +332,9 @@ func (f *feedFile) parseTidied(ctx context.Context, config Config) (*gtfsdb.Gtfs
 	logging.LogOperation(logger, "gtfstidy_enabled_processing_gtfs_data")
 	tidiedData, err := tidyGTFSFile(ctx, f.path, logger)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		logging.LogError(logger, "Failed to tidy GTFS data, using original data", err)
 		return f.parseFile(config)
 	}
