@@ -393,7 +393,10 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	blockTripSequence := api.calculateBlockTripSequence(ctx, tripID, serviceMidnight)
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
-	situationIDs := situationIDsFromRefs(statusExtras.situations)
+	// Composites go on the arrival only. TripStatus.SituationIDs stays the
+	// vehicle-journey set BuildTripStatus stored.
+	mergedSituations := api.appendStopScopedSituationRefs(statusExtras.situations, tripID, route.ID, stopCode)
+	situationIDs := situationIDsFromRefs(mergedSituations)
 
 	var occupancyStatus string
 	if tripStatus != nil {
@@ -617,7 +620,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	references.Routes = utils.MapValues(routeRefs)
 
-	situationRefs := api.situationReferences(ctx, statusExtras.situations)
+	situationRefs := api.situationReferences(ctx, mergedSituations)
 	references.Situations = append(references.Situations, situationRefs...)
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
