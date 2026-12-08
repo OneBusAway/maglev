@@ -213,6 +213,13 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		date = servicedate.FromInstant(*params.ServiceDate, loc)
 	} else if params.VehicleID != "" {
 		date = api.tripUpdateVehicleServiceDate(ctx, trip.ID, currentTime, loc)
+	} else {
+		resolver, resolverErr := api.serviceDateResolverForZone(ctx, loc, currentTime)
+		if resolverErr != nil {
+			api.serverErrorResponse(w, r, resolverErr)
+			return
+		}
+		date = servicedate.FromInstant(resolver.Resolve(trip), loc)
 	}
 	serviceDate := date.Midnight(loc)
 	serviceStart := date.Start(loc)

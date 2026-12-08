@@ -35,13 +35,13 @@ func TestTripDetailsQueryBudget(t *testing.T) {
 		withVehicle bool
 		maxQueries  int64
 	}{
-		{name: "few stops", tripID: benchTripFewStops, maxQueries: 20},
-		{name: "many stops", tripID: benchTripManyStops, maxQueries: 20},
-		{name: "long block", tripID: benchTripLongBlock, maxQueries: 20},
-		{name: "vehicle", tripID: benchTripManyStops, withVehicle: true, maxQueries: 20},
-		{name: "no schedule", tripID: benchTripManyStops, query: "&includeSchedule=false", maxQueries: 18},
-		{name: "no status", tripID: benchTripManyStops, query: "&includeStatus=false", maxQueries: 13},
-		{name: "no references", tripID: benchTripManyStops, query: "&includeReferences=false", maxQueries: 15},
+		{name: "few stops", tripID: benchTripFewStops, maxQueries: 22},
+		{name: "many stops", tripID: benchTripManyStops, maxQueries: 22},
+		{name: "long block", tripID: benchTripLongBlock, maxQueries: 22},
+		{name: "vehicle", tripID: benchTripManyStops, withVehicle: true, maxQueries: 22},
+		{name: "no schedule", tripID: benchTripManyStops, query: "&includeSchedule=false", maxQueries: 20},
+		{name: "no status", tripID: benchTripManyStops, query: "&includeStatus=false", maxQueries: 15},
+		{name: "no references", tripID: benchTripManyStops, query: "&includeReferences=false", maxQueries: 17},
 		{name: "service date", tripID: benchTripManyStops, query: "&serviceDate=" + arrivalsTestClock.Format(serviceDateLayout), maxQueries: 20},
 	}
 

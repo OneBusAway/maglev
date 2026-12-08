@@ -116,6 +116,101 @@ func TestTripDetailsHandlerEndToEnd(t *testing.T) {
 	}
 }
 
+func TestTripDetailsHandlerResolvesOvernightServiceDate(t *testing.T) {
+	location, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	queryTime := time.Date(2025, time.June, 13, 0, 20, 0, 0, location)
+	queryDay := time.Date(2025, time.June, 13, 0, 0, 0, 0, location)
+	previousDay := queryDay.AddDate(0, 0, -1)
+
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"td-agency,Test Agency,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"td-route,td-agency,TD,Test Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"td-daily,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"td-stop-x,Stop X,37.7749,-122.4194\n" +
+			"td-stop-y,Stop Y,37.7849,-122.4094\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+			"td-route,td-daily,td-overnight,Overnight,0,\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"td-overnight,23:30:00,23:30:00,td-stop-x,1\n" +
+			"td-overnight,24:40:00,24:40:00,td-stop-y,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "trip-details-overnight.zip", files)
+
+	tripID := utils.FormCombinedID("td-agency", "td-overnight")
+	tests := []struct {
+		name            string
+		at              time.Time
+		serviceDate     string
+		vehicleID       string
+		wantStatus      int
+		wantServiceDate time.Time
+		wantTripStatus  bool
+	}{
+		{
+			name:            "omitted service date resolves the running previous-day instance",
+			at:              queryTime,
+			wantStatus:      http.StatusOK,
+			wantServiceDate: previousDay,
+			wantTripStatus:  true,
+		},
+		{
+			name:            "explicit previous service date is unchanged",
+			at:              queryTime,
+			serviceDate:     "2025-06-12",
+			wantStatus:      http.StatusOK,
+			wantServiceDate: previousDay,
+			wantTripStatus:  true,
+		},
+		{
+			name:            "no running instance falls back to the query day",
+			at:              time.Date(2025, time.June, 13, 12, 0, 0, 0, location),
+			wantStatus:      http.StatusOK,
+			wantServiceDate: queryDay,
+		},
+		{
+			name:       "vehicle filter keeps its existing no-match behavior",
+			at:         queryTime,
+			vehicleID:  utils.FormCombinedID("td-agency", "unknown"),
+			wantStatus: http.StatusNotFound,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query := url.Values{
+				"key":  {"TEST"},
+				"time": {strconv.FormatInt(tt.at.UnixMilli(), 10)},
+			}
+			if tt.serviceDate != "" {
+				query.Set("serviceDate", tt.serviceDate)
+			}
+			if tt.vehicleID != "" {
+				query.Set("vehicleId", tt.vehicleID)
+			}
+
+			resp, model := callAPIHandler[TripDetailsResponse](t, api,
+				"/api/where/trip-details/"+tripID+".json?"+query.Encode())
+			require.Equal(t, tt.wantStatus, resp.StatusCode)
+			require.Equal(t, tt.wantStatus, model.Code)
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
+
+			entry := model.Data.Entry
+			require.Equal(t, tt.wantServiceDate.UnixMilli(), entry.ServiceDate.UnixMilli())
+			if tt.wantTripStatus {
+				require.NotNil(t, entry.Status)
+			} else {
+				assert.Nil(t, entry.Status)
+			}
+		})
+	}
+}
+
 func TestTripDetailsHandlerWithInvalidTripID(t *testing.T) {
 	_, resp, model := serveAndRetrieveEndpoint(t, "/api/where/trip-details/agency_invalid.json?key=TEST")
 
