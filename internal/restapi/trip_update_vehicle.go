@@ -551,6 +551,7 @@ func isCanceledVehicle(vehicle *gtfs.Vehicle) bool {
 // A schedule time before the block starts is held at the block's first stop.
 // Java's getScheduledBlockLocationBeforeStartOfBlock does the same however long
 // before the start, so distanceFromStop and numberOfStopsAway stay meaningful.
+// Pass nil status when only the snapshot is needed to predict arrival times.
 func (api *RestAPI) statusBlockSnapshot(
 	ctx context.Context,
 	status *models.TripStatus,
@@ -574,7 +575,7 @@ func (api *RestAPI) statusBlockSnapshot(
 
 	hasNoPosition := input.vehicle == nil || input.vehicle.Position == nil
 	followsBlockSchedule := hasNoPosition && !runsOwnSchedule(input.vehicle)
-	if record.present || followsBlockSchedule {
+	if status != nil && (record.present || followsBlockSchedule) {
 		applySnapshotStops(status, snap, input.agencyID)
 	}
 	if beforeBlockStart {

@@ -44,9 +44,8 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		return
 	}
 
-	// One snapshot cache for the whole request. Trip status runs only for the
-	// arrivals that survive maxCount, and those rows still share block snapshots.
-	// The read memo shares the rows they look up across every stop in the box.
+	// Share block snapshots between prediction and trip status. The read memo
+	// shares database rows across every stop in the box.
 	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
 
 	// Uncapped and clamped: Java computes arrivals for every stop in the box and
@@ -162,7 +161,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 // finishRetainedLocationArrivals builds trip status for the arrivals that
 // survived maxCount, then records stop-level alerts for every searched stop.
 // A window that matched no stop_time still carries those stop alerts. Dropped
-// rows never reach BuildTripStatus, so their trip alerts are not collected.
+// rows never finish trip status, so their trip alerts are not collected.
 func (api *RestAPI) finishRetainedLocationArrivals(
 	ctx context.Context,
 	lists locationLists,
