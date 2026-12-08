@@ -214,6 +214,7 @@ func TestShutdownCancelsInFlightRealtimeFetch(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		releaseOnce.Do(func() { close(release) })
+		_ = manager.Shutdown(context.Background())
 		manager.wg.Wait()
 	})
 
