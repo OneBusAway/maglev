@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1339,7 +1338,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormCombinedID(routeAgencyID, trip.ServiceID), // Use route agency for service ID
 			nulls.StringOrEmpty(trip.TripHeadsign),
 			"",
-			strconv.FormatInt(trip.DirectionID.Int64, 10),
+			nulls.DirectionIDString(trip.DirectionID),
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
