@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -410,4 +411,81 @@ func TestParsedFeedFileIsClosedAndRemoved(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrClosed)
 	_, err = os.Stat(feed.path)
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestFetchFeedFileDownloadErrorRedactsQuery(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	serverURL := server.URL
+	server.Close() // force the HTTP client to return a wrapped *url.Error
+
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: serverURL + "/gtfs.zip?token=STATIC_ERROR_SECRET"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "STATIC_ERROR_SECRET")
+	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestFetchFeedFile_RedactsMalformedRedirectLocation(t *testing.T) {
+	const sourceSecret = "STATIC_REDIRECT_SOURCE_SECRET"
+	const redirectSecret = "STATIC_REDIRECT_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/bad%zz?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.zip?token=" + sourceSecret
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: sourceURL})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+	assert.Contains(t, err.Error(), "failed to parse Location header")
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
+}
+
+func TestFetchFeedFile_MalformedHTTPSourceErrorRedactsQuery(t *testing.T) {
+	secretSource := "https:/feeds.example.test/missing.zip?token=LOCAL_PATH_SECRET"
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: secretSource})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "LOCAL_PATH_SECRET")
+	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestFetchFeedFile_LocalPathErrorRemainsReadable(t *testing.T) {
+	localPath := filepath.Join(t.TempDir(), "missing-feed.zip")
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: localPath})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), localPath)
+	assert.NotContains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestFetchFeedFileLogRedactsSource(t *testing.T) {
+	logOutput := captureStructuredLogOutput(t)
+
+	const secret = "STATIC_LOG_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.zip?token=" + secret
+
+	_, err := fetchFeedFile(context.Background(), Config{
+		GtfsURL: sourceURL,
+	})
+
+	require.Error(t, err)
+
+	output := logOutput.String()
+
+	require.Contains(t, output, `"msg":"reading_gtfs_data"`)
+	assert.Contains(t, output, server.URL+"/feed.zip?"+appconf.RedactedValue)
+	assert.NotContains(t, output, secret)
 }

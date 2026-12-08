@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"maglev.onebusaway.org/internal/appconf"
 	logging "maglev.onebusaway.org/internal/logging"
 )
 
@@ -146,8 +148,8 @@ func TestRebuildRealTimeVehicleLookupByVehicle(t *testing.T) {
 
 	assert.NotNil(t, manager.mergedRealtime().vehicleLookupByVehicle)
 	assert.Len(t, manager.mergedRealtime().vehicleLookupByVehicle, 2)
-	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle["vehicle1"])
-	assert.Equal(t, 1, manager.mergedRealtime().vehicleLookupByVehicle["vehicle2"])
+	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle1"}])
+	assert.Equal(t, 1, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle2"}])
 }
 
 func TestRebuildRealTimeVehicleLookupByVehicle_WithInvalidIDs(t *testing.T) {
@@ -175,8 +177,88 @@ func TestRebuildRealTimeVehicleLookupByVehicle_WithInvalidIDs(t *testing.T) {
 
 	assert.NotNil(t, manager.mergedRealtime().vehicleLookupByVehicle)
 	assert.Len(t, manager.mergedRealtime().vehicleLookupByVehicle, 2)
-	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle["vehicle1"])
-	assert.Equal(t, 3, manager.mergedRealtime().vehicleLookupByVehicle["vehicle3"])
+	assert.Equal(t, 0, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle1"}])
+	assert.Equal(t, 3, manager.mergedRealtime().vehicleLookupByVehicle[agencyVehicleKey{vehicleID: "vehicle3"}])
+}
+
+func TestLoadRealtimeData_RedactsQueryFromHTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	secretURL := server.URL + "/feed.pb?token=REALTIME_ERROR_SECRET"
+	_, err := loadRealtimeData(context.Background(), secretURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "REALTIME_ERROR_SECRET")
+	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestLoadRealtimeData_RedactsQueryFromTransportError(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	secretURL := server.URL + "/feed.pb?token=REALTIME_TRANSPORT_SECRET"
+	server.Close() // Force the HTTP client to return a *url.Error.
+
+	_, err := loadRealtimeData(context.Background(), secretURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "REALTIME_TRANSPORT_SECRET")
+	assert.Contains(t, err.Error(), appconf.RedactedValue)
+
+	var urlErr *url.Error
+	require.ErrorAs(t, err, &urlErr)
+	assert.NotContains(t, urlErr.URL, "REALTIME_TRANSPORT_SECRET")
+	assert.Contains(t, urlErr.URL, appconf.RedactedValue)
+}
+
+func TestLoadRealtimeData_RedactsMalformedRedirectLocation(t *testing.T) {
+	const sourceSecret = "REALTIME_REDIRECT_SOURCE_SECRET"
+	const redirectSecret = "REALTIME_REDIRECT_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/bad%zz?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.pb?token=" + sourceSecret
+	_, err := loadRealtimeData(context.Background(), sourceURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+	assert.Contains(t, err.Error(), "failed to parse Location header")
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.Error(), sourceSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
+}
+
+func TestLoadRealtimeData_RedactsRedirectLoopLocation(t *testing.T) {
+	const sourceSecret = "REALTIME_REDIRECT_LOOP_SOURCE_SECRET"
+	const redirectSecret = "REALTIME_REDIRECT_LOOP_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/loop?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/start?token=" + sourceSecret
+	_, err := loadRealtimeData(context.Background(), sourceURL, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.URL, redirectSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
 }
 
 func TestLoadRealtimeData_Non200StatusCode(t *testing.T) {
@@ -1237,6 +1319,7 @@ func TestVehicleMerge_RetainedVehicleKeepsUntakenTrip(t *testing.T) {
 	manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, now.Add(-30*time.Second), []*gtfsrt.VehiclePosition{
 		positionOnTrip("V1", "trip-x", 47.1, nil),
 	}))
+	previousLive := manager.GetLiveRealTimeVehicles()
 	manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{
 		positionOnTrip("V2", "trip-y", 47.4, nil),
 	}))
@@ -1244,6 +1327,12 @@ func TestVehicleMerge_RetainedVehicleKeepsUntakenTrip(t *testing.T) {
 	vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
 	require.NotNil(t, vehicle)
 	assert.Equal(t, "V1", vehicle.ID.ID)
+	require.Len(t, manager.GetRealTimeVehicles(), 2, "retention must remain unchanged")
+	live := manager.GetLiveRealTimeVehicles()
+	require.Len(t, live, 1)
+	assert.Equal(t, "V2", live[0].ID.ID)
+	require.Len(t, previousLive, 1)
+	assert.Equal(t, "V1", previousLive[0].ID.ID, "publishing a feed must not mutate an earlier snapshot")
 }
 
 // TestVehicleMerge_RetainedVehicleReleasesTripTakenInAnotherFeed checks that a
@@ -1788,11 +1877,10 @@ func TestGetAlertsForStop_IncludesStopAgencyAlerts(t *testing.T) {
 	}
 }
 
-// TestAlertIndex_RouteStopEntityAlsoIndexedByStop verifies the positive half
-// of the route+stop scoping rule: an entity with both routeID and stopID is
-// excluded from byRoute (covered by TestGetAlertsByIDs_RouteScoping) but must
-// still appear in byStop for stop-scoped lookups.
-func TestAlertIndex_RouteStopEntityAlsoIndexedByStop(t *testing.T) {
+// TestAlertIndex_RouteStopEntityIndexedByRouteStop verifies that a {routeID+stopID}
+// entity is filed only under byRouteStop — not byRoute (route-wide) and not byStop
+// (pure-stop / agency+stop). Arrivals resolve it via GetAlertsForRouteStop.
+func TestAlertIndex_RouteStopEntityIndexedByRouteStop(t *testing.T) {
 	routeID := "route40"
 	stopID := "stop99"
 
@@ -1809,12 +1897,84 @@ func TestAlertIndex_RouteStopEntityAlsoIndexedByStop(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	stopAlerts := manager.GetAlertsForStop(stopID, "")
-	assert.Len(t, stopAlerts, 1, "route+stop entity should appear in byStop")
-	assert.Equal(t, "alert1", stopAlerts[0].ID)
+	routeStopAlerts := manager.GetAlertsForRouteStop(routeID, stopID)
+	assert.Len(t, routeStopAlerts, 1, "route+stop entity should appear in byRouteStop")
+	assert.Equal(t, "alert1", routeStopAlerts[0].ID)
 
-	routeAlerts := manager.GetAlertsByIDs("", routeID, "")
-	assert.Empty(t, routeAlerts, "route+stop entity must NOT appear in byRoute")
+	assert.Empty(t, manager.GetAlertsForStop(stopID, ""), "route+stop entity must NOT appear in byStop")
+	assert.Empty(t, manager.GetAlertsByIDs("", routeID, ""), "route+stop entity must NOT appear in byRoute")
+	assert.Empty(t, manager.GetAlertsForRouteStop(routeID, "other-stop"))
+	assert.Empty(t, manager.GetAlertsForRouteStop("", stopID))
+}
+
+// TestAlertIndex_TripStopEntityIndexedByTripStop verifies that a {tripID+stopID}
+// entity is filed only under byTripStop — not byTrip (trip-wide) and not byStop.
+func TestAlertIndex_TripStopEntityIndexedByTripStop(t *testing.T) {
+	tripID := gtfs.TripID{ID: "trip99"}
+	stopID := "stop99"
+
+	manager := &Manager{
+		realTimeMutex: sync.RWMutex{},
+		feedAlerts: map[string][]gtfs.Alert{
+			"feed-0": {
+				{
+					ID:               "alert1",
+					InformedEntities: []gtfs.AlertInformedEntity{{TripID: &tripID, StopID: &stopID}},
+				},
+			},
+		},
+	}
+	manager.rebuildMergedRealtimeLocked()
+
+	tripStopAlerts := manager.GetAlertsForTripStop(tripID.ID, stopID)
+	assert.Len(t, tripStopAlerts, 1, "trip+stop entity should appear in byTripStop")
+	assert.Equal(t, "alert1", tripStopAlerts[0].ID)
+
+	assert.Empty(t, manager.GetAlertsByIDs(tripID.ID, "", ""), "trip+stop entity must NOT appear in byTrip")
+	assert.Empty(t, manager.GetAlertsForStop(stopID, ""), "trip+stop entity must NOT appear in byStop")
+	assert.Empty(t, manager.GetAlertsForTripStop(tripID.ID, "other-stop"))
+	assert.Empty(t, manager.GetAlertsForTripStop("", stopID))
+}
+
+// TestAlertIndex_EmptyTripIDWithStopStaysInByStop verifies that a Trip descriptor
+// go-gtfs keeps with an empty trip_id (route, direction, and start time/date)
+// is not filed under byTripStop. Arrivals look up a raw trip_id, so the stop
+// match main already served has to stay in byStop.
+func TestAlertIndex_EmptyTripIDWithStopStaysInByStop(t *testing.T) {
+	stopID := "stop99"
+	routeID := "route40"
+	trip := gtfs.TripID{
+		ID:           "",
+		RouteID:      "route1",
+		DirectionID:  gtfs.DirectionID_True,
+		HasStartTime: true,
+		HasStartDate: true,
+	}
+
+	manager := &Manager{
+		realTimeMutex: sync.RWMutex{},
+		feedAlerts: map[string][]gtfs.Alert{
+			"feed-0": {
+				{
+					ID: "alert1",
+					InformedEntities: []gtfs.AlertInformedEntity{{
+						TripID:  &trip,
+						RouteID: &routeID,
+						StopID:  &stopID,
+					}},
+				},
+			},
+		},
+	}
+	manager.rebuildMergedRealtimeLocked()
+
+	stopAlerts := manager.GetAlertsForStop(stopID, "")
+	assert.Len(t, stopAlerts, 1, "empty trip_id with a stop stays stop-scoped")
+	assert.Equal(t, "alert1", stopAlerts[0].ID)
+	assert.Empty(t, manager.GetAlertsForTripStop("", stopID))
+	assert.Empty(t, manager.GetAlertsForTripStop("route1", stopID))
+	assert.Empty(t, manager.GetAlertsForRouteStop(routeID, stopID), "unresolved trip descriptor is not a route+stop selector")
+	assert.Empty(t, manager.GetAlertsByIDs("", routeID, ""))
 }
 
 // TestAlertIndex_AllEmptyArgsReturnsNil verifies that GetAlertsByIDs returns nil
@@ -2518,4 +2678,39 @@ func serveTripUpdate(t *testing.T, manager *Manager, tripID string, timestamp, h
 	}))
 	defer server.Close()
 	manager.updateFeedRealtime(context.Background(), RTFeedConfig{ID: "feed", TripUpdatesURL: server.URL, Enabled: true})
+}
+
+func TestPollFeedLogRedactsConfiguredURLs(t *testing.T) {
+	logOutput := captureStructuredLogOutput(t)
+
+	feedCfg := RTFeedConfig{
+		ID:                  "test-feed",
+		RefreshInterval:     60,
+		TripUpdatesURL:      "https://example.com/trips?token=TRIP_SECRET",
+		VehiclePositionsURL: "https://example.com/vehicles?token=VEHICLE_SECRET",
+		ServiceAlertsURL:    "https://example.com/alerts?token=ALERT_SECRET",
+	}
+
+	manager := &Manager{
+		shutdownChan: make(chan struct{}),
+	}
+
+	manager.wg.Add(1)
+	go manager.pollFeed(feedCfg)
+
+	// The poller logs its configured URLs before waiting on this channel.
+	close(manager.shutdownChan)
+	manager.wg.Wait()
+
+	output := logOutput.String()
+
+	require.Contains(t, output, `"msg":"started_realtime_feed_poller"`)
+
+	require.Contains(t, output, `"tripUpdatesURL":"https://example.com/trips?`+appconf.RedactedValue+`"`)
+	require.Contains(t, output, `"vehiclePositionsURL":"https://example.com/vehicles?`+appconf.RedactedValue+`"`)
+	require.Contains(t, output, `"serviceAlertsURL":"https://example.com/alerts?`+appconf.RedactedValue+`"`)
+
+	assert.NotContains(t, output, "TRIP_SECRET")
+	assert.NotContains(t, output, "VEHICLE_SECRET")
+	assert.NotContains(t, output, "ALERT_SECRET")
 }

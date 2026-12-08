@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/metrics"
 	"maglev.onebusaway.org/internal/models"
@@ -57,10 +58,17 @@ type Manager struct {
 
 	staticMutex  sync.RWMutex
 	regionBounds map[string]*RegionBounds
+	// firstAgencyID is the lowest agency ID in the static feed; see FirstStaticAgencyID.
+	// It is "" until static data loads. Until then, an alert with no agency on a
+	// feed without agency-ids gets an unprefixed situation ID, and the prefix
+	// appears once the first reload completes.
+	firstAgencyID string
 
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle
 	feedAlerts   map[string][]gtfs.Alert
+	// Creation time of each alert's current content, keyed by feed and alert ID.
+	feedAlertCreatedAt map[string]map[string]time.Time
 	// Per-feed trips the agency filter dropped because their route couldn't
 	// be resolved to any agency. Kept out of the merged view, but the metrics
 	// endpoint reports them as that feed's unmatched records.
@@ -105,6 +113,10 @@ type Manager struct {
 	// trip-updates sub-feed ages out on its own clock even while sibling
 	// sub-feeds keep resetting the feed-wide staleness timer.
 	feedTripLastSuccess map[string]time.Time
+
+	// Tracks the last stored vehicle-positions payload per feed, so vehicles
+	// age out on their own clock while sibling sub-feeds keep succeeding.
+	feedVehicleLastSuccess map[string]time.Time
 }
 
 // clearFeedData removes stale data for a specific feed when the staleness threshold is crossed
@@ -119,6 +131,7 @@ func (manager *Manager) clearFeedData(feedID string) {
 	delete(manager.feedTripUpdateSeen, feedID)
 	manager.feedVehicles[feedID] = nil
 	manager.feedAlerts[feedID] = nil
+	delete(manager.feedAlertCreatedAt, feedID)
 
 	// Keep the last applied vehicle timestamp. Dropping it lets the next poll
 	// of the same frozen payload look new and reset the circuit breaker.
@@ -151,6 +164,31 @@ func (manager *Manager) clearStaleTripUpdates(feedID string) bool {
 	delete(manager.feedUnattributedTrips, feedID)
 	delete(manager.feedTripAgency, feedID)
 	delete(manager.feedTripDataTime, feedID)
+	manager.rebuildMergedRealtimeLocked()
+	return true
+}
+
+// clearStaleVehicles clears a feed's stored vehicles when no vehicle-positions
+// payload has been stored for longer than staleFeedThreshold while a sibling
+// sub-feed keeps succeeding. A partial success resets the feed-wide staleness
+// timer, so without this the last vehicle snapshot would be served as live
+// forever. Returns true when vehicle data was cleared.
+func (manager *Manager) clearStaleVehicles(feedID string) bool {
+	manager.realTimeMutex.Lock()
+	defer manager.realTimeMutex.Unlock()
+
+	last, ok := manager.feedVehicleLastSuccess[feedID]
+	if !ok || time.Since(last) <= staleFeedThreshold || len(manager.feedVehicles[feedID]) == 0 {
+		return false
+	}
+
+	// Same vehicle state as clearFeedData. The last applied vehicle timestamp
+	// is kept for the same reason.
+	manager.feedVehicles[feedID] = nil
+	delete(manager.feedVehicleLastSeen, feedID)
+	delete(manager.feedVehicleAgency, feedID)
+	delete(manager.feedVehicleDataTime, feedID)
+	delete(manager.feedRetainedVehicles, feedID)
 	manager.rebuildMergedRealtimeLocked()
 	return true
 }
@@ -198,6 +236,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedTrips:            make(map[string][]gtfs.Trip),
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
 		feedAlerts:           make(map[string][]gtfs.Alert),
+		feedAlertCreatedAt:   make(map[string]map[string]time.Time),
 		feedLastUpdate:       make(map[string]time.Time),
 		feedAgencyFilter:     config.feedAgencyFilters(),
 		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
@@ -755,22 +794,21 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) *g
 	return nil
 }
 
-func (manager *Manager) GetVehicleByID(vehicleID string) (*gtfs.Vehicle, error) {
+// GetVehicleByID returns the vehicle matching the exact agency and vehicle ID.
+// It does not fall back to unattributed vehicles or another agency.
+// The returned struct is a shallow copy. Its Trip, ID and Timestamp pointers
+// still reference the shared snapshot, so callers must not mutate them.
+func (manager *Manager) GetVehicleByID(agencyID, vehicleID string) (*gtfs.Vehicle, error) {
 	merged := manager.mergedRealtime()
-	if index, exists := merged.vehicleLookupByVehicle[vehicleID]; exists {
-		vehicle := merged.vehicles[index]
+	key := agencyVehicleKey{agencyID: agencyID, vehicleID: vehicleID}
+	if idx, ok := merged.vehicleLookupByVehicle[key]; ok {
+		vehicle := merged.vehicles[idx]
 		return &vehicle, nil
 	}
-
+	if agencyID != "" {
+		return nil, fmt.Errorf("vehicle with ID %s not found for agency %s", vehicleID, agencyID)
+	}
 	return nil, fmt.Errorf("vehicle with ID %s not found", vehicleID)
-}
-
-// VehicleAgencyID returns the agency the vehicle GetVehicleByID finds was
-// attributed to at ingestion. ok is false when the vehicle is unknown or has
-// no attributed agency.
-func (manager *Manager) VehicleAgencyID(vehicleID string) (agencyID string, ok bool) {
-	agencyID, ok = manager.mergedRealtime().vehicleAgencyByVehicle[vehicleID]
-	return agencyID, ok
 }
 
 func (manager *Manager) GetTripUpdatesForTrip(tripID string) []gtfs.Trip {
@@ -820,7 +858,7 @@ func (manager *Manager) PrintStatistics() {
 	}
 
 	logging.LogOperation(logger, "gtfs_statistics",
-		slog.String("source", manager.config.GtfsURL),
+		slog.String("source", appconf.RedactURL(manager.config.GtfsURL)),
 		slog.Time("last_updated", manager.GetStaticLastUpdated(ctx)),
 		slog.Int64("stops", countOrZero(manager.GtfsDB.Queries.CountStops(ctx))),
 		slog.Int64("routes", countOrZero(manager.GtfsDB.Queries.CountRoutes(ctx))),
@@ -918,12 +956,18 @@ func (manager *Manager) SetRealTimeTripsForTest(trips []gtfs.Trip) {
 }
 
 // SetRealTimeVehiclesForTest injects real-time vehicles under the synthetic
-// feed ID "_test" so real feed updates do not discard them.
-func (manager *Manager) SetRealTimeVehiclesForTest(vehicles []gtfs.Vehicle) {
+// feed ID "_test" so real feed updates do not discard them. Optional retained IDs
+// simulate vehicles kept after dropping out of that feed's latest update.
+func (manager *Manager) SetRealTimeVehiclesForTest(vehicles []gtfs.Vehicle, retainedIDs ...string) {
 	manager.realTimeMutex.Lock()
 	defer manager.realTimeMutex.Unlock()
 
 	manager.feedVehicles["_test"] = vehicles
+	retained := make(map[vehicleKey]struct{}, len(retainedIDs))
+	for _, id := range retainedIDs {
+		retained[vehicleKey{id: id}] = struct{}{}
+	}
+	manager.feedRetainedVehicles["_test"] = retained
 	manager.rebuildMergedRealtimeLocked()
 }
 
