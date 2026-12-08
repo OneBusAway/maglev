@@ -101,7 +101,13 @@ func (api *RestAPI) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.T
 		return servicedate.Date{}, err
 	}
 	resolver := newServiceDateResolverFor(queryDay, loc, currentTime.In(loc), days)
-	return servicedate.Of(resolver.Resolve(trip)), nil
+	// Compare the resolved midnight rather than reading a date from it: on a
+	// day with no local midnight, Midnight normalizes into the previous day.
+	previousDay := queryDay.AddDays(-1)
+	if resolver.Resolve(trip).Equal(previousDay.Midnight(loc)) {
+		return previousDay, nil
+	}
+	return queryDay, nil
 }
 
 func (api *RestAPI) resolveTripQueryTime(queryTime *time.Time, loc *time.Location) time.Time {
