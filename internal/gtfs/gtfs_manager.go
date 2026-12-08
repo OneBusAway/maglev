@@ -51,7 +51,6 @@ type Manager struct {
 	staticUpdateMutex sync.Mutex // Protects against concurrent ReloadStatic calls
 	config            Config
 	shutdownChan      chan struct{}
-	shutdownCtx       context.Context
 	shutdownCancel    context.CancelFunc
 	wg                sync.WaitGroup
 	shutdownOnce      sync.Once
@@ -330,17 +329,18 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	// Everything is now warm and ready for traffic
 	manager.MarkReady()
 
-	manager.shutdownCtx, manager.shutdownCancel = context.WithCancel(context.Background())
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	manager.shutdownCancel = cancel
 
 	if !config.isLocalFile() {
 		manager.wg.Add(1)
-		go manager.updateStaticGTFS()
+		go manager.updateStaticGTFS(workerCtx)
 	}
 
 	// Start one poller goroutine per enabled feed
 	for _, feedCfg := range enabledFeeds {
 		manager.wg.Add(1)
-		go manager.pollFeed(feedCfg)
+		go manager.pollFeed(workerCtx, feedCfg)
 	}
 
 	return manager, nil
@@ -352,13 +352,6 @@ func (manager *Manager) SetGtfsURL(url string) {
 	manager.staticUpdateMutex.Lock()
 	defer manager.staticUpdateMutex.Unlock()
 	manager.config.GtfsURL = url
-}
-
-func (manager *Manager) workerContext() context.Context {
-	if manager.shutdownCtx != nil {
-		return manager.shutdownCtx
-	}
-	return context.Background()
 }
 
 // Shutdown stops the background workers and closes the database once they

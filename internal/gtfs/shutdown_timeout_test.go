@@ -233,35 +233,26 @@ func TestShutdownCancelsInFlightRealtimeFetch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Shutdown returned %v after %v, want nil (in-flight realtime fetch should be cancelled)", err, elapsed)
 	}
-	if !errors.Is(manager.workerContext().Err(), context.Canceled) {
-		t.Errorf("workerContext().Err() = %v, want context.Canceled after Shutdown", manager.workerContext().Err())
-	}
 }
 
-func TestWorkerContextFallbackAndShutdownCancel(t *testing.T) {
+func TestShutdownCancelNilAndConfigured(t *testing.T) {
 	direct := &Manager{shutdownChan: make(chan struct{})}
-	if ctx := direct.workerContext(); ctx == nil {
-		t.Fatal("workerContext() on zero-context Manager returned nil")
-	} else if ctx.Err() != nil {
-		t.Errorf("workerContext().Err() on zero-context Manager = %v, want nil", ctx.Err())
-	}
 	if err := direct.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown on zero-context Manager returned %v, want nil", err)
 	}
 
-	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	workerCtx, shutdownCancel := context.WithCancel(context.Background())
 	managed := &Manager{
 		shutdownChan:   make(chan struct{}),
-		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
 	}
-	if managed.workerContext().Err() != nil {
-		t.Fatalf("workerContext().Err() before Shutdown = %v, want nil", managed.workerContext().Err())
+	if workerCtx.Err() != nil {
+		t.Fatalf("workerCtx.Err() before Shutdown = %v, want nil", workerCtx.Err())
 	}
 	if err := managed.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown returned %v, want nil", err)
 	}
-	if !errors.Is(managed.workerContext().Err(), context.Canceled) {
-		t.Errorf("workerContext().Err() after Shutdown = %v, want context.Canceled", managed.workerContext().Err())
+	if !errors.Is(workerCtx.Err(), context.Canceled) {
+		t.Errorf("workerCtx.Err() after Shutdown = %v, want context.Canceled", workerCtx.Err())
 	}
 }

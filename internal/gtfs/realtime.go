@@ -1713,7 +1713,7 @@ func calculateBackoff(baseInterval time.Duration, consecutiveErrors int, maxInte
 
 // pollFeed runs the polling loop for a single feed. Each feed gets its own
 // goroutine with exponential backoff on errors, reporting to prometheus metrics.
-func (manager *Manager) pollFeed(feedCfg RTFeedConfig) {
+func (manager *Manager) pollFeed(workerCtx context.Context, feedCfg RTFeedConfig) {
 	defer manager.wg.Done()
 
 	if feedCfg.RefreshInterval <= 0 {
@@ -1751,7 +1751,7 @@ func (manager *Manager) pollFeed(feedCfg RTFeedConfig) {
 			func() {
 				start := time.Now()
 
-				ctx, cancel := context.WithTimeout(manager.workerContext(), 15*time.Second)
+				ctx, cancel := context.WithTimeout(workerCtx, 15*time.Second)
 				defer cancel()
 				ctx = logging.WithLogger(ctx, logger)
 
