@@ -3,7 +3,7 @@ module maglev.onebusaway.org
 go 1.26.0
 
 require (
-	github.com/OneBusAway/go-gtfs v1.5.0
+	github.com/OneBusAway/go-gtfs v1.5.1-0.20261129013804-adf142904f7d
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
@@ -14,7 +14,7 @@ require (
 	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.16.0
 	google.golang.org/protobuf v1.36.12
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (

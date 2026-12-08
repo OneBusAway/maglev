@@ -34,12 +34,13 @@ Do not attribute commits to a coding agent (e.g. no `Co-Authored-By` lines for C
 
 ### Before Committing
 
-Before committing any code, always run these steps and have them all succeed:
+Run checks relevant to the change and fix failures:
 
-1. Run `go vet -tags "sqlite_fts5 sqlite_math_functions" ./...` and fix any issues identified
-2. Run `go vet -tags "purego" ./...` and fix any issues identified
-3. Run `make test` and fix any failing tests
-4. Run `gofmt -w .` (or `make fmt`) and commit all of the formatting changes
+- **Behavior, dependencies, SQL, tests, or fixtures:** Run `make test` (or `make test-pure`; see `CLAUDE.md`).
+- **Go code:** Run `go vet` with both `-tags "sqlite_fts5 sqlite_math_functions"` and `-tags "purego"` against `./...`; run `gofmt` on changed Go files.
+- **No effect on tested behavior:** Unit tests are not required. Documentation, comments, GitHub metadata, and CI-only edits generally qualify; still run relevant checks, such as workflow validation. Build/test workflow changes may require checking the affected execution path.
+
+Judge impact, not file extension. Skipping unrelated tests does not waive relevant build, integration, lint, or generation checks. Review the diff and report checks run, skipped (with reasons), or unavailable.
 
 ### Responding to Review Feedback
 
