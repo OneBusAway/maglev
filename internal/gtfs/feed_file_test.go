@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -421,6 +422,31 @@ func TestFetchFeedFileDownloadErrorRedactsQuery(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "STATIC_ERROR_SECRET")
 	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestFetchFeedFile_RedactsMalformedRedirectLocation(t *testing.T) {
+	const sourceSecret = "STATIC_REDIRECT_SOURCE_SECRET"
+	const redirectSecret = "STATIC_REDIRECT_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/bad%zz?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.zip?token=" + sourceSecret
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: sourceURL})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+	assert.Contains(t, err.Error(), "failed to parse Location header")
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
 }
 
 func TestFetchFeedFile_MalformedHTTPSourceErrorRedactsQuery(t *testing.T) {

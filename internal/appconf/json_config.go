@@ -115,7 +115,65 @@ func replaceURLText(message, raw, safe string) string {
 	return strings.ReplaceAll(message, raw, safe)
 }
 
-// redactErrorMessage sanitizes explicitly configured source URLs in diagnostic text.
+const redirectLocationErrorPrefix = "failed to parse Location header "
+
+// redactRedirectLocationDiagnostics hides credentials in redirect targets
+// embedded in net/http's malformed-Location diagnostic. net/http formats the
+// Location value with %q, so parse that quoted value with strconv instead of
+// using a regular expression (the value can contain apostrophes and escapes).
+func redactRedirectLocationDiagnostics(message string) string {
+	searchFrom := 0
+
+	for searchFrom < len(message) {
+		relativeIndex := strings.Index(message[searchFrom:], redirectLocationErrorPrefix)
+		if relativeIndex < 0 {
+			break
+		}
+
+		quotedStart := searchFrom + relativeIndex + len(redirectLocationErrorPrefix)
+		quotedLocation, err := strconv.QuotedPrefix(message[quotedStart:])
+		if err != nil {
+			// The marker identifies a redirect diagnostic, but its quoted value
+			// is not parseable. Fail closed rather than returning a message that
+			// may still contain the raw Location.
+			return message[:quotedStart] + strconv.Quote(RedactedValue)
+		}
+
+		location, err := strconv.Unquote(quotedLocation)
+		if err != nil {
+			return message[:quotedStart] + strconv.Quote(RedactedValue)
+		}
+
+		safeLocation := RedactURL(location)
+		if safeLocation == location {
+			searchFrom = quotedStart + len(quotedLocation)
+			continue
+		}
+
+		// Replace both the raw and Go-quoted Location. url.Parse's error,
+		// included after the header diagnostic, can quote the same raw URL
+		// again (for example: parse "/bad%zz?token=SECRET": invalid URL escape).
+		message = replaceURLText(message, location, safeLocation)
+
+		// url.Parse removes the fragment before constructing its parse error,
+		// so that diagnostic can contain a second, fragmentless copy of the
+		// Location. Redact that representation separately as well.
+		if fragmentless, _, hasFragment := strings.Cut(location, "#"); hasFragment {
+			safeFragmentless := RedactURL(fragmentless)
+			message = replaceURLText(message, fragmentless, safeFragmentless)
+		}
+
+		// Replacing the raw Location can change offsets before quotedStart.
+		// Restart the scan; the redacted value is stable, so the next pass
+		// advances normally.
+		searchFrom = 0
+	}
+
+	return message
+}
+
+// redactErrorMessage sanitizes configured source URLs and redirect targets
+// in diagnostic text.
 func redactErrorMessage(message string, sourceURLs ...string) string {
 	for _, source := range sourceURLs {
 		if source != "" {
@@ -127,7 +185,7 @@ func redactErrorMessage(message string, sourceURLs ...string) string {
 		}
 	}
 
-	return message
+	return redactRedirectLocationDiagnostics(message)
 }
 
 // RedactURLError sanitizes source URLs in an error message while preserving
