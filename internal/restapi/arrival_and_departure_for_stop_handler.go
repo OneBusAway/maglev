@@ -149,32 +149,25 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// once we know the agency timezone).
 	params, fieldErrors := parseArrivalAndDepartureParams(r)
 	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
-	if len(fieldErrors) > 0 {
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
-	}
+
+	var tripID string
+	var err error
 
 	if params.TripID == "" {
-		fieldErrors := map[string][]string{
-			"tripId": {"missingRequiredField"},
+		fieldErrors["tripId"] = []string{"missingRequiredField"}
+	} else {
+		_, tripID, err = utils.ExtractAgencyIDAndCodeID(params.TripID)
+		if err != nil {
+			fieldErrors["tripId"] = []string{err.Error()}
 		}
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
 	}
 
-	if params.ServiceDate == nil {
-		fieldErrors := map[string][]string{
-			"serviceDate": {"missingRequiredField"},
-		}
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
+	_, exists := fieldErrors["serviceDate"]
+	if params.ServiceDate == nil && !exists {
+		fieldErrors["serviceDate"] = []string{"missingRequiredField"}
 	}
 
-	_, tripID, err := utils.ExtractAgencyIDAndCodeID(params.TripID)
-	if err != nil {
-		fieldErrors := map[string][]string{
-			"tripId": {err.Error()},
-		}
+	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
 	}
