@@ -821,14 +821,21 @@ func earliestServiceDayOffset(queryDate servicedate.Date, location *time.Locatio
 }
 
 // latestDepartureForStops returns the latest departure offset served at the
-// stops. A failed lookup is logged and returns zero, which keeps the
-// yesterday-to-tomorrow window.
+// stops, reading them in batches under SQLite's bind limit. A failed lookup is
+// logged and returns zero, which keeps the yesterday-to-tomorrow window.
 func (api *RestAPI) latestDepartureForStops(ctx context.Context, stopIDs []string) time.Duration {
-	latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestDepartureForStops(ctx, stopIDs)
+	latestPerBatch, err := utils.QueryInBatches(ctx, stopIDs, func(ctx context.Context, batch []string) ([]int64, error) {
+		latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestDepartureForStops(ctx, batch)
+		return []int64{latest}, err
+	})
 	if err != nil {
 		logging.ForComponent(ctx, "http_server").Warn("failed to query latest departure for stops",
 			slog.Any("error", err))
 		return 0
+	}
+	var latest int64
+	for _, batchLatest := range latestPerBatch {
+		latest = max(latest, batchLatest)
 	}
 	return time.Duration(latest)
 }

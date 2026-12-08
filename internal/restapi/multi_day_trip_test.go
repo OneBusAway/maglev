@@ -1,6 +1,8 @@
 package restapi
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -149,6 +151,25 @@ func TestArrivalsAndDeparturesForStopHandler_MultiDayTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLatestDepartureForStopsPastSQLiteLimit sends more stop IDs than one
+// statement can bind. latestDepartureForStops logs a failed query and returns
+// zero, so only a real fixture stop in a later batch, reporting its 82:00:00
+// departure, shows the batches ran and their maxima were combined.
+func TestLatestDepartureForStopsPastSQLiteLimit(t *testing.T) {
+	api := createTestApiWithMultiDayTripData(t, multiDayScenarios[0])
+
+	const pastSQLiteLimit = 32767
+	stopIDs := make([]string, pastSQLiteLimit)
+	for i := range stopIDs {
+		stopIDs[i] = fmt.Sprintf("synthetic_stop_%05d", i)
+	}
+	lastVisit := multiDayVisits[len(multiDayVisits)-1]
+	stopIDs[pastSQLiteLimit-1] = lastVisit.stopID
+
+	latest := api.latestDepartureForStops(context.Background(), stopIDs)
+	assert.Equal(t, lastVisit.offset, latest)
 }
 
 func TestArrivalsAndDeparturesForLocationHandler_MultiDayTrip(t *testing.T) {
