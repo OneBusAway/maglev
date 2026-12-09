@@ -85,5 +85,5 @@ problem, not missing fixtures.
 
 - `.claude/rules/` loads area-specific guidance when you touch `gtfsdb/`,
   `internal/gtfs/`, `internal/restapi/`, config code or tests.
-- To add an endpoint, use the `oba-new-endpoint` skill. To review an API
+- To add an endpoint, use the `maglev-new-endpoint` skill. To review an API
   change, use `oba-api-review`.

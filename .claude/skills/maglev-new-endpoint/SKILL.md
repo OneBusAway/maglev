@@ -1,5 +1,5 @@
 ---
-name: oba-new-endpoint
+name: maglev-new-endpoint
 description: Steps for adding a OneBusAway REST endpoint to Maglev, or bringing an existing in-scope endpoint to parity with Java. Use when implementing or substantially reworking a handler under internal/restapi.
 ---
 
