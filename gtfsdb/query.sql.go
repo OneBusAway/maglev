@@ -2626,6 +2626,18 @@ func (q *Queries) GetLatestDepartureForStops(ctx context.Context, stopIds []stri
 	return latest_departure_nanos, err
 }
 
+const getLatestTripDeparture = `-- name: GetLatestTripDeparture :one
+SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips
+`
+
+func (q *Queries) GetLatestTripDeparture(ctx context.Context) (int64, error) {
+	row := q.queryRow(ctx, q.getLatestTripDepartureStmt, getLatestTripDeparture)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
 const getNextAndPreviousTripsInBlock = `-- name: GetNextAndPreviousTripsInBlock :one
 WITH NavTrips AS (
     SELECT

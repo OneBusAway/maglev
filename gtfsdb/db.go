@@ -234,6 +234,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getLatestDepartureForStopsStmt, err = db.PrepareContext(ctx, getLatestDepartureForStops); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLatestDepartureForStops: %w", err)
 	}
+	if q.getLatestTripDepartureStmt, err = db.PrepareContext(ctx, getLatestTripDeparture); err != nil {
+		return nil, fmt.Errorf("error preparing query GetLatestTripDeparture: %w", err)
+	}
 	if q.getNextAndPreviousTripsInBlockStmt, err = db.PrepareContext(ctx, getNextAndPreviousTripsInBlock); err != nil {
 		return nil, fmt.Errorf("error preparing query GetNextAndPreviousTripsInBlock: %w", err)
 	}
@@ -772,6 +775,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getLatestDepartureForStopsStmt: %w", cerr)
 		}
 	}
+	if q.getLatestTripDepartureStmt != nil {
+		if cerr := q.getLatestTripDepartureStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getLatestTripDepartureStmt: %w", cerr)
+		}
+	}
 	if q.getNextAndPreviousTripsInBlockStmt != nil {
 		if cerr := q.getNextAndPreviousTripsInBlockStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getNextAndPreviousTripsInBlockStmt: %w", cerr)
@@ -1186,6 +1194,7 @@ type Queries struct {
 	getImportMetadataStmt                     *sql.Stmt
 	getInServiceTripIDsForStopsStmt           *sql.Stmt
 	getLatestDepartureForStopsStmt            *sql.Stmt
+	getLatestTripDepartureStmt                *sql.Stmt
 	getNextAndPreviousTripsInBlockStmt        *sql.Stmt
 	getNextStopInTripStmt                     *sql.Stmt
 	getProblemReportsByStopStmt               *sql.Stmt
@@ -1323,6 +1332,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getImportMetadataStmt:                     q.getImportMetadataStmt,
 		getInServiceTripIDsForStopsStmt:           q.getInServiceTripIDsForStopsStmt,
 		getLatestDepartureForStopsStmt:            q.getLatestDepartureForStopsStmt,
+		getLatestTripDepartureStmt:                q.getLatestTripDepartureStmt,
 		getNextAndPreviousTripsInBlockStmt:        q.getNextAndPreviousTripsInBlockStmt,
 		getNextStopInTripStmt:                     q.getNextStopInTripStmt,
 		getProblemReportsByStopStmt:               q.getProblemReportsByStopStmt,

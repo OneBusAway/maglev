@@ -40,9 +40,7 @@ func TestArrivalsQueryBudget(t *testing.T) {
 		endpoint   string
 		maxQueries int64
 	}{
-		// One query of the for-stop budget reads the stop's latest departure,
-		// which sizes the service-day lookback for multi-day trips.
-		{name: "for stop", endpoint: arrivalsForStopMemoURL(), maxQueries: 32},
+		{name: "for stop", endpoint: arrivalsForStopMemoURL(), maxQueries: 31},
 		{name: "for location", endpoint: arrivalsForLocationMemoURL(), maxQueries: 180},
 	}
 

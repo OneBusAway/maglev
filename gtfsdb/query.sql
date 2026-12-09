@@ -1129,6 +1129,10 @@ WHERE st.stop_id = @stop_id
   AND st.arrival_time <= @window_end_nanos
 ORDER BY st.arrival_time;
 
+-- name: GetLatestTripDeparture :one
+SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips;
+
 -- name: GetLatestDepartureForStops :one
 -- The latest departure offset served at any of the stops. Trips that run for
 -- several days stop past 48:00:00, so arrivals use this to decide how many

@@ -105,15 +105,17 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
-// publishStaticSnapshot swaps in the region bounds and first agency of a reload.
+// publishStaticSnapshot swaps in the region bounds, first agency and latest
+// trip departure of a reload.
 // The static lock covers only the swap and the cache replacement, so readers are
 // not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string) {
+func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture time.Duration) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
 	manager.regionBounds = regionBounds
 	manager.firstAgencyID = firstAgencyID
+	manager.latestTripDeparture = latestTripDeparture
 
 	// Replace direction and trip-distance caches together for the new feed.
 	// In-flight calculations retain the retired cache generation.
@@ -130,6 +132,16 @@ func (manager *Manager) FirstStaticAgencyID() string {
 	manager.staticMutex.RLock()
 	defer manager.staticMutex.RUnlock()
 	return manager.firstAgencyID
+}
+
+// LatestTripDeparture returns the latest departure, as an offset from the
+// start of its service day, of any trip in the loaded static feed. Arrivals
+// use it to skip the per-stop lookback query on feeds whose trips all end
+// within a day of their service date. It is zero until static data has loaded.
+func (manager *Manager) LatestTripDeparture() time.Duration {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return manager.latestTripDeparture
 }
 
 // ReloadStatic is the single code path for importing GTFS static data into
@@ -163,7 +175,12 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID)
+	newLatestTripDeparture, latestErr := manager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
+	if latestErr != nil {
+		logging.LogError(logger, "failed to read latest trip departure; keeping the previous value", latestErr)
+		newLatestTripDeparture = int64(manager.LatestTripDeparture())
+	}
+	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, time.Duration(newLatestTripDeparture))
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
