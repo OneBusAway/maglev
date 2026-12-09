@@ -843,12 +843,19 @@ func TestNearbyCandidateIDsIncludesBoxCornerNeighbor(t *testing.T) {
 		Lat: 40.0 + 150.0/111320.0,
 		Lon: -122.0 + 150.0/(111320.0*0.766),
 	}
+	otherCenter := gtfsdb.Stop{ID: "other-center",
+		Lat: 40.0 + 300.0/111320.0,
+		Lon: -122.0 + 300.0/(111320.0*0.766),
+	}
 
 	require.Greater(t, utils.Distance(center.Lat, center.Lon, corner.Lat, corner.Lon), 100.0,
 		"corner neighbour must be outside a 100 m circle for the test to mean anything")
 
-	nearIDs, err := nearbyCandidateIDs(context.Background(),
-		[]gtfsdb.Stop{corner, far, center}, []gtfsdb.Stop{center})
+	boxes, candidateBounds, err := nearbyStopBoxes(t.Context(), []gtfsdb.Stop{center, otherCenter})
+	require.NoError(t, err)
+	require.True(t, utils.BoundsContain(candidateBounds, far.Lat, far.Lon),
+		"the candidate query can collect stops between the individual boxes")
+	nearIDs, err := nearbyCandidateIDs(t.Context(), []gtfsdb.Stop{corner, far, center}, boxes)
 	require.NoError(t, err)
 	assert.True(t, nearIDs["corner"], "box-corner neighbour must be nearby")
 	assert.False(t, nearIDs["far"], "stop outside the box must not be nearby")

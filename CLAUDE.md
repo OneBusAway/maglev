@@ -267,6 +267,8 @@ The project uses SQLite with sqlc for type-safe database access:
 
 After modifying SQL queries or schema, run `make models` to regenerate the Go code.
 
+When modifying `gtfsdb/schema.sql`, also bump `schemaVersion` in `gtfsdb/helpers.go` and append a new SHA-256 hash entry to `knownHashes` in `TestSchemaVersion_MatchesSchemaHash` (`gtfsdb/helpers_test.go`) without overwriting existing entries.
+
 ### Key Database Queries
 
 **Single Entity Lookups:**

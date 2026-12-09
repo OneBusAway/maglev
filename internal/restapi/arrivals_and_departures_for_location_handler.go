@@ -44,9 +44,8 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		return
 	}
 
-	// One snapshot cache for the whole request. Trip status runs only for the
-	// arrivals that survive maxCount, and those rows still share block snapshots.
-	// The read memo shares the rows they look up across every stop in the box.
+	// Share block snapshots between prediction and trip status. The read memo
+	// shares database rows across every stop in the box.
 	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
 
 	// Uncapped and clamped: Java computes arrivals for every stop in the box and
@@ -162,7 +161,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 // finishRetainedLocationArrivals builds trip status for the arrivals that
 // survived maxCount, then records stop-level alerts for every searched stop.
 // A window that matched no stop_time still carries those stop alerts. Dropped
-// rows never reach BuildTripStatus, so their trip alerts are not collected.
+// rows never finish trip status, so their trip alerts are not collected.
 func (api *RestAPI) finishRetainedLocationArrivals(
 	ctx context.Context,
 	lists locationLists,
@@ -466,15 +465,8 @@ func (api *RestAPI) nearbyStopsForLocation(
 	agencies *stopAgencyIndex,
 	params arrivalsForLocationParams,
 ) ([]models.StopWithDistance, error) {
-	candidates, err := api.GtfsManager.GetStopsInBounds(ctx, expandLocationForNearby(params.Location), 0, true)
-	if err != nil {
-		return nil, err
-	}
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	nearIDs, err := nearbyCandidateIDs(ctx, candidates, stops)
+	// Candidate stops can lie beyond the primary search bounds.
+	nearIDs, err := api.nearbyStopCandidateIDs(ctx, stops)
 	if err != nil {
 		return nil, err
 	}
@@ -515,26 +507,59 @@ func (api *RestAPI) nearbyStopsForLocation(
 	return buildNearbyResults(nearbyStops, servesRouteType, activeOnDate, combinedByBare, params.Location), nil
 }
 
-// nearbyCandidateIDs returns the union of the stops within a 100 m square box
-// around a matched stop, excluding each stop itself.
-func nearbyCandidateIDs(ctx context.Context, candidates, stops []gtfsdb.Stop) (map[string]bool, error) {
-	boxes := make(map[string]utils.CoordinateBounds, len(stops))
-	for _, stop := range stops {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		boxes[stop.ID] = utils.CalculateBounds(stop.Lat, stop.Lon, nearbyBoxHalfSizeMeters)
+// nearbyStopCandidateIDs queries the union of the per-stop boxes before
+// filtering the candidates to their individual boxes.
+func (api *RestAPI) nearbyStopCandidateIDs(ctx context.Context, stops []gtfsdb.Stop) (map[string]bool, error) {
+	boxes, candidateBounds, err := nearbyStopBoxes(ctx, stops)
+	if err != nil {
+		return nil, err
 	}
+	candidates, err := api.GtfsManager.GetActiveStopsWithinBounds(ctx, candidateBounds)
+	if err != nil {
+		return nil, err
+	}
+	return nearbyCandidateIDs(ctx, candidates, boxes)
+}
+
+type nearbyStopBox struct {
+	stopID string
+	bounds utils.CoordinateBounds
+}
+
+func nearbyStopBoxes(ctx context.Context, stops []gtfsdb.Stop) ([]nearbyStopBox, utils.CoordinateBounds, error) {
+	boxes := make([]nearbyStopBox, 0, len(stops))
+	var bounds utils.CoordinateBounds
+	for i, stop := range stops {
+		if err := ctx.Err(); err != nil {
+			return nil, utils.CoordinateBounds{}, err
+		}
+		box := utils.CalculateBounds(stop.Lat, stop.Lon, nearbyBoxHalfSizeMeters)
+		boxes = append(boxes, nearbyStopBox{stopID: stop.ID, bounds: box})
+		if i == 0 {
+			bounds = box
+			continue
+		}
+		bounds.MinLat = min(bounds.MinLat, box.MinLat)
+		bounds.MaxLat = max(bounds.MaxLat, box.MaxLat)
+		bounds.MinLon = min(bounds.MinLon, box.MinLon)
+		bounds.MaxLon = max(bounds.MaxLon, box.MaxLon)
+	}
+	return boxes, bounds, nil
+}
+
+// nearbyCandidateIDs returns the stops within any of the boxes, excluding the
+// stop that defines each box.
+func nearbyCandidateIDs(ctx context.Context, candidates []gtfsdb.Stop, boxes []nearbyStopBox) (map[string]bool, error) {
 	nearIDs := make(map[string]bool)
 	for _, candidate := range candidates {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		for _, stop := range stops {
-			if stop.ID == candidate.ID {
+		for _, box := range boxes {
+			if box.stopID == candidate.ID {
 				continue
 			}
-			if utils.BoundsContain(boxes[stop.ID], candidate.Lat, candidate.Lon) {
+			if utils.BoundsContain(box.bounds, candidate.Lat, candidate.Lon) {
 				nearIDs[candidate.ID] = true
 				break
 			}
@@ -594,27 +619,6 @@ func buildNearbyResults(nearbyStops []gtfsdb.Stop, servesRouteType, activeOnDate
 		return results[i].StopID < results[j].StopID
 	})
 	return results
-}
-
-// expandLocationForNearby returns a copy of loc whose search box covers the
-// original box plus a 100 m margin on every side, so one uncapped spatial query
-// fetches every candidate nearby stop. The active location mode is preserved:
-// radius mode grows the radius, span mode grows the spans.
-func expandLocationForNearby(loc *internalgtfs.LocationParams) *internalgtfs.LocationParams {
-	expanded := *loc
-	if loc.Radius > 0 || !(loc.LatSpan > 0 && loc.LonSpan > 0) {
-		radius := loc.Radius
-		if radius <= 0 {
-			radius = models.DefaultSearchRadiusInMeters
-		}
-		expanded.Radius = radius + nearbyBoxHalfSizeMeters
-		return &expanded
-	}
-
-	margin := utils.CalculateBounds(loc.Lat, loc.Lon, nearbyBoxHalfSizeMeters)
-	expanded.LatSpan = loc.LatSpan + (margin.MaxLat - margin.MinLat)
-	expanded.LonSpan = loc.LonSpan + (margin.MaxLon - margin.MinLon)
-	return &expanded
 }
 
 // nearbyStopsActiveOnDate reports which routes serve each stop on the query

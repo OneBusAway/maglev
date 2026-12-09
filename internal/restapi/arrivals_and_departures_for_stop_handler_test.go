@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
@@ -252,6 +253,146 @@ func TestArrivalsAndDeparturesForStopHandler_StopCodeFallback(t *testing.T) {
 		"stop code should fall back to the raw stop ID when stop_code is not defined in the feed")
 }
 
+// TestArrivalsAndDeparturesForStopHandler_RouteStopAlertOnMatchingArrival verifies
+// that a {routeID+stopID} alert appears on arrivals for that route at that stop
+// and resolves in references. TripStatus keeps the vehicle-journey set, so the
+// composite is not copied onto it.
+func TestArrivalsAndDeparturesForStopHandler_RouteStopAlertOnMatchingArrival(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	requestURL := arrivalsAndDeparturesURL(arrivalsTestStopID,
+		url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}})
+	_, initial := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.NotEmpty(t, initial.Data.Entry.ArrivalsAndDepartures,
+		"fixture stop should have an arrival in the test window")
+
+	target := initial.Data.Entry.ArrivalsAndDepartures[0]
+	agencyID, routeID, err := utils.ExtractAgencyIDAndCodeID(target.RouteID)
+	require.NoError(t, err)
+	_, stopCode, err := utils.ExtractAgencyIDAndCodeID(arrivalsTestStopID)
+	require.NoError(t, err)
+
+	const alertID = "plural-arrivals-route-stop-alert"
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID: alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{
+			RouteID: &routeID,
+			StopID:  &stopCode,
+		}},
+		Header: []gtfs.AlertText{{Text: "Route+stop alert", Language: "en"}},
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	wantSituationID := utils.FormCombinedID(agencyID, alertID)
+	var affectedArrival *models.ArrivalAndDeparture
+	for i := range model.Data.Entry.ArrivalsAndDepartures {
+		arrival := &model.Data.Entry.ArrivalsAndDepartures[i]
+		if arrival.RouteID == target.RouteID {
+			affectedArrival = arrival
+			break
+		}
+	}
+	require.NotNil(t, affectedArrival, "expected an arrival on the alerted route")
+	require.NotNil(t, affectedArrival.TripStatus)
+	assert.Contains(t, affectedArrival.SituationIDs, wantSituationID,
+		"matching arrival must include the route+stop alert")
+	assert.NotContains(t, affectedArrival.TripStatus.SituationIDs, wantSituationID,
+		"route+stop stays off TripStatus; that set is the vehicle journey")
+	assert.NotContains(t, model.Data.Entry.SituationIDs, wantSituationID,
+		"route+stop stays off entry.situationIds; that list is stop + serving-route only")
+
+	for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
+		if arrival.RouteID == target.RouteID {
+			continue
+		}
+		assert.NotContains(t, arrival.SituationIDs, wantSituationID,
+			"arrivals on other routes at this stop must not get the route+stop alert")
+	}
+
+	var referenced bool
+	for _, situation := range model.Data.References.Situations {
+		if situation.ID == wantSituationID {
+			referenced = true
+			break
+		}
+	}
+	assert.True(t, referenced,
+		"arrival situationId %q must resolve in references.situations", wantSituationID)
+}
+
+// TestArrivalsAndDeparturesForStopHandler_TripStopAlertOnMatchingArrival verifies
+// that a {tripID+stopID} alert appears on the matching arrival and not on other
+// trips at the same stop. Index unit tests cover exclusion from byTrip/byStop.
+func TestArrivalsAndDeparturesForStopHandler_TripStopAlertOnMatchingArrival(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	requestURL := arrivalsAndDeparturesURL(arrivalsTestStopID,
+		url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}})
+	_, initial := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.NotEmpty(t, initial.Data.Entry.ArrivalsAndDepartures,
+		"fixture stop should have an arrival in the test window")
+
+	target := initial.Data.Entry.ArrivalsAndDepartures[0]
+	agencyID, tripID, err := utils.ExtractAgencyIDAndCodeID(target.TripID)
+	require.NoError(t, err)
+	_, stopCode, err := utils.ExtractAgencyIDAndCodeID(arrivalsTestStopID)
+	require.NoError(t, err)
+
+	const alertID = "plural-arrivals-trip-stop-alert"
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID: alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{
+			TripID: &gtfs.TripID{ID: tripID},
+			StopID: &stopCode,
+		}},
+		Header: []gtfs.AlertText{{Text: "Trip+stop alert", Language: "en"}},
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	wantSituationID := utils.FormCombinedID(agencyID, alertID)
+	var affectedArrival *models.ArrivalAndDeparture
+	for i := range model.Data.Entry.ArrivalsAndDepartures {
+		arrival := &model.Data.Entry.ArrivalsAndDepartures[i]
+		if arrival.TripID == target.TripID {
+			affectedArrival = arrival
+			break
+		}
+	}
+	require.NotNil(t, affectedArrival, "expected the alerted trip arrival")
+	require.NotNil(t, affectedArrival.TripStatus)
+	assert.Contains(t, affectedArrival.SituationIDs, wantSituationID)
+	assert.NotContains(t, affectedArrival.TripStatus.SituationIDs, wantSituationID,
+		"trip+stop stays off TripStatus; that set is the vehicle journey")
+	assert.NotContains(t, model.Data.Entry.SituationIDs, wantSituationID,
+		"trip+stop stays off entry.situationIds; that list is stop + serving-route only")
+
+	for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
+		if arrival.TripID == target.TripID {
+			continue
+		}
+		assert.NotContains(t, arrival.SituationIDs, wantSituationID,
+			"other trips at this stop must not get the trip+stop alert")
+	}
+
+	var referenced bool
+	for _, situation := range model.Data.References.Situations {
+		if situation.ID == wantSituationID {
+			referenced = true
+			break
+		}
+	}
+	assert.True(t, referenced,
+		"arrival situationId %q must resolve in references.situations", wantSituationID)
+}
+
 // TestArrivalsAndDeparturesForStopHandler_RouteAlertReferences verifies that a
 // route-level alert appears on the affected arrival and that its situation ID
 // resolves in references.situations.
@@ -295,6 +436,66 @@ func TestArrivalsAndDeparturesForStopHandler_RouteAlertReferences(t *testing.T) 
 		"arrival situationIds must be the ones BuildTripStatus resolved, not a second lookup")
 	assert.Contains(t, affectedArrival.SituationIDs, wantSituationID,
 		"an arrival must include its route-level alert")
+
+	var referenced bool
+	for _, situation := range model.Data.References.Situations {
+		if situation.ID == wantSituationID {
+			referenced = true
+			break
+		}
+	}
+	assert.True(t, referenced,
+		"arrival situationId %q must resolve in references.situations", wantSituationID)
+}
+
+// TestArrivalsAndDeparturesForStopHandler_TripAlertReferences verifies that a
+// plain trip-scoped alert appears on the matching arrival and its TripStatus,
+// resolves in references.situations, and stays off entry.situationIds (which
+// holds only stop and serving-route alerts).
+func TestArrivalsAndDeparturesForStopHandler_TripAlertReferences(t *testing.T) {
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
+	defer cleanup()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	requestURL := arrivalsAndDeparturesURL(arrivalsTestStopID,
+		url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}})
+	_, initial := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.NotEmpty(t, initial.Data.Entry.ArrivalsAndDepartures,
+		"fixture stop should have an arrival in the test window")
+
+	target := initial.Data.Entry.ArrivalsAndDepartures[0]
+	agencyID, tripID, err := utils.ExtractAgencyIDAndCodeID(target.TripID)
+	require.NoError(t, err)
+
+	const alertID = "plural-arrivals-trip-alert"
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID:               alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{TripID: &gtfs.TripID{ID: tripID}}},
+		Header:           []gtfs.AlertText{{Text: "Plural arrivals trip alert", Language: "en"}},
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, requestURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	wantSituationID := utils.FormCombinedID(agencyID, alertID)
+	var matchedCount int
+	for i := range model.Data.Entry.ArrivalsAndDepartures {
+		arrival := &model.Data.Entry.ArrivalsAndDepartures[i]
+		if arrival.TripID == target.TripID {
+			matchedCount++
+			require.NotNil(t, arrival.TripStatus)
+			assert.Contains(t, arrival.SituationIDs, wantSituationID,
+				"matching arrival must include the trip-level alert")
+			assert.Contains(t, arrival.TripStatus.SituationIDs, wantSituationID,
+				"trip-level alert must remain on TripStatus")
+		} else {
+			assert.NotContains(t, arrival.SituationIDs, wantSituationID,
+				"other trips at this stop must not get the trip-level alert")
+		}
+	}
+	require.Positive(t, matchedCount, "expected an arrival on the alerted trip")
+	assert.NotContains(t, model.Data.Entry.SituationIDs, wantSituationID,
+		"trip-level alert stays off entry.situationIds; that list is stop + serving-route only")
 
 	var referenced bool
 	for _, situation := range model.Data.References.Situations {
@@ -2426,4 +2627,101 @@ func TestPluralArrivalsUseStopHeadsign(t *testing.T) {
 			assert.Equal(t, tt.wantHeadsign, arrivals[0].TripHeadsign)
 		})
 	}
+}
+
+func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
+	setupStopWithVehicleOccupancy := func(t *testing.T, occ *gtfsrt.VehiclePosition_OccupancyStatus) (*RestAPI, string, string, string) {
+		t.Helper()
+		api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+		t.Cleanup(api.Shutdown)
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		endpoint := arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		})
+		resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures)
+
+		target := model.Data.Entry.ArrivalsAndDepartures[0]
+		_, rawTripID, err := utils.ExtractAgencyIDAndCodeID(target.TripID)
+		require.NoError(t, err)
+		_, rawRouteID, err := utils.ExtractAgencyIDAndCodeID(target.RouteID)
+		require.NoError(t, err)
+
+		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
+			OccupancyStatus: occ,
+		})
+
+		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)
+	}
+
+	t.Run("reported occupancy is populated on plural arrival entries", func(t *testing.T) {
+		occ := gtfsrt.VehiclePosition_STANDING_ROOM_ONLY
+		api, targetTripID, lat, lon := setupStopWithVehicleOccupancy(t, &occ)
+
+		stopResp, stopModel := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		}))
+		require.Equal(t, http.StatusOK, stopResp.StatusCode)
+
+		var foundStop *models.ArrivalAndDeparture
+		for i := range stopModel.Data.Entry.ArrivalsAndDepartures {
+			if stopModel.Data.Entry.ArrivalsAndDepartures[i].TripID == targetTripID {
+				foundStop = &stopModel.Data.Entry.ArrivalsAndDepartures[i]
+				break
+			}
+		}
+		require.NotNil(t, foundStop)
+		require.NotNil(t, foundStop.TripStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundStop.TripStatus.OccupancyStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundStop.OccupancyStatus)
+
+		locEndpoint := "/api/where/arrivals-and-departures-for-location.json?" + url.Values{
+			"key":           {"TEST"},
+			"lat":           {lat},
+			"lon":           {lon},
+			"radius":        {"50"},
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		}.Encode()
+		locResp, locModel := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, locEndpoint)
+		require.Equal(t, http.StatusOK, locResp.StatusCode)
+
+		var foundLoc *models.ArrivalAndDeparture
+		for i := range locModel.Data.Entry.ArrivalsAndDepartures {
+			if locModel.Data.Entry.ArrivalsAndDepartures[i].TripID == targetTripID {
+				foundLoc = &locModel.Data.Entry.ArrivalsAndDepartures[i]
+				break
+			}
+		}
+		require.NotNil(t, foundLoc)
+		require.NotNil(t, foundLoc.TripStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundLoc.TripStatus.OccupancyStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", foundLoc.OccupancyStatus)
+	})
+
+	t.Run("omitted occupancy leaves plural arrival occupancyStatus empty", func(t *testing.T) {
+		api, targetTripID, _, _ := setupStopWithVehicleOccupancy(t, nil)
+
+		stopResp, stopModel := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore": {"5"},
+			"minutesAfter":  {"60"},
+		}))
+		require.Equal(t, http.StatusOK, stopResp.StatusCode)
+
+		var foundStop *models.ArrivalAndDeparture
+		for i := range stopModel.Data.Entry.ArrivalsAndDepartures {
+			if stopModel.Data.Entry.ArrivalsAndDepartures[i].TripID == targetTripID {
+				foundStop = &stopModel.Data.Entry.ArrivalsAndDepartures[i]
+				break
+			}
+		}
+		require.NotNil(t, foundStop)
+		require.NotNil(t, foundStop.TripStatus)
+		assert.Equal(t, "", foundStop.TripStatus.OccupancyStatus)
+		assert.Equal(t, "", foundStop.OccupancyStatus)
+	})
 }
