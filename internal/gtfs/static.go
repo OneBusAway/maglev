@@ -132,6 +132,14 @@ func (manager *Manager) FirstStaticAgencyID() string {
 	return manager.firstAgencyID
 }
 
+// currentRegionBounds returns the previously published region bounds map so a
+// reload can preserve it when recomputation fails.
+func (manager *Manager) currentRegionBounds() map[string]*RegionBounds {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return manager.regionBounds
+}
+
 // ReloadStatic is the single code path for importing GTFS static data into
 // manager.GtfsDB. It is called from both startup (InitGTFSManager) and the
 // periodic refresh. Returns (changed, err). Caller is responsible
@@ -157,7 +165,11 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 	}
 
-	newRegionBounds := computeRegionBounds(ctx, manager.GtfsDB)
+	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
+	if boundsErr != nil {
+		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
+		newRegionBounds = manager.currentRegionBounds()
+	}
 	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
 	if agencyErr != nil {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
