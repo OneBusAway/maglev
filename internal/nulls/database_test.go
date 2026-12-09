@@ -65,3 +65,21 @@ func TestFloat64FromPtr(t *testing.T) {
 
 	assert.False(t, Float64FromPtr(nil).Valid, "only a nil pointer is null")
 }
+
+func TestDirectionIDString(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    sql.NullInt64
+		expected string
+	}{
+		{"null direction", sql.NullInt64{}, ""},
+		{"direction 0", sql.NullInt64{Int64: 0, Valid: true}, "0"},
+		{"direction 1", sql.NullInt64{Int64: 1, Valid: true}, "1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, DirectionIDString(tt.input))
+		})
+	}
+}

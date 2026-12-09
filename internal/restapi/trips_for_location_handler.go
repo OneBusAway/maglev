@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -1231,7 +1230,7 @@ func (rb *referenceBuilder) createTrip(trip gtfsdb.Trip) models.Trip {
 		ServiceID:     trip.ServiceID,
 		TripHeadsign:  nulls.StringOrEmpty(trip.TripHeadsign),
 		TripShortName: nulls.StringOrEmpty(trip.TripShortName),
-		DirectionID:   strconv.FormatInt(trip.DirectionID.Int64, 10),
+		DirectionID:   nulls.DirectionIDString(trip.DirectionID),
 		BlockID:       nulls.StringOrEmpty(trip.BlockID),
 		ShapeID:       nulls.StringOrEmpty(trip.ShapeID),
 		PeakOffPeak:   0,
