@@ -436,11 +436,14 @@ func (api *RestAPI) locationReferences(
 	return references, nil
 }
 
-// locationReferenceRouteIDs applies the nearby route-type filter only to stops
-// still listed as nearby. A stop in both lists has one shared reference.
-func (api *RestAPI) locationReferenceRouteIDs(ctx context.Context, nearby nearbyLocationStops, agencies *stopAgencyIndex, queryTime time.Time, retainedStopIDs map[string]bool) (stopRouteSets, error) {
+// locationReferenceRouteIDs filters routeIds for the searched and nearby stops
+// only. It applies the nearby route-type filter only to stops still listed as
+// nearby; a stop in both lists has one shared reference. Stops named only by a
+// trip status live in acc.statusStops, never in listedStopIDs, so their
+// references keep every route, as Java builds them without a service date.
+func (api *RestAPI) locationReferenceRouteIDs(ctx context.Context, nearby nearbyLocationStops, agencies *stopAgencyIndex, queryTime time.Time, listedStopIDs map[string]bool) (stopRouteSets, error) {
 	var uncheckedStops []string
-	for stopID := range retainedStopIDs {
+	for stopID := range listedStopIDs {
 		if _, checked := nearby.intervalRoutes[stopID]; !checked {
 			uncheckedStops = append(uncheckedStops, stopID)
 		}
@@ -454,8 +457,8 @@ func (api *RestAPI) locationReferenceRouteIDs(ctx context.Context, nearby nearby
 	for _, stop := range nearby.stops {
 		nearbyIDs[stop.StopID] = true
 	}
-	routeIDsByStop := make(stopRouteSets, len(retainedStopIDs))
-	for stopID := range retainedStopIDs {
+	routeIDsByStop := make(stopRouteSets, len(listedStopIDs))
+	for stopID := range listedStopIDs {
 		combinedID := utils.FormCombinedID(agencies.agencyIDFor(stopID), stopID)
 		if nearbyIDs[combinedID] {
 			routeIDsByStop[combinedID] = nearby.eligibleRoutes[stopID]

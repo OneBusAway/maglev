@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,4 +130,30 @@ func assertLocationStopRoutes(t *testing.T, refs models.ReferencesModel, stopID 
 			return route.ID == routeID
 		}), "missing route reference %s", routeID)
 	}
+}
+
+func TestArrivalsAndDeparturesForLocationTripStatusStopKeepsAllRoutes(t *testing.T) {
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(nearbyIntervalClock), "status-stop.zip", nearbyIntervalMondayFiles("25:00:00"))
+	const terminal = nearbyIntervalAgencyID + "_s-far"
+	both := []string{nearbyIntervalAgencyID + "_bus", nearbyIntervalAgencyID + "_tram"}
+	query := url.Values{
+		"lat": {"37.7749"}, "lon": {"-122.4194"}, "radius": {"5"},
+		"time":          {strconv.FormatInt(nearbyIntervalClock.Add(-2*time.Hour+4*time.Minute).UnixMilli(), 10)},
+		"minutesBefore": {"5"}, "minutesAfter": {"5"},
+	}
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, arrivalsForLocationURL(query))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.Entry.ArrivalsAndDepartures, 1)
+	status := model.Data.Entry.ArrivalsAndDepartures[0].TripStatus
+	require.NotNil(t, status)
+	require.Equal(t, terminal, status.NextStop)
+	require.NotContains(t, model.Data.Entry.StopIDs, terminal)
+	require.False(t, slices.ContainsFunc(model.Data.Entry.NearbyStopIDs, func(stop models.StopWithDistance) bool {
+		return stop.StopID == terminal
+	}))
+
+	// Every route reaches the terminal at 26:00, outside Monday's interval,
+	// but a stop named only by trip status keeps every route.
+	assertLocationStopRoutes(t, model.Data.References, terminal, both, both)
 }
