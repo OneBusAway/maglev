@@ -557,6 +557,21 @@ func loadRealtimeData(ctx context.Context, source string, headers map[string]str
 	return gtfs.ParseRealtime(body, &gtfs.ParseRealtimeOptions{})
 }
 
+// isContextCanceled reports whether an error or its context failed due to
+// explicit cancellation rather than a timeout or upstream feed failure.
+func isContextCanceled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+}
+
+func logRealtimeFetchError(ctx context.Context, logger *slog.Logger, message string, err error, feedID, sourceURL string) {
+	if err == nil || isContextCanceled(ctx, err) {
+		return
+	}
+	logging.LogError(logger, message, err,
+		slog.String("feed", feedID),
+		slog.String("url", appconf.RedactURL(sourceURL)))
+}
+
 // updateFeedRealtime fetches and processes realtime data for a single feed.
 // It updates the per-feed sub-maps and then calls rebuildMergedRealtimeLocked.
 // Returns true if new data was successfully fetched and processed.
@@ -575,11 +590,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		go func() {
 			defer wg.Done()
 			tripData, tripErr = loadRealtimeData(ctx, feedCfg.TripUpdatesURL, feedCfg.Headers)
-			if tripErr != nil {
-				logging.LogError(logger, "Error loading GTFS-RT trip updates data", tripErr,
-					slog.String("feed", feedID),
-					slog.String("url", appconf.RedactURL(feedCfg.TripUpdatesURL)))
-			}
+			logRealtimeFetchError(ctx, logger, "Error loading GTFS-RT trip updates data", tripErr, feedID, feedCfg.TripUpdatesURL)
 		}()
 	}
 
@@ -588,11 +599,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		go func() {
 			defer wg.Done()
 			vehicleData, vehicleErr = loadRealtimeData(ctx, feedCfg.VehiclePositionsURL, feedCfg.Headers)
-			if vehicleErr != nil {
-				logging.LogError(logger, "Error loading GTFS-RT vehicle positions data", vehicleErr,
-					slog.String("feed", feedID),
-					slog.String("url", appconf.RedactURL(feedCfg.VehiclePositionsURL)))
-			}
+			logRealtimeFetchError(ctx, logger, "Error loading GTFS-RT vehicle positions data", vehicleErr, feedID, feedCfg.VehiclePositionsURL)
 		}()
 	}
 
@@ -604,11 +611,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 			if alertErr == nil {
 				alertReceivedAt = time.Now()
 			}
-			if alertErr != nil {
-				logging.LogError(logger, "Error loading GTFS-RT service alerts data", alertErr,
-					slog.String("feed", feedID),
-					slog.String("url", appconf.RedactURL(feedCfg.ServiceAlertsURL)))
-			}
+			logRealtimeFetchError(ctx, logger, "Error loading GTFS-RT service alerts data", alertErr, feedID, feedCfg.ServiceAlertsURL)
 		}()
 	}
 
@@ -641,8 +644,10 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		collectAlertRouteIDs(routeIDs, alertData.Alerts)
 		routeAgencyMap, err := manager.buildRouteAgencyMap(ctx, routeIDs)
 		if err != nil {
-			logging.LogError(logger, "Error resolving route agencies for realtime filter", err,
-				slog.String("feed", feedID))
+			if !isContextCanceled(ctx, err) {
+				logging.LogError(logger, "Error resolving route agencies for realtime filter", err,
+					slog.String("feed", feedID))
+			}
 			return false
 		}
 		alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap)
@@ -1164,8 +1169,10 @@ func (manager *Manager) attributeFeedTrips(ctx context.Context, logger *slog.Log
 	if err == nil {
 		return attribution, true
 	}
-	logging.LogError(logger, "Error resolving trip agencies", err,
-		slog.String("feed", feedCfg.ID))
+	if !isContextCanceled(ctx, err) {
+		logging.LogError(logger, "Error resolving trip agencies", err,
+			slog.String("feed", feedCfg.ID))
+	}
 	keepUnattributed := len(manager.feedAgencyFilter[feedCfg.ID]) == 0
 	return tripAttribution{kept: trips}, keepUnattributed
 }
@@ -1302,8 +1309,10 @@ func (manager *Manager) attributeFeedVehicles(ctx context.Context, logger *slog.
 	if err == nil {
 		return kept, agencies, true
 	}
-	logging.LogError(logger, "Error resolving vehicle agencies", err,
-		slog.String("feed", feedCfg.ID))
+	if !isContextCanceled(ctx, err) {
+		logging.LogError(logger, "Error resolving vehicle agencies", err,
+			slog.String("feed", feedCfg.ID))
+	}
 	keepUnattributed := len(manager.feedAgencyFilter[feedCfg.ID]) == 0
 	return vehicles, nil, keepUnattributed
 }
@@ -1794,6 +1803,9 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 
 	if hasNewData {
 		return manager.recordPollSuccess(feedCfg.ID, state)
+	}
+	if workerCtx.Err() != nil {
+		return state.baseInterval
 	}
 	return manager.recordPollFailure(feedCfg.ID, logger, state)
 }
