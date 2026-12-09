@@ -12,6 +12,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -844,10 +845,14 @@ func (api *RestAPI) blockTripsForServiceDate(
 	if len(blockTrips) == 0 {
 		return fallback
 	}
-	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
+	// FromInstant, not Format: on a day whose local midnight is skipped,
+	// serviceDate falls at 23:00 of the previous calendar day.
+	dateKey := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
+	//feeding dateKey instead of serviceDate
+	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, dateKey)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
-			slog.String("trip_id", targetTripID), slog.String("date", serviceDate.Format("20060102")))
+			slog.String("trip_id", targetTripID), slog.String("date", dateKey))
 		return fallback
 	}
 	activeSet := make(map[string]struct{}, len(activeServiceIDs))

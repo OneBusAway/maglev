@@ -642,30 +642,8 @@ func TestArrivalsBlockTripSequenceAcrossSkippedMidnight(t *testing.T) {
 			loc, err := time.LoadLocation(tc.timezone)
 			require.NoError(t, err)
 
-			files := map[string]string{
-				"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
-					fmt.Sprintf("A,Agency,http://example.com,%s\n", tc.timezone),
-				"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
-					"s1,Stop 1,47.60,-122.33\n" +
-					"s2,Stop 2,47.61,-122.33\n" +
-					"s3,Stop 3,47.62,-122.33\n" +
-					"s4,Stop 4,47.63,-122.33\n",
-				"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
-					"R,A,R1,Route 1,3\n",
-				"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
-					"sun,0,0,0,0,0,0,1,20260101,20261231\n",
-				"trips.txt": "route_id,service_id,trip_id,block_id\n" +
-					"R,sun,block-trip-1,B\n" +
-					"R,sun,block-trip-2,B\n",
-				"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
-					"block-trip-1,09:00:00,09:00:00,s1,1\n" +
-					"block-trip-1,09:30:00,09:30:00,s2,2\n" +
-					"block-trip-2,10:00:00,10:00:00,s3,1\n" +
-					"block-trip-2,10:30:00,10:30:00,s4,2\n",
-			}
-
 			queryTime := time.Date(tc.date.Year, tc.date.Month, tc.date.Day, 9, 50, 0, 0, loc)
-			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "dst-block-seq-"+tc.date.String()+".zip", files)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "dst-block-seq-"+tc.date.String()+".zip", dstSundayBlockFiles(tc.timezone))
 
 			resp, body := callAPIHandler[arrivalsBlockSeqResponse](t, api,
 				fmt.Sprintf("/api/where/arrivals-and-departures-for-stop/A_s3.json?key=TEST&time=%d", queryTime.UnixMilli()))
@@ -676,6 +654,95 @@ func TestArrivalsBlockTripSequenceAcrossSkippedMidnight(t *testing.T) {
 			assert.Equal(t, "A_block-trip-2", arrival.TripID)
 			assert.Equal(t, 1, arrival.BlockTripSequence, "arrival.blockTripSequence")
 			assert.Equal(t, 1, arrival.TripStatus.BlockTripSequence, "tripStatus.blockTripSequence")
+		})
+	}
+}
+
+// dstSundayBlockFiles is one agency in timezone with a Sunday-only block B:
+// block-trip-1 serves s1 at 09:00 and s2 at 09:30, then block-trip-2 serves
+// s3 at 10:00 and s4 at 10:30.
+func dstSundayBlockFiles(timezone string) map[string]string {
+	return map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			fmt.Sprintf("A,Agency,http://example.com,%s\n", timezone),
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Stop 1,47.60,-122.33\n" +
+			"s2,Stop 2,47.61,-122.33\n" +
+			"s3,Stop 3,47.62,-122.33\n" +
+			"s4,Stop 4,47.63,-122.33\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R,A,R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sun,0,0,0,0,0,0,1,20260101,20261231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\n" +
+			"R,sun,block-trip-1,B\n" +
+			"R,sun,block-trip-2,B\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"block-trip-1,09:00:00,09:00:00,s1,1\n" +
+			"block-trip-1,09:30:00,09:30:00,s2,2\n" +
+			"block-trip-2,10:00:00,10:00:00,s3,1\n" +
+			"block-trip-2,10:30:00,10:30:00,s4,2\n",
+	}
+}
+
+type arrivalsScheduledBlockResponse struct {
+	Data struct {
+		Entry struct {
+			ArrivalsAndDepartures []struct {
+				TripID            string  `json:"tripId"`
+				NumberOfStopsAway int     `json:"numberOfStopsAway"`
+				DistanceFromStop  float64 `json:"distanceFromStop"`
+				TripStatus        struct {
+					ActiveTripID string `json:"activeTripId"`
+					ClosestStop  string `json:"closestStop"`
+					Position     struct {
+						Lat float64 `json:"lat"`
+						Lon float64 `json:"lon"`
+					} `json:"position"`
+				} `json:"tripStatus"`
+			} `json:"arrivalsAndDepartures"`
+		} `json:"entry"`
+	} `json:"data"`
+}
+
+// TestArrivalsScheduledBlockPositionAcrossSkippedMidnight verifies that on a
+// DST spring-forward day whose local midnight does not exist, an arrival for
+// the second trip of a Sunday-only block still places the bus on the first
+// trip while that trip is running, as on any other Sunday.
+func TestArrivalsScheduledBlockPositionAcrossSkippedMidnight(t *testing.T) {
+	tests := []struct {
+		name     string
+		timezone string
+		date     servicedate.Date
+	}{
+		{"control America/Santiago ordinary Sunday 2026-09-13", "America/Santiago", servicedate.New(2026, time.September, 13)},
+		{"control America/Los_Angeles DST Sunday 2026-03-08", "America/Los_Angeles", servicedate.New(2026, time.March, 8)},
+		{"America/Santiago skipped midnight Sunday 2026-09-06", "America/Santiago", servicedate.New(2026, time.September, 6)},
+		{"America/Havana skipped midnight Sunday 2026-03-08", "America/Havana", servicedate.New(2026, time.March, 8)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.timezone)
+			require.NoError(t, err)
+
+			// 09:20 is during block-trip-1, before block-trip-2's 10:00 arrival at s3.
+			queryTime := time.Date(tc.date.Year, tc.date.Month, tc.date.Day, 9, 20, 0, 0, loc)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime),
+				"dst-block-position-"+tc.date.String()+".zip", dstSundayBlockFiles(tc.timezone))
+
+			resp, body := callAPIHandler[arrivalsScheduledBlockResponse](t, api, fmt.Sprintf(
+				"/api/where/arrivals-and-departures-for-stop/A_s3.json?key=TEST&time=%d&minutesAfter=60", queryTime.UnixMilli()))
+			require.Equal(t, 200, resp.StatusCode)
+			require.Len(t, body.Data.Entry.ArrivalsAndDepartures, 1)
+
+			arrival := body.Data.Entry.ArrivalsAndDepartures[0]
+			assert.Equal(t, "A_block-trip-2", arrival.TripID)
+			assert.Equal(t, "A_block-trip-1", arrival.TripStatus.ActiveTripID, "tripStatus.activeTripId")
+			assert.Equal(t, "A_s2", arrival.TripStatus.ClosestStop, "tripStatus.closestStop")
+			assert.Equal(t, 1, arrival.NumberOfStopsAway, "numberOfStopsAway")
+			assert.Greater(t, arrival.DistanceFromStop, 0.0, "distanceFromStop")
+			assert.NotZero(t, arrival.TripStatus.Position.Lat, "tripStatus.position.lat")
 		})
 	}
 }
