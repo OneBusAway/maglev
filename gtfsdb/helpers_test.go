@@ -761,6 +761,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Do not overwrite hashes for existing versions.
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+		2: "c908a78ca72032bcc51e32d17cff2e572dac784241ff17e71c1ab8f080960ad3",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
