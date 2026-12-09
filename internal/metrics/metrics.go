@@ -29,9 +29,16 @@ type Metrics struct {
 	DBQueryTotal       *prometheus.CounterVec
 
 	// GTFS-RT metrics
-	FeedLastSuccessfulFetchTime *prometheus.GaugeVec
-	FeedConsecutiveErrors       *prometheus.GaugeVec
-	FeedFetchDuration           *prometheus.HistogramVec
+	// FeedLastSuccessfulFetchTime retains the legacy feed-level poll-success signal.
+	// FeedLastDataUpdateTime is the source-data freshness signal.
+	FeedLastSuccessfulFetchTime        *prometheus.GaugeVec
+	FeedLastPollTime                   *prometheus.GaugeVec
+	FeedPollErrorsTotal                *prometheus.CounterVec
+	FeedSubFeedLastSuccessfulFetchTime *prometheus.GaugeVec
+	FeedSubFeedPollErrorsTotal         *prometheus.CounterVec
+	FeedLastDataUpdateTime             *prometheus.GaugeVec
+	FeedConsecutiveErrors              *prometheus.GaugeVec
+	FeedFetchDuration                  *prometheus.HistogramVec
 
 	// Static GTFS metrics
 	FeedExpiresAt prometheus.Gauge
@@ -106,15 +113,55 @@ func NewWithLogger(logger *slog.Logger) *Metrics {
 	feedLastSuccessfulFetchTime := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "maglev_feed_last_successful_fetch_time",
-			Help: "Timestamp of the last successful GTFS-RT fetch for a feed",
+			Help: "Unix timestamp of the last polling cycle considered successful by the legacy feed-level update signal",
 		},
 		[]string{"feed"},
+	)
+
+	feedLastPollTime := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "maglev_feed_last_poll_time",
+			Help: "Unix timestamp when the most recent GTFS-RT polling attempt completed",
+		},
+		[]string{"feed"},
+	)
+
+	feedPollErrorsTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "maglev_feed_poll_errors_total",
+			Help: "Number of GTFS-RT polling attempts with at least one failed configured sub-feed",
+		},
+		[]string{"feed"},
+	)
+
+	feedSubFeedPollErrorsTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "maglev_feed_subfeed_poll_errors_total",
+			Help: "Number of failed GTFS-RT sub-feed fetch and parse attempts",
+		},
+		[]string{"feed", "sub_feed"},
+	)
+
+	feedSubFeedLastSuccessfulFetchTime := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "maglev_feed_subfeed_last_successful_fetch_time",
+			Help: "Unix timestamp when a configured GTFS-RT sub-feed was last fetched and parsed successfully",
+		},
+		[]string{"feed", "sub_feed"},
+	)
+
+	feedLastDataUpdateTime := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "maglev_feed_last_data_update_time",
+			Help: "Unix timestamp from the last advancing GTFS-RT source header accepted for a sub-feed",
+		},
+		[]string{"feed", "sub_feed"},
 	)
 
 	feedConsecutiveErrors := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "maglev_feed_consecutive_errors",
-			Help: "Number of consecutive errors fetching GTFS-RT data",
+			Help: "Number of consecutive polling cycles where the legacy feed-level update signal reported no data update",
 		},
 		[]string{"feed"},
 	)
@@ -148,25 +195,35 @@ func NewWithLogger(logger *slog.Logger) *Metrics {
 		dbWaitSecondsTotal,
 		dbQueryTotal,
 		feedLastSuccessfulFetchTime,
+		feedLastPollTime,
+		feedPollErrorsTotal,
+		feedSubFeedPollErrorsTotal,
+		feedSubFeedLastSuccessfulFetchTime,
+		feedLastDataUpdateTime,
 		feedConsecutiveErrors,
 		feedFetchDuration,
 		feedExpiresAt,
 	)
 
 	return &Metrics{
-		Registry:                    registry,
-		HTTPRequestsTotal:           httpRequestsTotal,
-		HTTPRequestDuration:         httpRequestDuration,
-		DBConnectionsOpen:           dbConnectionsOpen,
-		DBConnectionsInUse:          dbConnectionsInUse,
-		DBConnectionsIdle:           dbConnectionsIdle,
-		DBWaitSecondsTotal:          dbWaitSecondsTotal,
-		DBQueryTotal:                dbQueryTotal,
-		FeedLastSuccessfulFetchTime: feedLastSuccessfulFetchTime,
-		FeedConsecutiveErrors:       feedConsecutiveErrors,
-		FeedFetchDuration:           feedFetchDuration,
-		FeedExpiresAt:               feedExpiresAt,
-		logger:                      logger,
+		Registry:                           registry,
+		HTTPRequestsTotal:                  httpRequestsTotal,
+		HTTPRequestDuration:                httpRequestDuration,
+		DBConnectionsOpen:                  dbConnectionsOpen,
+		DBConnectionsInUse:                 dbConnectionsInUse,
+		DBConnectionsIdle:                  dbConnectionsIdle,
+		DBWaitSecondsTotal:                 dbWaitSecondsTotal,
+		DBQueryTotal:                       dbQueryTotal,
+		FeedLastSuccessfulFetchTime:        feedLastSuccessfulFetchTime,
+		FeedLastPollTime:                   feedLastPollTime,
+		FeedPollErrorsTotal:                feedPollErrorsTotal,
+		FeedSubFeedPollErrorsTotal:         feedSubFeedPollErrorsTotal,
+		FeedSubFeedLastSuccessfulFetchTime: feedSubFeedLastSuccessfulFetchTime,
+		FeedLastDataUpdateTime:             feedLastDataUpdateTime,
+		FeedConsecutiveErrors:              feedConsecutiveErrors,
+		FeedFetchDuration:                  feedFetchDuration,
+		FeedExpiresAt:                      feedExpiresAt,
+		logger:                             logger,
 	}
 }
 

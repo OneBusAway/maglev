@@ -27,8 +27,31 @@ func TestNew(t *testing.T) {
 
 	// GTFS-RT metrics
 	assert.NotNil(t, m.FeedLastSuccessfulFetchTime)
+	assert.NotNil(t, m.FeedLastPollTime)
+	assert.NotNil(t, m.FeedPollErrorsTotal)
+	assert.NotNil(t, m.FeedSubFeedPollErrorsTotal)
+	assert.NotNil(t, m.FeedSubFeedLastSuccessfulFetchTime)
+	assert.NotNil(t, m.FeedLastDataUpdateTime)
 	assert.NotNil(t, m.FeedConsecutiveErrors)
 	assert.NotNil(t, m.FeedFetchDuration)
+}
+
+func TestFeedPollingMetrics(t *testing.T) {
+	m := New()
+
+	m.FeedLastSuccessfulFetchTime.WithLabelValues("feed-a").Set(100)
+	m.FeedLastPollTime.WithLabelValues("feed-a").Set(120)
+	m.FeedPollErrorsTotal.WithLabelValues("feed-a").Inc()
+	m.FeedSubFeedPollErrorsTotal.WithLabelValues("feed-a", "trip_updates").Inc()
+	m.FeedSubFeedLastSuccessfulFetchTime.WithLabelValues("feed-a", "vehicle_positions").Set(110)
+	m.FeedLastDataUpdateTime.WithLabelValues("feed-a", "trip_updates").Set(105)
+
+	assert.Equal(t, float64(100), testutil.ToFloat64(m.FeedLastSuccessfulFetchTime.WithLabelValues("feed-a")))
+	assert.Equal(t, float64(120), testutil.ToFloat64(m.FeedLastPollTime.WithLabelValues("feed-a")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.FeedPollErrorsTotal.WithLabelValues("feed-a")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.FeedSubFeedPollErrorsTotal.WithLabelValues("feed-a", "trip_updates")))
+	assert.Equal(t, float64(110), testutil.ToFloat64(m.FeedSubFeedLastSuccessfulFetchTime.WithLabelValues("feed-a", "vehicle_positions")))
+	assert.Equal(t, float64(105), testutil.ToFloat64(m.FeedLastDataUpdateTime.WithLabelValues("feed-a", "trip_updates")))
 }
 
 func TestNewWithLogger(t *testing.T) {
