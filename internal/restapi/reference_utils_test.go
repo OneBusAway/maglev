@@ -722,7 +722,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	alerts := []gtfs.Alert{
 		{
 			ID:     "alert-full",
-			Cause:  gtfs.AlertCause(3),  // TECHNICAL_PROBLEM -> equipmentReason
+			Cause:  gtfs.AlertCause(3),  // TECHNICAL_PROBLEM
 			Effect: gtfs.AlertEffect(4), // DETOUR -> condition "", empty conditionDetails
 			InformedEntities: []gtfs.AlertInformedEntity{
 				{
@@ -799,7 +799,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	consequenceJSON, err := json.Marshal(situations[0].Consequences[0])
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"condition":"","conditionDetails":{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}}`, string(consequenceJSON))
-	assert.Equal(t, "equipmentReason", situations[0].Reason)
+	assert.Equal(t, "TECHNICAL_PROBLEM", situations[0].Reason)
 	assert.Equal(t, "normal", situations[0].Severity)
 
 	// Second alert: Already prefixed IDs should not be double-prefixed
@@ -932,6 +932,35 @@ func TestEndpoints_ReferencesNeverContainNullArrays(t *testing.T) {
 				assert.True(t, exists, "references.%s should exist in response", listName)
 				assert.NotNil(t, val, "references.%s must serialize as [] and not null", listName)
 			}
+		})
+	}
+}
+
+func TestMapAlertCauseToReason(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause gtfs.AlertCause
+		want  string
+	}{
+		{name: "UNKNOWN_CAUSE", cause: 1, want: "UNKNOWN_CAUSE"},
+		{name: "OTHER_CAUSE", cause: 2, want: "OTHER_CAUSE"},
+		{name: "TECHNICAL_PROBLEM", cause: 3, want: "TECHNICAL_PROBLEM"},
+		{name: "STRIKE", cause: 4, want: "STRIKE"},
+		{name: "DEMONSTRATION", cause: 5, want: "DEMONSTRATION"},
+		{name: "ACCIDENT", cause: 6, want: "ACCIDENT"},
+		{name: "HOLIDAY", cause: 7, want: "HOLIDAY"},
+		{name: "WEATHER", cause: 8, want: "WEATHER"},
+		{name: "MAINTENANCE", cause: 9, want: "MAINTENANCE"},
+		{name: "CONSTRUCTION", cause: 10, want: "CONSTRUCTION"},
+		{name: "POLICE_ACTIVITY", cause: 11, want: "POLICE_ACTIVITY"},
+		{name: "MEDICAL_EMERGENCY", cause: 12, want: "MEDICAL_EMERGENCY"},
+		{name: "zero falls back to UNKNOWN_CAUSE", cause: 0, want: "UNKNOWN_CAUSE"},
+		{name: "out-of-range falls back to UNKNOWN_CAUSE", cause: 999, want: "UNKNOWN_CAUSE"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, mapAlertCauseToReason(tc.cause))
 		})
 	}
 }
