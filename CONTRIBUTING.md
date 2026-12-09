@@ -1,114 +1,190 @@
 # Contributing to Maglev
 
-## Pull Request Guidelines
+This guide is for everyone who changes Maglev, people and coding agents alike.
+Follow it while you write the code, not just as a final check: reviewers enforce
+all of it. For setup and commands, see `README.markdown`.
 
-### Start From a Triaged Issue
+## Before You Start
 
-Every PR must link an issue that a maintainer has triaged or assigned to you: labeled it, commented to confirm the problem, or assigned it. If no such issue exists, open one and wait for a maintainer to confirm the problem and the approach before writing code. A PR without one will be converted back to Draft. Small fixes such as typos or broken links are the exception.
+Every PR must link an issue that a maintainer has triaged: labeled it,
+commented to confirm the problem, or assigned it to you. If there is no such
+issue, open one and wait for a maintainer to confirm the problem and the
+approach before writing code. A PR without one is converted back to Draft. The
+only exceptions are small fixes such as typos or broken links.
 
-A bot checks each PR description against `.github/pull_request_template.md` and comments with anything missing; the "PR template" check stays red until it's fixed, and a passing PR gets the `follows-template` label. For the typo and broken-link exception, a maintainer adds the `skip-template-check` label.
+## Pull Requests
 
-### Size
+### Template
 
-Keep PRs as short as possible, ideally no more than 200 lines. Large or multi-issue PRs should usually be split into one PR per issue — reviewers will ask for this if scope creeps, so it's cheaper to split upfront. Tightly coupled fixes that can't be reviewed independently are a reasonable exception.
+A bot checks each PR description against `.github/pull_request_template.md`
+and comments with anything missing. The "PR template" check stays red until
+it's fixed, and a passing PR gets the `follows-template` label. For the typo
+and broken-link exception, a maintainer adds the `skip-template-check` label.
 
-### Scope
+### Size and Scope
 
-Keep scope tight. Related fixes and cleanup are fine to include, but use commits to delineate concerns clearly.
+- Keep PRs as short as possible, ideally under 200 changed lines.
+- Split a large or multi-issue PR into one PR per issue. Reviewers will ask
+  for this anyway, so it's cheaper to split up front. Tightly coupled fixes
+  that can't be reviewed separately are the exception.
+- Related fixes and cleanup are fine to include, in their own commits.
 
 ### Commits
 
-Commits must be tightly scoped and well described. Each commit should represent a single logical change with a message that explains what and why. This really helps navigate longer PRs or PRs where more than one issue is being addressed. There can be some drift from the PR/issue description, but commits should stay tight and accurate.
+Each commit is one logical change, with a message that explains what changed
+and why.
 
-- Limit the subject line to 50 characters
-- Capitalize the subject line
-- Do not end the subject line with a period
-- Separate subject from body with a blank line
-- Use the imperative mood in the subject line
-- Wrap the body at 72 characters
-- Use the body to explain what and why
-
-Do not write commit messages that refer indirectly to PR comments — e.g. "apply review comments," "address PR feedback,". It should be possible to delete the PR and have all necessary context for each change live in the commit itself.
-
-Do not attribute commits to a coding agent (e.g. no `Co-Authored-By` lines for Claude or similar tools). The human contributor authored and is responsible for the code, regardless of what tooling assisted in writing it.
+- Subject: at most 50 characters, capitalized, imperative mood, no trailing
+  period.
+- A blank line, then a body wrapped at 72 characters that explains what and
+  why.
+- Each message must stand on its own. Don't write "apply review comments" or
+  "address PR feedback": the context should survive if the PR were deleted.
+- Don't attribute commits to a coding agent (no `Co-Authored-By` lines for
+  Claude or similar tools). The human contributor is the author and is
+  responsible for the code.
 
 ### Before Committing
 
-Run checks relevant to the change and fix failures:
+Run the checks that match your change, and fix what fails:
 
-- **Behavior, dependencies, SQL, tests, or fixtures:** Run `make test` (or `make test-pure`; see `CLAUDE.md`).
-- **Go code:** Run `go vet` with both `-tags "sqlite_fts5 sqlite_math_functions"` and `-tags "purego"` against `./...`; run `gofmt` on changed Go files.
-- **No effect on tested behavior:** Unit tests are not required. Documentation, comments, GitHub metadata, and CI-only edits generally qualify; still run relevant checks, such as workflow validation. Build/test workflow changes may require checking the affected execution path.
+| If you changed | Run |
+| --- | --- |
+| Behavior, dependencies, SQL, tests or fixtures | `make test` (CGO) or `make test-pure` (no C compiler) |
+| Go code | `go vet` under both `-tags "sqlite_fts5 sqlite_math_functions"` and `-tags purego` against `./...`, and `gofmt` on changed files |
+| `gtfsdb/query.sql` or `gtfsdb/schema.sql` | `make models`, then the tests |
+| Only docs, comments, GitHub metadata or CI | No unit tests, but still the relevant checks, such as workflow validation. A build or test workflow change may need its execution path checked |
 
-Judge impact, not file extension. Skipping unrelated tests does not waive relevant build, integration, lint, or generation checks. Review the diff and report checks run, skipped (with reasons), or unavailable.
+Judge by impact, not file extension: skipping unrelated tests doesn't waive the
+build, lint or generation checks your change affects. Review your diff, and
+report which checks you ran, skipped (and why) or couldn't run.
 
-### Responding to Review Feedback
+### Review Feedback
 
-Add new commits when addressing requested changes — don't rewrite already-reviewed history. Rebasing or force-pushing after review has started means the whole PR has to be re-reviewed. Prioritize finishing reviewed PRs over starting new ones.
+- Address requested changes in new commits. Don't rebase or force-push once
+  review has started: the whole PR then has to be reviewed again.
+- Finish PRs that are in review before starting new ones.
+
+## API Behavior and Scope
+
+- **Scope.** Only endpoints on the
+  [Maglev 1.0 Endpoint Scope](https://github.com/OneBusAway/maglev/wiki/Maglev-1.0-Endpoint-Scope)
+  page are in scope. Don't implement or fix any other endpoint, even one
+  Maglev still serves (such as `block`, tracked for removal in #1176).
+- **Spec.** The endpoint's [maglev.wiki](https://github.com/OneBusAway/maglev/wiki)
+  page is the source of truth for parameters, defaults, response fields and
+  status codes. It describes the Java OneBusAway server's behavior, which
+  Maglev matches unless the page's Implementation Decisions section records a
+  deliberate difference. If an in-scope endpoint has no page yet, follow the
+  Java implementation and say so in the PR description.
+- **OpenAPI.** `testdata/openapi.yml` is synced from
+  [OneBusAway/sdk-config](https://github.com/OneBusAway/sdk-config/blob/main/stainless/openapi.yml),
+  and CI fails when it drifts (`make update-openapi` fixes that). It generates
+  the client SDKs and has known errors: for example, it gives trips-for-route's
+  `includeStatus` and `includeSchedule` a default of `false`, where Java and
+  the wiki use `true`. When it disagrees with the wiki, follow the wiki and
+  raise the discrepancy on sdk-config. An endpoint outside the SDK (such as
+  `/api/where/metrics.json`) needs no openapi.yml entry, but the PR description
+  must say why.
+- **Discrepancies.** If your handler behaves differently from other handlers
+  (an unusual response envelope, a different take on a common parameter), flag
+  it in the PR description. These are often spec ambiguities. Resolving them
+  and updating the wiki is the reviewer's job; don't block your PR on it.
+- **Java comparison.** If your PR changes the response of an endpoint that the
+  Java server also serves, put the Java production response for the same
+  request in the PR description, next to Maglev's response before and after
+  your change. If Maglev diverges on purpose because Java is wrong, say why.
+  The legacy API docs are at https://developer.onebusaway.org/api/where/methods.
+
+## Writing Code
 
 ### Readability
 
-Generating readable code that leads to easier, faster-to-review PRs is a priority — treat it as seriously as correctness. Use abstraction judiciously to communicate intent clearly, group code at a consistent level of abstraction, and keep code well organized so a reviewer can follow a change without having to re-read it multiple times to reconstruct what it's doing.
+Treat readable, easy-to-review code as seriously as correctness.
 
-- **Wrap related code in functions.** If a block performs a distinct sub-task, extract it into its own well-named function rather than inlining it. A reviewer should be able to understand a handler's shape by reading a sequence of function names before diving into any one of them.
-- **Name for clarity, not brevity.** Favor names that make intent unambiguous — avoid short, cryptic, or ambiguous names (`d`, `tmp`, `val2`, `proc`) that force a reviewer to trace usage just to understand them. Go's own convention — that name length can scale down with narrow, short-lived scope (loop indices, receivers, `err`, `ctx`, common parameter types) — is a reasonable rule of thumb, but it's in service of readability, not an excuse to under-name something whose purpose isn't otherwise obvious. When in doubt, name for the reader.
-- **Reuse existing code where it fits.** Reusing an established helper instead of writing new logic limits how much new code needs to be reviewed — see Code Reuse below. This isn't reuse for its own sake; don't force-fit a helper that doesn't really match, since a bad abstraction costs more review time than it saves.
-- **Comment only where the code itself can't explain the why.** Don't narrate what the code does — good naming should already make that obvious. Add an inline comment when there's a non-obvious constraint, workaround, or invariant a reader couldn't infer from the code itself. This is separate from Go's doc-comment convention: every exported function, type, and package still needs a doc comment starting with its name, regardless of how self-explanatory the implementation is.
-- **Wrap long boolean expressions.** A multi-clause condition should be broken across lines, or extracted into a named boolean (e.g. `isEligibleForRealtime := ...`), so the intent is visible at a glance instead of requiring the reviewer to parse operator precedence.
-- **Minimize branching paths.** Prefer early returns and guard clauses over nested `if`/`else`. Fewer paths through a function means fewer cases a reviewer has to hold in their head at once, and keeps the "happy path" unindented and easy to follow.
-- **Keep variable "travel" short.** Declare a variable as close as possible to where it's used, and keep the span between declaration and last use small. A variable declared at the top of a long function and used only near the bottom forces the reviewer to keep scrolling back and forth.
-- **Avoid magic numbers and strings.** A bare `15` or `"SCHEDULED"` repeated across a function forces the reviewer to guess or grep for meaning. Give it a named constant once and reference that instead.
-- **Avoid ambiguous positional parameters at call sites.** Two or more same-typed arguments in a row — booleans especially, since `true`/`false` carries no label of its own — force a reviewer to jump to the function signature to decode what each value means, e.g. `buildStopResponse(stop, true, false)`. For a function with several related values, or one likely to grow, prefer a small options struct with named fields (`buildStopResponse(stop, StopResponseOptions{IncludeReferences: true, IncludeInactive: false})`); for a one-off case, naming the locals right above the call (`includeReferences := true`) is enough.
-- **Keep a consistent level of abstraction within a function.** Don't mix high-level orchestration with low-level detail in the same function body — pull the low-level steps into their own functions so each function reads at a single, consistent level of detail.
-- **Keep function complexity down.** See Complexity below.
-
-### Testing
-
-Every new branch or condition introduced by a PR needs test coverage — untested code paths and leftover dead code are common review findings. That said, match the codebase's existing test-coverage conventions rather than maximizing coverage for its own sake: e.g. if no handler currently has a test for simple 500-on-DB-failure propagation, a new handler doesn't need one either just because the code is new.
-
-Use `createTestApi(t)` together with `callAPIHandler`/`serveApiAndRetrieveEndpoint` (`internal/restapi/http_test.go`) for handler tests rather than hand-rolling `httptest.NewServer` — it's the dominant pattern across the handler test suite and keeps RABA fixture setup and request/response plumbing consistent. Prefer table-driven tests (`tests := []struct{...}{}` + `t.Run`) when covering multiple cases of the same handler.
+- **Extract sub-tasks into well-named functions**, so a handler reads as a
+  sequence of steps. Keep each function at one level of abstraction:
+  orchestration in one place, low-level detail in its own functions.
+- **Name for the reader.** Short names (`d`, `tmp`, `val2`) are fine only for
+  narrow scopes such as loop indices, receivers, `err` and `ctx`.
+- **Comment the why, not the what.** Add a comment for a non-obvious
+  constraint, workaround or invariant. Every exported function, type and
+  package still needs a doc comment that starts with its name.
+- **Prefer guard clauses and early returns** over nested `if`/`else`.
+- **Break long boolean expressions** across lines, or name them
+  (`isEligibleForRealtime := ...`).
+- **Declare variables close to where they're used.**
+- **Name magic numbers and strings** as constants.
+- **Avoid runs of same-typed positional arguments**, booleans above all
+  (`buildStopResponse(stop, true, false)`). Use an options struct with named
+  fields, or for a one-off, named locals just above the call.
+- **Keep cognitive complexity low.** Check the SonarCloud analysis on your PR,
+  not just by eye. Use shared value objects instead of keeping several
+  representations of the same concept.
 
 ### Code Reuse
 
-Before writing new logic, check whether it already exists — this is the single most common category of review comment. The codebase organizes shared helpers by category rather than by handler:
+Before writing new logic, check whether it already exists. This is the most
+common review comment. Shared helpers are grouped by category:
 
-- **Parameter parsing** (`internal/utils/api.go`) — functions named `Parse*`, returning a parsed value plus field errors (e.g. `ParseFloatParam`, `ParseTimeParameter`, `ParseDate`).
-- **Validation** (`internal/utils/validation.go`) — functions named `Validate*`, returning just an error (e.g. `ValidateLatitude`, `ValidateServiceDate`). Something that parses *and* returns a value belongs in `api.go`; something that only checks validity belongs in `validation.go`.
-- **Handler-level ID/location extraction** (`internal/restapi/id_helpers.go`, `location_params.go`) — pulling and validating IDs or lat/lon/radius straight off `*http.Request`.
-- **Reference building** (`internal/restapi/reference_utils.go`) — building the `Agency`/`Route`/`Situation` reference blocks used in list/entry responses, plus `ShouldIncludeReferences`.
-- **Sorting and comparison** (`internal/utils/sort.go`, `string_utils.go`) — e.g. `NaturalCompare`.
-- **Geometry and spatial math** (`internal/utils/geometry.go`, `direction.go`, `polyline.go`) — distance, bearing, bounds, polyline encoding.
-- **Real-time position/status helpers** (`internal/restapi/trips_helper.go`, `vehicles_helper.go`, `scheduled_block_helper.go`, `shape_distance_helpers.go`, `trip_updates_helper.go`) — trip/vehicle status, schedule deviation, and distance-along-shape/block calculations shared across the real-time endpoints.
-- **Response/error envelopes** (`internal/restapi/responses.go`, `errors.go`) — standard success/error response helpers (`sendNotFound`, `sendError`, `validationErrorResponse`, `serverErrorResponse`, `dbErrorResponse`). When a DB lookup fails, distinguish "not found" from "the query itself failed": pass the error to `api.dbErrorResponse`, which returns 404 via `sendNotFound` only for `sql.ErrNoRows` and sends any other error through `serverErrorResponse` (500). Collapsing every error into a 404 hides real outages behind a "not found" response. Check `errors.Is(err, sql.ErrNoRows)` by hand only when "not found" should mean something other than a 404, such as an empty list.
-- **Nullable fields** (`internal/nulls`) — read `sql.NullString`/`sql.NullInt64` (and similar) fields from sqlc rows through this package (`StringOrEmpty`, `StringOrDefault`, `Int64OrDefault`, etc.) rather than hand-rolling `.Valid && .String != ""` checks, or worse, reading `.String`/`.Int64` directly without checking `.Valid` at all.
-- **Generic collection helpers** (`internal/utils/maps.go`, `filters.go`) — small generics like `MapValues`, plus reference-filtering helpers like `FilterAgencies`/`FilterRoutes`.
+| Category | Where |
+| --- | --- |
+| Parameter parsing (`Parse*`, returning a value and field errors, e.g. `ParseFloatParam`, `ParseTimeParameter`, `ParseServiceDate`) | `internal/utils/api.go` |
+| Validation (`Validate*`, returning only an error, e.g. `ValidateLatitude`, `ValidateServiceDate`) | `internal/utils/validation.go` |
+| IDs and lat/lon/radius taken from the request | `internal/restapi/id_helpers.go`, `location_params.go` |
+| Agency, route and situation references; `ShouldIncludeReferences` | `internal/restapi/reference_utils.go` |
+| Sorting and string comparison (e.g. `NaturalCompare`) | `internal/utils/sort.go`, `string_utils.go` |
+| Distance, bearing, bounds, polylines | `internal/utils/geometry.go`, `direction.go`, `polyline.go` |
+| Service dates and stop-time offsets | `internal/servicedate` |
+| Trip and vehicle status, schedule deviation, distance along shape or block | `internal/restapi/trips_helper.go`, `vehicles_helper.go`, `scheduled_block_helper.go`, `shape_distance_helpers.go`, `trip_updates_helper.go` |
+| Success and error responses (`sendNotFound`, `validationErrorResponse`, `serverErrorResponse`, `dbErrorResponse`) | `internal/restapi/responses.go`, `errors.go` |
+| Nullable SQL fields (`StringOrEmpty`, `StringOrDefault`, `Int64OrDefault`, ...) | `internal/nulls` |
+| Generic collections (`MapValues`) and reference filters (`FilterAgencies`, `FilterRoutes`) | `internal/utils/maps.go`, `filters.go` |
 
-If you're about to write a parser, validator, sort, reference builder, or status/distance calculation, search the relevant file above first — reviewers will, and will ask you to reuse or relocate rather than duplicate. If what you write is reusable and doesn't fit any existing file, add it to the file matching its category rather than leaving it local to your handler; if none fits, that's a signal to add a new shared file rather than letting a handler file become a dumping ground.
+- Parsing returns a value, so it belongs in `api.go`. Validation only checks,
+  so it belongs in `validation.go`.
+- Read `sql.Null*` fields through `internal/nulls`, never through `.String` or
+  `.Int64` directly.
+- If you write something reusable, put it in the file for its category, or
+  start a new shared file if none fits. Don't leave it in a handler file.
+- Don't force-fit a helper that doesn't really match: a bad abstraction costs
+  more review time than it saves.
 
-This list will drift as the code evolves — the habit that matters is checking the relevant category's file before writing new logic, not memorizing this exact inventory.
+This table will drift. What matters is the habit of checking the category's
+file before writing new logic.
 
-### Complexity
+### Testing
 
-Keep cognitive complexity low — check the SonarCloud analysis posted on your PR, not just by eye. Break long functions into smaller ones, reduce branching paths, and introduce value objects to cut parameter counts where it helps. Use shared domain/value objects rather than maintaining multiple representations of the same concept.
+- Every new branch or condition needs a test, and leftover dead code gets
+  flagged. Match the codebase's existing conventions rather than maximizing
+  coverage: if no handler tests a plain 500 on DB failure, a new one needn't
+  either.
+- Write handler tests with `createTestApi(t)` and `callAPIHandler` or
+  `serveApiAndRetrieveEndpoint` (`internal/restapi/http_test.go`), not a
+  hand-rolled `httptest.NewServer`.
+- Prefer table-driven tests (`tests := []struct{...}{}` with `t.Run`) for
+  several cases of the same handler.
+- A bug fix needs a test that fails on `main` and passes with the fix.
 
-### Handler Consistency and Spec Discrepancies
+### Conventions
 
-Flag it in the PR description if your handler's behavior differs from other handlers' — an unusual response envelope, a deviation from a commonly adopted semantic, etc. These are often spec ambiguities that only become visible when comparing handlers side by side. Resolving the discrepancy and updating the `maglev.wiki` spec is the reviewer's job, not the contributor's — don't block your PR on getting the wiki updated yourself, just flag it clearly enough that the reviewer can act on it.
-
-### Java Response Comparison
-
-If your PR changes the response of an endpoint that the Java OneBusAway server also serves, include the Java production server's response for the same request in the PR description, next to Maglev's response before and after your change. Screenshots, validator output, or JSON blocks are all fine. If Maglev intentionally diverges because Java is wrong, say why. This isn't required for endpoints that exist only in Maglev.
-
-## Code Conventions
-
-### Context Propagation
-
-Pass the request's `r.Context()` through to DB and service calls inside HTTP handlers, rather than `context.Background()`/`context.TODO()`. A handler using a background context won't cancel its downstream work when the client disconnects. `context.Background()` is legitimate for genuinely async work with no request behind it (static data reload, GTFS-RT polling loops), but not inside a live handler.
-
-### Concurrency
-
-In `internal/gtfs/gtfs_manager.go`, acquire a mutex and `defer Unlock()`/`defer RUnlock()` immediately — don't call it manually on multiple return branches. A `defer` guarantees the unlock happens no matter which branch returns; manual unlocking on each branch is one missed early-return away from a deadlock. Respect the lock ordering documented at the top of the file (`staticMutex` before `realTimeMutex`, never the reverse).
-
-### Database Access
-
-Never hand-edit sqlc-generated files under `gtfsdb/` (`db.go`, `models.go`, and `query.sql.go`) — those files carry a `// Code generated by sqlc. DO NOT EDIT.` header. Add or change queries in `gtfsdb/query.sql` and run `make models` to regenerate. `gtfsdb/fts_queries.go` (sqlc can't generate FTS5-specific syntax) and `gtfsdb/stops_rtree.go` (sqlc can't handle RTree virtual tables) are deliberate, documented query exceptions — those are sanctioned exceptions, not a precedent for adding more hand-written query files when sqlc can express them. Other non-generated files under `gtfsdb/` (such as `client.go`, `helpers.go`, `debugging.go`, `config.go`, and driver definitions) are maintained by hand.
+- **Errors from DB lookups.** Pass them to `api.dbErrorResponse`: it returns
+  404 only for `sql.ErrNoRows` and 500 for anything else. Turning every error
+  into a 404 hides real outages. Check `errors.Is(err, sql.ErrNoRows)` yourself
+  only when "not found" means something other than 404, such as an empty list.
+- **Context.** Pass the request's `r.Context()` to DB and service calls in
+  handlers, so the work stops when the client disconnects.
+  `context.Background()` is right only for work with no request behind it, such
+  as static reloads and GTFS-RT polling.
+- **Locks.** In `internal/gtfs`, take a mutex and `defer` its unlock right
+  away, rather than unlocking by hand on each return path. Acquire
+  `staticMutex` before `realTimeMutex`, never the reverse.
+- **Database.** Add or change queries in `gtfsdb/query.sql` and run
+  `make models`. Never hand-edit the sqlc-generated `db.go`, `models.go` and
+  `query.sql.go`. `fts_queries.go` (FTS5) and `stops_rtree.go` (R-tree) are
+  hand-written because sqlc can't express them; they aren't a precedent for
+  more. When you change `gtfsdb/schema.sql`, bump `schemaVersion` in
+  `gtfsdb/helpers.go` and append its new hash to `knownHashes` in
+  `gtfsdb/helpers_test.go`.
+- **Generated or synced files.** Never hand-edit `testdata/openapi.yml`; run
+  `make update-openapi`.
