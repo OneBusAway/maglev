@@ -344,18 +344,43 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 			continue
 		}
 
-		position := api.scheduledPositionAtTime(
+		if api.blocklessTripVisibleAt(
+			trip,
 			stopTimesByTrip[trip.ID],
 			shapesByID[nulls.StringOrEmpty(trip.ShapeID)],
 			stopsByID,
+			serviceDates,
 			currentTime,
-			serviceDates.Resolve(trip),
-		)
-		if position != nil && utils.BoundsContain(bounds, position.Lat, position.Lon) {
+			bounds,
+		) {
 			visible = append(visible, trip.ID)
 		}
 	}
 	return visible, nil
+}
+
+// blocklessTripVisibleAt reports whether a trip with no block_id should be
+// listed: it must be inside its own scheduled span, and its scheduled position
+// must fall inside bounds. The running window only finds candidates. Outside
+// its span a trip with no real-time data is not running, and projecting it onto
+// its shape would otherwise park it at its first or last stop.
+func (api *RestAPI) blocklessTripVisibleAt(
+	trip gtfsdb.Trip,
+	stopTimes []gtfsdb.StopTime,
+	shapePoints []gtfs.ShapePoint,
+	stopsByID map[string]gtfsdb.Stop,
+	serviceDates *serviceDateResolver,
+	currentTime time.Time,
+	bounds utils.CoordinateBounds,
+) bool {
+	serviceDate := serviceDates.Resolve(trip)
+	sinceStartNs := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate) * int64(time.Second)
+	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) {
+		return false
+	}
+
+	position := api.scheduledPositionAtTime(stopTimes, shapePoints, stopsByID, currentTime, serviceDate)
+	return position != nil && utils.BoundsContain(bounds, position.Lat, position.Lon)
 }
 
 // unionStopIDs flattens per-trip stop times into one slice of stop IDs, so
