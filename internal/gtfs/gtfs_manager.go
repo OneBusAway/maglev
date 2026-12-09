@@ -51,6 +51,7 @@ type Manager struct {
 	staticUpdateMutex sync.Mutex // Protects against concurrent ReloadStatic calls
 	config            Config
 	shutdownChan      chan struct{}
+	shutdownCancel    context.CancelFunc
 	wg                sync.WaitGroup
 	shutdownOnce      sync.Once
 	shutdownErr       error
@@ -283,7 +284,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
 	}
 
-	manager.PrintStatistics()
+	manager.PrintStatistics(ctx)
 
 	// Startup validation and logging for agency filtering
 	validAgencies, err := manager.GtfsDB.Queries.ListAgencyIds(ctx)
@@ -328,15 +329,18 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	// Everything is now warm and ready for traffic
 	manager.MarkReady()
 
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	manager.shutdownCancel = cancel
+
 	if !config.isLocalFile() {
 		manager.wg.Add(1)
-		go manager.updateStaticGTFS()
+		go manager.updateStaticGTFS(workerCtx)
 	}
 
 	// Start one poller goroutine per enabled feed
 	for _, feedCfg := range enabledFeeds {
 		manager.wg.Add(1)
-		go manager.pollFeed(feedCfg)
+		go manager.pollFeed(workerCtx, feedCfg)
 	}
 
 	return manager, nil
@@ -358,6 +362,9 @@ func (manager *Manager) SetGtfsURL(url string) {
 func (manager *Manager) Shutdown(ctx context.Context) error {
 	manager.shutdownOnce.Do(func() {
 		close(manager.shutdownChan)
+		if manager.shutdownCancel != nil {
+			manager.shutdownCancel()
+		}
 		logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
 		closed := make(chan error, 1)
@@ -843,12 +850,11 @@ func (manager *Manager) GetAllTripUpdates() []gtfs.Trip {
 }
 
 // IMPORTANT: Caller must hold manager.RLock() before calling this method.
-func (manager *Manager) PrintStatistics() {
+func (manager *Manager) PrintStatistics(ctx context.Context) {
 	if manager.GtfsDB == nil || manager.GtfsDB.Queries == nil {
 		return
 	}
 
-	ctx := context.Background()
 	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
 	countOrZero := func(n int64, err error) int64 {

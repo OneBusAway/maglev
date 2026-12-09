@@ -61,7 +61,7 @@ func validateStaticAgencyTimezones(staticData *gtfs.Static) error {
 }
 
 // UpdateGTFSPeriodically updates the GTFS data on a regular schedule
-func (manager *Manager) updateStaticGTFS() { // nolint
+func (manager *Manager) updateStaticGTFS(workerCtx context.Context) { // nolint
 	defer manager.wg.Done()
 
 	// Create a logger for this goroutine
@@ -75,7 +75,7 @@ func (manager *Manager) updateStaticGTFS() { // nolint
 		select {
 		case <-ticker.C:
 			func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				ctx, cancel := context.WithTimeout(workerCtx, 5*time.Minute)
 				defer cancel()
 
 				_, err := manager.ReloadStatic(ctx)
@@ -186,7 +186,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		slog.String("db_path", manager.config.GTFSDataPath),
 		slog.Bool("changed", changed))
 
-	manager.PrintStatistics()
+	manager.PrintStatistics(ctx)
 	manager.logFeedExpiry(ctx, logger)
 
 	return changed, nil

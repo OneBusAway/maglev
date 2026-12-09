@@ -2696,7 +2696,7 @@ func TestPollFeedLogRedactsConfiguredURLs(t *testing.T) {
 	}
 
 	manager.wg.Add(1)
-	go manager.pollFeed(feedCfg)
+	go manager.pollFeed(context.Background(), feedCfg)
 
 	// The poller logs its configured URLs before waiting on this channel.
 	close(manager.shutdownChan)
