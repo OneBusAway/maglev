@@ -132,6 +132,14 @@ func (manager *Manager) FirstStaticAgencyID() string {
 	return manager.firstAgencyID
 }
 
+// currentRegionBounds returns the previously published region bounds map so a
+// reload can preserve it when recomputation fails.
+func (manager *Manager) currentRegionBounds() map[string]*RegionBounds {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return manager.regionBounds
+}
+
 // ReloadStatic is the single code path for importing GTFS static data into
 // manager.GtfsDB. It is called from both startup (InitGTFSManager) and the
 // periodic refresh. Returns (changed, err). Caller is responsible
@@ -157,7 +165,11 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 	}
 
-	newRegionBounds := computeRegionBounds(ctx, manager.GtfsDB)
+	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
+	if boundsErr != nil {
+		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
+		newRegionBounds = manager.currentRegionBounds()
+	}
 	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
 	if agencyErr != nil {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
@@ -223,9 +235,11 @@ func (manager *Manager) storeConfiguredFeed(ctx context.Context, logger *slog.Lo
 }
 
 // logFeedExpiry reads the feed_expires_at value persisted by StoreGtfsData
-// and updates the metrics gauge / emits warning logs about how soon the feed
-// will expire. The DB write itself happens atomically inside the import
-// transaction; this function is read-only.
+// and updates the metrics gauge. It logs one warning per expiry band
+// (no calendar, expired, ≤1, ≤3, ≤7 days) or an info line otherwise.
+//
+// The DB write itself happens atomically inside the import transaction;
+// this function is read-only.
 func (manager *Manager) logFeedExpiry(ctx context.Context, logger *slog.Logger) {
 	if manager.Metrics != nil && manager.Metrics.FeedExpiresAt != nil {
 		manager.Metrics.FeedExpiresAt.Set(-1)
