@@ -114,11 +114,14 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating GTFS request: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
+	var originScopedHeaders []string
 	if config.StaticAuthHeaderKey != "" && config.StaticAuthHeaderValue != "" {
 		req.Header.Set(config.StaticAuthHeaderKey, config.StaticAuthHeaderValue)
+		originScopedHeaders = append(originScopedHeaders, config.StaticAuthHeaderKey)
 	}
 
-	resp, err := staticHTTPClient.Do(req)
+	client := clientWithOriginScopedHeaders(staticHTTPClient, originScopedHeaders)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("error downloading GTFS data: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}

@@ -521,11 +521,14 @@ func loadRealtimeData(ctx context.Context, source string, headers map[string]str
 		return nil, fmt.Errorf("invalid GTFS-RT source URL: %w", appconf.RedactURLError(err, source))
 	}
 
+	headerNames := make([]string, 0, len(headers))
 	for key, value := range headers {
 		req.Header.Add(key, value)
+		headerNames = append(headerNames, key)
 	}
 
-	resp, err := realtimeHTTPClient.Do(req)
+	client := clientWithOriginScopedHeaders(realtimeHTTPClient, headerNames)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"failed to execute GTFS-RT request: %w",
