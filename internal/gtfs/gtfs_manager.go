@@ -64,8 +64,8 @@ type Manager struct {
 	// appears once the first reload completes.
 	firstAgencyID string
 	// latestTripDeparture is the latest departure of any trip in the static
-	// feed; see LatestTripDeparture. It is zero until static data loads.
-	latestTripDeparture time.Duration
+	// feed; see LatestTripDeparture.
+	latestTripDeparture tripDepartureBound
 
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle
