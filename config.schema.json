@@ -74,7 +74,7 @@
     },
     "rate-limit": {
       "type": "integer",
-      "description": "Requests per second per API key for rate limiting",
+      "description": "Requests per second across the entire service (global shared bucket; exempt keys bypass it)",
       "default": 100,
       "minimum": 1
     },

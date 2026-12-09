@@ -39,11 +39,14 @@ func CalculateSecondsSinceServiceDate(currentTime time.Time, serviceDate time.Ti
 	h, m, s := t.Clock()
 	wallSeconds := int64(h*3600 + m*60 + s)
 
+	// Resolve the service calendar date via servicedate.FromInstant because
+	// serviceDate may be a service-day Start (noon-12h, which lands on 23:00 of
+	// the previous day on spring-forward) or a skipped midnight.
 	// Normalise both calendar dates to UTC midnight so that the subtraction is
 	// purely a date difference with no DST offset interference.
-	syear, smonth, sday := serviceDate.In(loc).Date()
+	sdate := servicedate.FromInstant(serviceDate, loc)
 	tyear, tmonth, tday := t.Date()
-	sd := time.Date(syear, smonth, sday, 0, 0, 0, 0, time.UTC)
+	sd := time.Date(sdate.Year, sdate.Month, sdate.Day, 0, 0, 0, 0, time.UTC)
 	td := time.Date(tyear, tmonth, tday, 0, 0, 0, 0, time.UTC)
 	dayDiff := int64(td.Sub(sd).Hours() / 24)
 

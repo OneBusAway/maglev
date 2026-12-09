@@ -115,7 +115,65 @@ func replaceURLText(message, raw, safe string) string {
 	return strings.ReplaceAll(message, raw, safe)
 }
 
-// redactErrorMessage sanitizes explicitly configured source URLs in diagnostic text.
+const redirectLocationErrorPrefix = "failed to parse Location header "
+
+// redactRedirectLocationDiagnostics hides credentials in redirect targets
+// embedded in net/http's malformed-Location diagnostic. net/http formats the
+// Location value with %q, so parse that quoted value with strconv instead of
+// using a regular expression (the value can contain apostrophes and escapes).
+func redactRedirectLocationDiagnostics(message string) string {
+	searchFrom := 0
+
+	for searchFrom < len(message) {
+		relativeIndex := strings.Index(message[searchFrom:], redirectLocationErrorPrefix)
+		if relativeIndex < 0 {
+			break
+		}
+
+		quotedStart := searchFrom + relativeIndex + len(redirectLocationErrorPrefix)
+		quotedLocation, err := strconv.QuotedPrefix(message[quotedStart:])
+		if err != nil {
+			// The marker identifies a redirect diagnostic, but its quoted value
+			// is not parseable. Fail closed rather than returning a message that
+			// may still contain the raw Location.
+			return message[:quotedStart] + strconv.Quote(RedactedValue)
+		}
+
+		location, err := strconv.Unquote(quotedLocation)
+		if err != nil {
+			return message[:quotedStart] + strconv.Quote(RedactedValue)
+		}
+
+		safeLocation := RedactURL(location)
+		if safeLocation == location {
+			searchFrom = quotedStart + len(quotedLocation)
+			continue
+		}
+
+		// Replace both the raw and Go-quoted Location. url.Parse's error,
+		// included after the header diagnostic, can quote the same raw URL
+		// again (for example: parse "/bad%zz?token=SECRET": invalid URL escape).
+		message = replaceURLText(message, location, safeLocation)
+
+		// url.Parse removes the fragment before constructing its parse error,
+		// so that diagnostic can contain a second, fragmentless copy of the
+		// Location. Redact that representation separately as well.
+		if fragmentless, _, hasFragment := strings.Cut(location, "#"); hasFragment {
+			safeFragmentless := RedactURL(fragmentless)
+			message = replaceURLText(message, fragmentless, safeFragmentless)
+		}
+
+		// Replacing the raw Location can change offsets before quotedStart.
+		// Restart the scan; the redacted value is stable, so the next pass
+		// advances normally.
+		searchFrom = 0
+	}
+
+	return message
+}
+
+// redactErrorMessage sanitizes configured source URLs and redirect targets
+// in diagnostic text.
 func redactErrorMessage(message string, sourceURLs ...string) string {
 	for _, source := range sourceURLs {
 		if source != "" {
@@ -127,7 +185,7 @@ func redactErrorMessage(message string, sourceURLs ...string) string {
 		}
 	}
 
-	return message
+	return redactRedirectLocationDiagnostics(message)
 }
 
 // RedactURLError sanitizes source URLs in an error message while preserving
@@ -211,6 +269,16 @@ type GtfsRtFeed struct {
 	Headers                 map[string]string `json:"headers"`
 	RefreshInterval         int               `json:"refresh-interval"`
 	Enabled                 *bool             `json:"enabled"`
+}
+
+// validate checks a realtime feed's settings. Half of the legacy auth header
+// pair is an error, as it is for a static feed: dropping it would fetch the
+// feed without auth.
+func (feed GtfsRtFeed) validate() error {
+	if (feed.RealTimeAuthHeaderName != "") != (feed.RealTimeAuthHeaderValue != "") {
+		return fmt.Errorf("both realtime-auth-header-name and realtime-auth-header-value must be provided together")
+	}
+	return nil
 }
 
 // JSONConfig represents the JSON configuration file structure
@@ -467,6 +535,12 @@ func (j *JSONConfig) Validate() error {
 		return err
 	}
 
+	for i, feed := range j.GtfsRtFeeds {
+		if err := feed.validate(); err != nil {
+			return fmt.Errorf("gtfs-rt-feeds[%d]: %w", i, err)
+		}
+	}
+
 	if j.isManifestMode() {
 		return validateSource(j.BundleInputsURL, bundleInputsURLKey)
 	}
@@ -668,6 +742,7 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 		for k, v := range feed.Headers {
 			headers[k] = v
 		}
+		// Validate rejects a half-set legacy pair, so it is complete or empty.
 		if feed.RealTimeAuthHeaderName != "" && feed.RealTimeAuthHeaderValue != "" {
 			if _, exists := headers[feed.RealTimeAuthHeaderName]; !exists {
 				headers[feed.RealTimeAuthHeaderName] = feed.RealTimeAuthHeaderValue
@@ -677,10 +752,6 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 					slog.String("header", feed.RealTimeAuthHeaderName),
 				)
 			}
-		} else if feed.RealTimeAuthHeaderName != "" || feed.RealTimeAuthHeaderValue != "" {
-			slog.Warn("Legacy realtime-auth-header-name and realtime-auth-header-value must both be set; ignoring incomplete pair",
-				slog.String("feed", feedID),
-			)
 		}
 
 		// Default refresh interval is 30 seconds

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -385,6 +386,46 @@ func TestReloadStaticSkipsParseWhenTidyFails(t *testing.T) {
 	assert.Equal(t, 1, counter.count("parsing_gtfs_data"), "a feed whose tidy failed must not be parsed again")
 }
 
+// TestParseTidiedDoesNotFallbackOnCanceledContext checks that context
+// cancellation aborts parseTidied instead of falling back to parseFile, while
+// an ordinary gtfstidy error still falls back.
+func TestParseTidiedDoesNotFallbackOnCanceledContext(t *testing.T) {
+	t.Run("canceled context", func(t *testing.T) {
+		installFakeGTFSTidy(t)
+		config := Config{
+			GtfsURL:        models.GetFixturePath(t, "raba.zip"),
+			GTFSDataPath:   filepath.Join(t.TempDir(), "gtfs.db"),
+			EnableGTFSTidy: true,
+		}
+		feed, err := fetchFeedFile(context.Background(), config)
+		require.NoError(t, err)
+		defer feed.close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		data, err := feed.parse(ctx, config)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, data)
+	})
+
+	t.Run("ordinary tidy failure", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		config := Config{
+			GtfsURL:        models.GetFixturePath(t, "raba.zip"),
+			GTFSDataPath:   filepath.Join(t.TempDir(), "gtfs.db"),
+			EnableGTFSTidy: true,
+		}
+		feed, err := fetchFeedFile(context.Background(), config)
+		require.NoError(t, err)
+		defer feed.close()
+
+		data, err := feed.parse(context.Background(), config)
+		require.NoError(t, err)
+		assert.Equal(t, rabaContentHash(t)+"+gtfstidy", data.Hash)
+	})
+}
+
 // TestParsedFeedFileIsClosedAndRemoved checks that the import streams from the
 // copy it already holds open, and that close closes and removes it.
 func TestParsedFeedFileIsClosedAndRemoved(t *testing.T) {
@@ -421,6 +462,31 @@ func TestFetchFeedFileDownloadErrorRedactsQuery(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "STATIC_ERROR_SECRET")
 	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestFetchFeedFile_RedactsMalformedRedirectLocation(t *testing.T) {
+	const sourceSecret = "STATIC_REDIRECT_SOURCE_SECRET"
+	const redirectSecret = "STATIC_REDIRECT_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/bad%zz?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.zip?token=" + sourceSecret
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: sourceURL})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+	assert.Contains(t, err.Error(), "failed to parse Location header")
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
 }
 
 func TestFetchFeedFile_MalformedHTTPSourceErrorRedactsQuery(t *testing.T) {

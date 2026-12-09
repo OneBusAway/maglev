@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -152,7 +151,8 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 		acc.routes[route.ID] = &rCopy
 		tCopy := trip
 		acc.trips[trip.ID] = &tCopy
-		api.attachTripStatus(ctx, arrival, row, vehicle, acc)
+		extras := api.attachTripStatus(ctx, arrival, &statusPendingArrival{input: row, vehicle: vehicle}, acc)
+		api.applyTripStatusPrediction(ctx, arrival, arrival.TripStatus, extras, row, acc.deviationSamples)
 
 		result.Arrivals = append(result.Arrivals, *arrival)
 	}
@@ -498,13 +498,13 @@ type multiStopArrivalsResult struct {
 	Arrivals []statusPendingArrival
 }
 
-// statusPendingArrival is one arrival whose times are known and whose trip
-// status is not. Building that status walks the block, so the location handler
-// trims to maxCount before paying for it.
+// statusPendingArrival carries the data needed to finish trip status after
+// maxCount, including any record already read for a block prediction.
 type statusPendingArrival struct {
-	arrival models.ArrivalAndDeparture
-	input   arrivalInput
-	vehicle *gtfs.Vehicle
+	arrival  models.ArrivalAndDeparture
+	input    arrivalInput
+	vehicle  *gtfs.Vehicle
+	prepared *preparedTripStatus
 }
 
 // arrivalsForStops computes arrivals for every stop in the input with one
@@ -555,7 +555,38 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 		return result, err
 	}
 
-	return result, nil
+	return result, api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples)
+}
+
+// applyLocationArrivalPredictions resolves fallback times before sorting so
+// maxCount ranks the same arrival times that the response will publish.
+func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrivals []statusPendingArrival, samples deviationSampleCache) error {
+	if len(api.GtfsManager.GetAllTripUpdates()) == 0 {
+		return nil
+	}
+	for i := range arrivals {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pending := &arrivals[i]
+		if pending.arrival.Predicted {
+			continue
+		}
+		// Without a vehicle, only the trip's own update can supply a deviation.
+		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
+			continue
+		}
+		prepared := api.prepareArrivalTripStatus(ctx, pending)
+		pending.prepared = prepared
+		if !prepared.extras.deviationResolved {
+			continue
+		}
+		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
+		}
+		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
+	}
+	return nil
 }
 
 // finishArrivalTripStatus fills trip status on arrivals that survived maxCount.
@@ -567,7 +598,7 @@ func (api *RestAPI) finishArrivalTripStatus(ctx context.Context, arrivals []mode
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		api.attachTripStatus(ctx, &arrivals[i], pending[i].input, pending[i].vehicle, acc)
+		api.attachTripStatus(ctx, &arrivals[i], &pending[i], acc)
 	}
 	return nil
 }
@@ -699,10 +730,12 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 		return nil
 	}
 
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForStopsInWindow(ctx, gtfsdb.GetStopTimesForStopsInWindowParams{
-		StopIds:          group.stopIDs,
-		WindowStartNanos: windowStartNanos,
-		WindowEndNanos:   windowEndNanos,
+	rows, err := utils.QueryInBatchesReserving(ctx, group.stopIDs, 2, func(ctx context.Context, batch []string) ([]gtfsdb.GetStopTimesForStopsInWindowRow, error) {
+		return api.GtfsManager.GtfsDB.Queries.GetStopTimesForStopsInWindow(ctx, gtfsdb.GetStopTimesForStopsInWindowParams{
+			StopIds:          batch,
+			WindowStartNanos: windowStartNanos,
+			WindowEndNanos:   windowEndNanos,
+		})
 	})
 	if err != nil {
 		// Mirrors stopTimesForServiceDay: an unreadable stop_times
@@ -875,12 +908,12 @@ func (api *RestAPI) batchArrivalEntities(ctx context.Context, allActiveStopTimes
 ) {
 	uniqueRouteIDs, uniqueTripIDs := uniqueRouteAndTripIDs(allActiveStopTimes)
 
-	allRoutes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, uniqueRouteIDs)
+	allRoutes, err := utils.QueryInBatches(ctx, uniqueRouteIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
 	if err != nil {
 		return nil, nil, tripStopIndex{}, nil, err
 	}
 
-	allTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, uniqueTripIDs)
+	allTrips, err := utils.QueryInBatches(ctx, uniqueTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
 	if err != nil {
 		return nil, nil, tripStopIndex{}, nil, err
 	}
@@ -998,7 +1031,7 @@ func (api *RestAPI) buildTripStopIndex(ctx context.Context, tripIDs []string) (t
 
 	// Ordered by (trip_id, stop_sequence), so each trip's running count is also
 	// the next row's position within that trip.
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, tripIDs)
+	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
 	if err != nil {
 		return tripStopIndex{}, fmt.Errorf("query stop times for trip index: %w", err)
 	}
@@ -1108,21 +1141,30 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 }
 
 // attachTripStatus fills the block-derived fields buildScheduledArrival left
-// empty. BuildTripStatus already resolved this trip's situations; those are
-// reused so the arrival does not repeat the alert lookup.
-func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.ArrivalAndDeparture, in arrivalInput, vehicle *gtfs.Vehicle, acc *arrivalsAccumulator) {
-	tripStatus, statusExtras, distanceFromStop, numberOfStopsAway := api.tripStatusForArrival(ctx, in, vehicle, acc)
-
-	api.applyTripStatusPrediction(ctx, arrival, tripStatus, statusExtras, in, acc.deviationSamples)
+// empty. Trip-scoped situations come from BuildTripStatus; route+stop and
+// trip+stop alerts are merged on here for this arrival's stop.
+func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.ArrivalAndDeparture, pending *statusPendingArrival, acc *arrivalsAccumulator) *tripStatusExtras {
+	tripStatus, statusExtras, distanceFromStop, numberOfStopsAway := api.tripStatusForArrival(ctx, pending, acc)
 
 	arrival.TripStatus = tripStatus
+	if tripStatus != nil {
+		arrival.OccupancyStatus = tripStatus.OccupancyStatus
+	}
 	applyVehicleRecordUpdateTime(arrival, tripStatus, statusExtras)
 	arrival.DistanceFromStop = distanceFromStop
 	arrival.NumberOfStopsAway = numberOfStopsAway
 	// Already computed by BuildTripStatus; reuse rather than redoing the block
 	// lookup for every arrival row.
 	arrival.BlockTripSequence = statusExtras.tripBlockSequence
-	arrival.SituationIDs = acc.situations.addRefs(statusExtras.situations)
+	// Route+stop and trip+stop belong on the arrival (Java's
+	// getServiceAlertsForStopCall). TripStatus keeps the vehicle-journey set
+	// BuildTripStatus already stored. addRefs feeds references.situations only;
+	// the stop entry list is built from a separate collector (stop + serving
+	// routes), matching arrivals-and-departures-for-location.
+	in := pending.input
+	merged := api.appendStopScopedSituationRefs(statusExtras.situations, in.stopTime.TripID, in.route.ID, in.stopCode)
+	arrival.SituationIDs = acc.situations.addRefs(merged)
+	return statusExtras
 }
 
 // applyTripStatusPrediction fills an unpredicted arrival's predicted times
@@ -1196,6 +1238,17 @@ func (api *RestAPI) combinedVehicleID(ctx context.Context, vehicle *gtfs.Vehicle
 	return responseVehicleID(agencyID, vehicle)
 }
 
+func (api *RestAPI) prepareArrivalTripStatus(ctx context.Context, pending *statusPendingArrival) *preparedTripStatus {
+	in := pending.input
+	return api.prepareTripStatus(ctx, tripStatusInput{
+		agencyID:    in.route.AgencyID,
+		tripID:      in.stopTime.TripID,
+		vehicle:     pending.vehicle,
+		serviceDate: in.serviceDate.Midnight(in.location),
+		currentTime: in.queryTime,
+	}, in.freqMap)
+}
+
 // tripStatusForArrival builds the trip status attached to every arrival, along
 // with the per-stop block metrics and the extras resolved alongside it. The
 // returned extras is never nil.
@@ -1204,16 +1257,18 @@ func (api *RestAPI) combinedVehicleID(ctx context.Context, vehicle *gtfs.Vehicle
 // a status is expected here rather than being an optional extra.
 func (api *RestAPI) tripStatusForArrival(
 	ctx context.Context,
-	in arrivalInput,
-	vehicle *gtfs.Vehicle,
+	pending *statusPendingArrival,
 	acc *arrivalsAccumulator,
 ) (status *models.TripStatus, extras *tripStatusExtras, distanceFromStop float64, numberOfStopsAway int) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
+	in := pending.input
 	st := in.stopTime
 
-	// The caller already looked up the vehicle, so a nil one means there is none:
-	// this does not repeat that lookup for every arrival row.
-	status, extras, err := api.buildTripStatusForVehicle(ctx, in.route.AgencyID, st.TripID, vehicle, in.serviceDate.Midnight(in.location), in.queryTime, in.freqMap)
+	prepared := pending.prepared
+	if prepared == nil {
+		prepared = api.prepareArrivalTripStatus(ctx, pending)
+	}
+	status, extras, err := api.completeTripStatus(ctx, prepared)
 	if err != nil {
 		reqLogger.Warn("BuildTripStatus failed for arrival",
 			"tripID", st.TripID, "error", err)
@@ -1371,7 +1426,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormCombinedID(routeAgencyID, trip.ServiceID), // Use route agency for service ID
 			nulls.StringOrEmpty(trip.TripHeadsign),
 			"",
-			strconv.FormatInt(trip.DirectionID.Int64, 10),
+			nulls.DirectionIDString(trip.DirectionID),
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
@@ -1470,7 +1525,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 	error,
 ) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch stop references", slog.Any("error", err))
 		stops = nil
@@ -1482,7 +1537,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 	}
 
 	routesByStop := make(map[string][]gtfsdb.GetRoutesForStopsRow)
-	routeRows, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDs)
+	routeRows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch routes for stop references", slog.Any("error", err))
 		return stopsByID, routesByStop, nil
