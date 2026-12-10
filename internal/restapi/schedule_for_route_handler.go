@@ -3,7 +3,6 @@ package restapi
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -301,7 +300,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				utils.FormCombinedID(agencyID, t.ServiceID),
 				nulls.StringOrEmpty(t.TripHeadsign),
 				nulls.StringOrEmpty(t.TripShortName),
-				strconv.FormatInt(t.DirectionID.Int64, 10),
+				nulls.DirectionIDString(t.DirectionID),
 				utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
 				utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
 			)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/compass"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/nulls"
 )
@@ -416,7 +417,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		//
 		// Future: If pathways or station accessibility features are needed, consider
 		// making lat/lon nullable in the schema and updating handlers accordingly.
-		if s.Latitude == nil || s.Longitude == nil {
+		if !stopHasCoordinates(&s) {
 			continue
 		}
 		parentStation := ""
@@ -439,7 +440,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Timezone:           nulls.String(s.Timezone),
 			WheelchairBoarding: toNullInt64(int64(s.WheelchairBoarding)),
 			PlatformCode:       nulls.String(s.PlatformCode),
-			Direction:          sql.NullString{}, // Will be computed later
+			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
 		}
 
@@ -1295,9 +1296,17 @@ const tooFewStopTimesProblem = "trip has fewer than two stop times"
 // minStopTimesPerTrip.
 const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
 
+// stopHasCoordinates reports whether s is non-nil and has both Latitude and
+// Longitude set. StoreGtfsData skips stops without coordinates, so references
+// to them cannot satisfy database foreign keys.
+func stopHasCoordinates(s *gtfs.Stop) bool {
+	return s != nil && s.Latitude != nil && s.Longitude != nil
+}
+
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,
 // which may have been built by hand. A streamed feed's GTFS-Flex stop times
-// without a stop are dropped by stopTimesAtStops instead.
+// without a stop and stop times referencing stops without coordinates are
+// dropped by stopTimesAtStops instead.
 func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	if len(stopTimes) < minStopTimesPerTrip {
 		return tooFewStopTimesProblem
@@ -1305,6 +1314,9 @@ func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	for _, stopTime := range stopTimes {
 		if stopTime.Stop == nil || stopTime.Stop.Id == "" {
 			return "stop time for trip references missing stop"
+		}
+		if !stopHasCoordinates(stopTime.Stop) {
+			return "stop time for trip references stop without coordinates"
 		}
 	}
 	return ""
@@ -1366,10 +1378,13 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
 	}
 
-	// Validate parent_station references: clear any that point to a non-existent stop.
+	// Validate parent_station references: clear any that point to a non-existent
+	// or unstored (coordinate-less) stop.
 	stopIDs := make(map[string]struct{}, len(data.Stops))
-	for _, s := range data.Stops {
-		stopIDs[s.Id] = struct{}{}
+	for i := range data.Stops {
+		if stopHasCoordinates(&data.Stops[i]) {
+			stopIDs[data.Stops[i].Id] = struct{}{}
+		}
 	}
 	orphanedParentRefs := 0
 	for i := range data.Stops {

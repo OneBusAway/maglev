@@ -581,8 +581,14 @@ func expandExactTimesStopTimes(row gtfsdb.GetScheduleForStopOnDateRow, freq gtfs
 
 	isFirstInBlock, isLastInBlock := blockBoundaries(row, rowCtx.activeServiceBlockTripsMap)
 
+	// Allow one departure per minute over a 48-hour service day while bounding
+	// memory use for windows with unusually short headways.
+	const (
+		serviceDayDuration   = 48 * time.Hour
+		referenceHeadway     = time.Minute
+		maxExpandedStopTimes = int(serviceDayDuration / referenceHeadway)
+	)
 	expanded := make([]models.ScheduleStopTime, 0)
-	const maxExpandedStopTimes = 1000
 	for offset := int64(0); freq.StartTime+offset < freq.EndTime; offset += headwayNs {
 		if len(expanded) >= maxExpandedStopTimes {
 			if rowCtx.logger != nil {

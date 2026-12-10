@@ -2,6 +2,7 @@ package nulls
 
 import (
 	"database/sql"
+	"strconv"
 
 	"github.com/OneBusAway/go-gtfs"
 )
@@ -40,6 +41,15 @@ func Int64OrDefault(ni sql.NullInt64, defaultValue int64) int64 {
 		return ni.Int64
 	}
 	return defaultValue
+}
+
+// DirectionIDString returns the GTFS direction_id as a string, or "" when the
+// trip has no direction_id.
+func DirectionIDString(directionID sql.NullInt64) string {
+	if directionID.Valid {
+		return strconv.FormatInt(directionID.Int64, 10)
+	}
+	return ""
 }
 
 // WheelchairBoardingOrUnknown returns the wheelchair boarding value if valid, otherwise returns NotSpecified

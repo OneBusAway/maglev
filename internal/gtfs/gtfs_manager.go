@@ -51,6 +51,7 @@ type Manager struct {
 	staticUpdateMutex sync.Mutex // Protects against concurrent ReloadStatic calls
 	config            Config
 	shutdownChan      chan struct{}
+	shutdownCancel    context.CancelFunc
 	wg                sync.WaitGroup
 	shutdownOnce      sync.Once
 	shutdownErr       error
@@ -67,6 +68,8 @@ type Manager struct {
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle
 	feedAlerts   map[string][]gtfs.Alert
+	// Creation time of each alert's current content, keyed by feed and alert ID.
+	feedAlertCreatedAt map[string]map[string]time.Time
 	// Per-feed trips the agency filter dropped because their route couldn't
 	// be resolved to any agency. Kept out of the merged view, but the metrics
 	// endpoint reports them as that feed's unmatched records.
@@ -129,6 +132,7 @@ func (manager *Manager) clearFeedData(feedID string) {
 	delete(manager.feedTripUpdateSeen, feedID)
 	manager.feedVehicles[feedID] = nil
 	manager.feedAlerts[feedID] = nil
+	delete(manager.feedAlertCreatedAt, feedID)
 
 	// Keep the last applied vehicle timestamp. Dropping it lets the next poll
 	// of the same frozen payload look new and reset the circuit breaker.
@@ -233,6 +237,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedTrips:            make(map[string][]gtfs.Trip),
 		feedVehicles:         make(map[string][]gtfs.Vehicle),
 		feedAlerts:           make(map[string][]gtfs.Alert),
+		feedAlertCreatedAt:   make(map[string]map[string]time.Time),
 		feedLastUpdate:       make(map[string]time.Time),
 		feedAgencyFilter:     config.feedAgencyFilters(),
 		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
@@ -279,11 +284,12 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
 	}
 
-	manager.PrintStatistics()
+	manager.PrintStatistics(ctx)
 
 	// Startup validation and logging for agency filtering
 	validAgencies, err := manager.GtfsDB.Queries.ListAgencyIds(ctx)
 	if err != nil {
+		_ = gtfsDB.Close()
 		return nil, err
 	}
 
@@ -323,15 +329,18 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	// Everything is now warm and ready for traffic
 	manager.MarkReady()
 
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	manager.shutdownCancel = cancel
+
 	if !config.isLocalFile() {
 		manager.wg.Add(1)
-		go manager.updateStaticGTFS()
+		go manager.updateStaticGTFS(workerCtx)
 	}
 
 	// Start one poller goroutine per enabled feed
 	for _, feedCfg := range enabledFeeds {
 		manager.wg.Add(1)
-		go manager.pollFeed(feedCfg)
+		go manager.pollFeed(workerCtx, feedCfg)
 	}
 
 	return manager, nil
@@ -353,6 +362,9 @@ func (manager *Manager) SetGtfsURL(url string) {
 func (manager *Manager) Shutdown(ctx context.Context) error {
 	manager.shutdownOnce.Do(func() {
 		close(manager.shutdownChan)
+		if manager.shutdownCancel != nil {
+			manager.shutdownCancel()
+		}
 		logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
 		closed := make(chan error, 1)
@@ -440,7 +452,7 @@ func (manager *Manager) GetStopsForLocation(
 
 	bounds := BoundsFromParams(loc)
 
-	stops, err := manager.queryStopsInBounds(ctx, bounds)
+	stops, err := manager.GetActiveStopsWithinBounds(ctx, bounds)
 	if err != nil {
 		return nil, false, fmt.Errorf("query stops within bounds: %w", err)
 	}
@@ -566,7 +578,7 @@ func (manager *Manager) GetStopsInBounds(
 	clamp ...bool,
 ) ([]gtfsdb.Stop, error) {
 	bounds := BoundsFromParams(loc, clamp...)
-	stops, err := manager.queryStopsInBounds(ctx, bounds)
+	stops, err := manager.GetActiveStopsWithinBounds(ctx, bounds)
 	if err != nil {
 		return nil, fmt.Errorf("could not query stops within bounds: %w", err)
 	}
@@ -598,9 +610,9 @@ func (manager *Manager) GetStopIDsWithinBounds(
 	return ids, nil
 }
 
-// queryStopsInBounds retrieves all active stops within the given geographic bounds
+// GetActiveStopsWithinBounds retrieves all active stops within the given geographic bounds
 // from the database's stops_rtree spatial index.
-func (manager *Manager) queryStopsInBounds(ctx context.Context, bounds utils.CoordinateBounds) ([]gtfsdb.Stop, error) {
+func (manager *Manager) GetActiveStopsWithinBounds(ctx context.Context, bounds utils.CoordinateBounds) ([]gtfsdb.Stop, error) {
 	if bounds.MinLat > bounds.MaxLat {
 		return nil, fmt.Errorf("query min lat %f exceeds max lat %f", bounds.MinLat, bounds.MaxLat)
 	}
@@ -838,12 +850,11 @@ func (manager *Manager) GetAllTripUpdates() []gtfs.Trip {
 }
 
 // IMPORTANT: Caller must hold manager.RLock() before calling this method.
-func (manager *Manager) PrintStatistics() {
+func (manager *Manager) PrintStatistics(ctx context.Context) {
 	if manager.GtfsDB == nil || manager.GtfsDB.Queries == nil {
 		return
 	}
 
-	ctx := context.Background()
 	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
 	countOrZero := func(n int64, err error) int64 {

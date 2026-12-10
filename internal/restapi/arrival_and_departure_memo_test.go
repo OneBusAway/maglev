@@ -50,6 +50,30 @@ func TestArrivalAndDepartureQueryBudget(t *testing.T) {
 	assert.LessOrEqual(t, counter.count.Load(), int64(19))
 }
 
+// TestArrivalAndDepartureSkipsReferenceQueries checks that
+// includeReferences=false skips the reference lookups instead of running
+// them and discarding the result.
+func TestArrivalAndDepartureSkipsReferenceQueries(t *testing.T) {
+	api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+	counter := swapInQueryCounter(t, api)
+	mux := http.NewServeMux()
+	api.SetRoutes(mux)
+	endpoint, _ := arrivalAndDepartureMemoURL(t, mux)
+
+	queriesFor := func(url string) int64 {
+		counter.count.Store(0)
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, url, nil))
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		return counter.count.Load()
+	}
+
+	withReferences := queriesFor(endpoint)
+	withoutReferences := queriesFor(endpoint + "&includeReferences=false")
+
+	assert.Less(t, withoutReferences, withReferences)
+}
+
 // TestArrivalAndDepartureLeavesMemoizedRowsUnchanged runs a request with a
 // memo it can inspect afterwards, then checks the rows memoized for the
 // arrival's trip still match a fresh query.
