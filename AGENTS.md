@@ -85,11 +85,7 @@ cause is the missing tags, not missing fixtures.
 - **Real-time snapshot**: readers get real-time data from a snapshot, without
   a lock. Never change the snapshot or any value it points to. Build a new
   value instead.
-- **Database errors in handlers**: send them to `api.dbErrorResponse`, which
-  returns 404 for `sql.ErrNoRows` and 500 for every other error. Do not turn
-  every error into a 404: that hides database failures. Check
-  `errors.Is(err, sql.ErrNoRows)` yourself only when "not found" should
-  produce something other than a 404, such as an empty list.
+- **Database errors in handlers**: send them to `api.dbErrorResponse`.
 - **Handler tests**: in `internal/restapi`, test handlers with
   `createTestApi(t)`, and call them with `callAPIHandler` or
   `serveApiAndRetrieveEndpoint` from `internal/restapi/http_test.go`. Do not
