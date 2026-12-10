@@ -67,10 +67,10 @@ cause is the missing tags, not missing fixtures.
   read `.String` directly.
 - **Code reuse**: before you write a parser, a validator, a reference
   builder, or a status or distance calculation, search for an existing
-  helper. Reviewers comment on this more often than on anything else. Put
-  parsing functions in `internal/utils/api.go`, validation functions in
-  `internal/utils/validation.go`, and code that other packages or handlers
-  can use in a shared file for its category, not in a handler file.
+  helper. Put parsing functions in `internal/utils/api.go`, validation
+  functions in `internal/utils/validation.go`, and code that other packages
+  or handlers can use in a shared file for its category, not in a handler
+  file.
 - **Bug fixes**: a bug fix needs a test that fails without the fix and passes
   with it.
 - **sqlc**: do not edit `gtfsdb/db.go`, `models.go` or `query.sql.go` by hand.
