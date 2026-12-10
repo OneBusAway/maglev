@@ -1,89 +1,101 @@
 # CLAUDE.md
 
-Maglev is a Go server for the OneBusAway REST API. It loads static GTFS into
-SQLite, polls GTFS-RT feeds into memory, and serves OneBusAway-compatible JSON
-and GTFS-RT protobuf.
+Maglev is a Go server for the OneBusAway REST API. It loads static GTFS data
+into SQLite, polls GTFS-RT feeds and keeps their data in memory, and serves
+OneBusAway-compatible JSON and GTFS-RT protobuf.
 
-<!-- Maintainers: keep this file short. It loads into every session, so add only
-what Claude can't learn by reading the code, and put area-specific guidance in
-.claude/rules/ (loaded only for matching paths) or a skill. HTML comments like
-this one are stripped before Claude sees the file. -->
+<!-- Maintainers: keep this file short. Claude loads it in every session. Add
+only information that Claude cannot get by reading the code. Put guidance for
+one part of the code in .claude/rules/, which loads only for matching paths, or
+in a skill. Claude does not see HTML comments like this one. -->
 
 ## Before you change anything
 
 - Read `CONTRIBUTING.md` before your first code change or commit in a session.
-  It sets the rules for issues, PR size, commits, pre-commit checks, readability,
-  testing, code reuse and conventions, and reviewers enforce all of them.
-- Endpoint behavior comes from the [maglev.wiki](https://github.com/OneBusAway/maglev/wiki),
-  not `testdata/openapi.yml`. Work only on endpoints listed on
+  It contains the rules for issues, PR size, commits, pre-commit checks,
+  readability, testing, code reuse and conventions. Reviewers check all of
+  them.
+- The [maglev.wiki](https://github.com/OneBusAway/maglev/wiki) defines endpoint
+  behavior, not `testdata/openapi.yml`. Work only on the endpoints listed on
   [Maglev 1.0 Endpoint Scope](https://github.com/OneBusAway/maglev/wiki/Maglev-1.0-Endpoint-Scope),
-  even if Maglev still serves others (such as `block`, #1176). See
-  "API Behavior and Scope" in `CONTRIBUTING.md`.
-- For setup, Docker, debugging, profiling and every config option, see
-  `README.markdown`. For load testing, see `loadtest/README.md`.
+  even if Maglev still serves others, such as `block` (#1176). See "API
+  Behavior and Scope" in `CONTRIBUTING.md`.
+- `README.markdown` covers setup, Docker, debugging, profiling and all config
+  options. `loadtest/README.md` covers load testing.
 
 ## Commands
 
 Every `go` command needs build tags, because the SQLite driver needs FTS5 to
-migrate. Untagged `go test` fails with `no such module: fts5`; that is a tag
-problem, not missing fixtures.
+run migrations. Without tags, `go test` fails with `no such module: fts5`. The
+cause is the missing tags, not missing fixtures.
 
-| | CGO (fast; matches CI; needs a C compiler) | Pure Go (no C compiler) |
+| | CGO (faster; same as CI; needs a C compiler) | Pure Go (no C compiler) |
 | --- | --- | --- |
 | Tags | `-tags "sqlite_fts5 sqlite_math_functions"` with `CGO_ENABLED=1` | `-tags purego` with `CGO_ENABLED=0` |
 | All tests | `make test` | `make test-pure` |
 | One test | `CGO_ENABLED=1 go test -tags "sqlite_fts5 sqlite_math_functions" ./internal/restapi -run TestName` | `CGO_ENABLED=0 go test -tags purego ./internal/restapi -run TestName` |
-| Build | `make build` (to `bin/maglev`) | `make build-pure` |
+| Build | `make build` (writes `bin/maglev`) | `make build-pure` |
 
-- Prefer CGO. If it fails for lack of a C compiler, rerun in pure Go and say
-  which mode ran: a pure-Go pass doesn't cover CGO-only behavior.
-- Add `-count=1` when rerunning to skip cached results.
-- `go vet` must pass under both tag sets: `go vet -tags "sqlite_fts5 sqlite_math_functions" ./...`
-  and `go vet -tags purego ./...`. Format with `gofmt -w` on changed files.
-- `make models` regenerates sqlc code after editing `gtfsdb/query.sql` or
-  `gtfsdb/schema.sql`.
-- `make check-openapi` checks `testdata/openapi.yml` against upstream
-  (OneBusAway/sdk-config), as CI does on every push. If it fails, run
-  `make update-openapi` and commit the result. Never edit that file by hand.
-- `make run` serves on port 4000 using `config.json` (copy
-  `config.example.json`). Health check: `http://localhost:4000/healthz`.
+- Use CGO when you can. If it fails because there is no C compiler, run the
+  tests in pure Go and report which mode ran. A pure-Go pass does not test
+  CGO-only behavior.
+- Add `-count=1` to rerun tests without cached results.
+- `go vet` must pass with both sets of tags:
+  `go vet -tags "sqlite_fts5 sqlite_math_functions" ./...` and
+  `go vet -tags purego ./...`. Run `gofmt -w` on changed files.
+- Run `make models` to regenerate the sqlc code after you edit
+  `gtfsdb/query.sql` or `gtfsdb/schema.sql`.
+- `make check-openapi` compares `testdata/openapi.yml` with the upstream copy
+  in OneBusAway/sdk-config. CI runs the same check on every push. If it fails,
+  run `make update-openapi` and commit the result. Never edit that file by hand.
+- `make run` starts the server on port 4000 with `config.json` (copy it from
+  `config.example.json`). The health check is `http://localhost:4000/healthz`.
 
-## How the code fits together
+## Code structure
 
-- `cmd/api` wires config, the GTFS manager and the HTTP stack. Routes are
-  registered in `internal/restapi/routes.go`, and each handler is a method on
-  `*RestAPI`, which embeds `*app.Application`.
-- Static GTFS lives only in SQLite (`gtfsdb/`) and is read on demand through
-  sqlc queries at `api.GtfsManager.GtfsDB.Queries`. It is not cached in memory.
-- Real-time data lives in memory in `internal/gtfs`, as an immutable snapshot
-  rebuilt after each feed update. Readers take no lock.
-- Some `GtfsManager` methods look like in-memory lookups but query the database:
-  `FindAgency` (returns `(nil, nil)` when the agency doesn't exist),
-  `RoutesForAgencyID`, `VehiclesForAgencyID`, and `GetVehicleForTrip` when it
-  falls back to the trip's block.
+- `cmd/api` creates the config, the GTFS manager and the HTTP server, and
+  connects them. Routes are registered in `internal/restapi/routes.go`. Each
+  handler is a method on `*RestAPI`, which embeds `*app.Application`.
+- Static GTFS data is stored only in SQLite (`gtfsdb/`). Code reads it when
+  needed through the sqlc queries at `api.GtfsManager.GtfsDB.Queries`. It is
+  not cached in memory.
+- Real-time data is kept in memory in `internal/gtfs`, as a read-only snapshot
+  that is rebuilt after each feed update. Code that reads it does not take a
+  lock.
+- Some `GtfsManager` methods look like in-memory lookups but query the
+  database: `FindAgency`, `RoutesForAgencyID` and `VehiclesForAgencyID`.
+  `GetVehicleForTrip` also queries the database when no vehicle reports the
+  trip and it looks up the trip's block instead. `FindAgency` returns
+  `(nil, nil)` when the agency does not exist.
 
-## Facts that aren't obvious from the code
+## Conventions
 
-- **IDs**: API IDs combine agency and entity as `{agencyID}_{codeID}`, but the
-  database stores bare GTFS IDs. In handlers, read path IDs with
+- **IDs**: API IDs join the agency ID and the entity ID as
+  `{agencyID}_{codeID}`. The database stores GTFS IDs without the agency
+  prefix. In handlers, read IDs from the path with
   `api.extractAndValidateAgencyCodeID` (`internal/restapi/id_helpers.go`).
-  Elsewhere use `utils.ExtractAgencyIDAndCodeID` and `utils.FormCombinedID`.
-- **Times**: `stop_times` arrival and departure times are `int64` nanoseconds
-  (a `time.Duration`) from the start of the service day, and can exceed 24h
-  (`25:30:00`). The API returns epoch milliseconds. Add the offset to
-  `servicedate.OffsetBase` (noon minus 12h in the agency's time zone), not to
-  midnight: the two differ on DST days. See `internal/servicedate`.
-- **Nullable columns**: read `sql.Null*` fields through `internal/nulls`
-  (`StringOrEmpty`, `StringOrDefault`, ...), never through `.String` directly.
-- **Static feeds**: the config accepts a list of static feeds, but only the
-  first one is imported for now.
+  In other code, use `utils.ExtractAgencyIDAndCodeID` and
+  `utils.FormCombinedID`.
+- **Times**: in `stop_times`, arrival and departure times are `int64`
+  nanoseconds (a `time.Duration`) from the start of the service day. They can
+  be more than 24 hours, for example `25:30:00`. The API returns epoch
+  milliseconds. Add the stored time to `servicedate.OffsetBase`, which is noon
+  minus 12 hours in the agency's time zone. Do not add it to midnight: on
+  days when daylight saving time starts or ends, the two give different
+  results. See `internal/servicedate`.
+- **Nullable columns**: read `sql.Null*` fields with the functions in
+  `internal/nulls` (`StringOrEmpty`, `StringOrDefault`, and others). Do not
+  read `.String` directly.
+- **Static feeds**: the config accepts a list of static feeds, but Maglev
+  imports only the first one for now.
 - **Test fixtures**: `testdata/raba.zip` (static) and `testdata/raba-*.pb`
-  (real-time) come from the same agency, RABA. Real-time tests need matching
-  static and real-time data, or the vehicle-processing code never runs.
+  (real-time) both come from one agency, RABA. Real-time tests need static
+  and real-time data from the same agency. Otherwise the code that processes
+  vehicles never runs.
 
-## Where to look
+## Other guidance
 
-- `.claude/rules/` loads area-specific guidance when you touch `gtfsdb/`,
-  `internal/gtfs/`, `internal/restapi/`, config code or tests.
+- Files in `.claude/rules/` load when you read or edit files in `gtfsdb/`,
+  `internal/gtfs/`, `internal/restapi/`, the config code, or tests.
 - To add an endpoint, use the `maglev-new-endpoint` skill. To review an API
-  change, use `oba-api-review`.
+  change, use the `oba-api-review` skill.

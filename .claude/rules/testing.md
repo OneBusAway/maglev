@@ -6,20 +6,23 @@ paths:
 
 # Tests
 
-- Handler tests: build the API with `createTestApi(t)` (RABA data), or
-  `createTestApiWithClock(t, clock)` when the result depends on time. Call it
-  with `callAPIHandler[T](t, api, endpoint)` for a typed response, or
-  `serveApiAndRetrieveEndpoint(t, api, endpoint)` for a `models.ResponseModel`.
-  All of these are in `internal/restapi/http_test.go`. Don't hand-roll
+- Handler tests: create the API with `createTestApi(t)`, which loads the RABA
+  data. Use `createTestApiWithClock(t, clock)` when the result depends on the
+  time. Call the endpoint with `callAPIHandler[T](t, api, endpoint)` to get a
+  typed response, or with `serveApiAndRetrieveEndpoint(t, api, endpoint)` to
+  get a `models.ResponseModel`. All of these are in
+  `internal/restapi/http_test.go`. Do not create your own
   `httptest.NewServer` for handler tests.
-- Real-time handler tests: `createTestApiWithRealTimeData(t, clock)`
-  (`vehicles_for_agency_handler_test.go`) serves the RABA `.pb` fixtures from a
-  test server. Static and real-time fixtures must come from the same agency, or
-  real-time code paths never run. The `unitrans-*.pb` files exist to test
-  mismatched data.
-- Use `mustGetStop`, `mustGetTrip` and similar helpers in `http_test.go` to pick
-  fixture entities, rather than hard-coding IDs that may lack data.
-- Prefer table-driven tests (`tests := []struct{...}` with `t.Run`).
-- Pin time with the `clock` package; don't depend on the wall clock.
-- `testdata/README.md` describes the fixtures. `testdata/openapi.yml` is synced
-  from upstream; never edit it.
+- Real-time handler tests: `createTestApiWithRealTimeData(t, clock)` in
+  `vehicles_for_agency_handler_test.go` serves the RABA `.pb` files from a test
+  server. Static and real-time test data must come from the same agency.
+  Otherwise the real-time code does not run. The `unitrans-*.pb` files are for
+  tests of mismatched data.
+- To choose a stop, trip or other entity from the test data, use
+  `mustGetStop`, `mustGetTrip` and the other `mustGet*` functions in
+  `http_test.go`. Do not hard-code IDs that may have no data.
+- Use table-driven tests (`tests := []struct{...}` with `t.Run`) when you can.
+- Set a fixed time with the `clock` package. Do not depend on the system
+  clock.
+- `testdata/README.md` describes the test data. `testdata/openapi.yml` is a
+  copy of the upstream file. Do not edit it.

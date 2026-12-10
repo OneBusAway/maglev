@@ -6,20 +6,22 @@ paths:
 
 # REST API handlers (`internal/restapi/`)
 
-- Register routes in `routes.go`, wrapped in `rateLimitAndValidateAPIKey` and,
-  for data endpoints, a `CacheControlMiddleware` duration. Handlers that serve only static data may
-  also use `etagStatic`. The server-wide middleware stack is in `cmd/api/app.go`;
-  read both before adding middleware, because order matters.
+- Register routes in `routes.go`. Wrap each one in `rateLimitAndValidateAPIKey`.
+  Data endpoints also get a `CacheControlMiddleware` duration. Handlers that
+  serve only static data can also use `etagStatic`. The middleware for the
+  whole server is in `cmd/api/app.go`. Read both files before you add
+  middleware, because the order of middleware matters.
 - Build responses with `models.NewEntryResponse` or `models.NewListResponse`.
-  Collect references in maps keyed by ID to deduplicate them, use the builders
-  in `reference_utils.go`, and honor `includeReferences` via
+  Collect references in maps keyed by ID so that each appears once. Use the
+  functions in `reference_utils.go`, and check `includeReferences` with
   `ShouldIncludeReferences`.
-- Send DB errors through `api.dbErrorResponse`, which returns 404 only for
-  `sql.ErrNoRows` and 500 for anything else. Send validation failures through
+- Send database errors to `api.dbErrorResponse`. It returns 404 only for
+  `sql.ErrNoRows` and 500 for every other error. Send validation errors to
   `api.validationErrorResponse`.
-- Pass `r.Context()` to every DB and manager call.
-- Field names, defaults and status codes come from the endpoint's maglev.wiki
-  page (Java's behavior plus its Implementation Decisions), not from
-  `testdata/openapi.yml`.
-- Before writing a parser, validator, reference builder or status/distance
-  calculation, check the reuse map under "Code Reuse" in `CONTRIBUTING.md`.
+- Pass `r.Context()` to every database call and manager call.
+- Take field names, defaults and status codes from the endpoint's maglev.wiki
+  page, which describes Java's behavior and any Implementation Decisions. Do
+  not take them from `testdata/openapi.yml`.
+- Before you write a parser, a validator, a reference builder, or a status or
+  distance calculation, check the table under "Code Reuse" in
+  `CONTRIBUTING.md`.
