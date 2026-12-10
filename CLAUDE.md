@@ -49,16 +49,6 @@ cause is the missing tags, not missing fixtures.
 - `make run` starts the server on port 4000 with `config.json` (copy it from
   `config.example.json`). The health check is `http://localhost:4000/healthz`.
 
-## Code structure
-
-- `cmd/api` creates the config, the GTFS manager and the HTTP server, and
-  connects them. Routes are registered in `internal/restapi/routes.go`. Each
-  handler is a method on `*RestAPI`, which embeds `*app.Application`.
-- Static GTFS data is stored in SQLite (`gtfsdb/`) and read through sqlc
-  queries.
-- Real-time data is kept in memory in `internal/gtfs`, as a snapshot that is
-  rebuilt after each feed update.
-
 ## Rules
 
 - **IDs**: API IDs join the agency ID and the entity ID as
