@@ -17,7 +17,7 @@ in a skill. Claude does not see HTML comments like this one. -->
 - The [maglev.wiki](https://github.com/OneBusAway/maglev/wiki) defines endpoint
   behavior, not `testdata/openapi.yml`. Work only on the endpoints listed on
   [Maglev 1.0 Endpoint Scope](https://github.com/OneBusAway/maglev/wiki/Maglev-1.0-Endpoint-Scope),
-  even if Maglev still serves others, such as `block` (#1176). See "API
+  even if Maglev still serves others, such as `block`. See "API
   Behavior and Scope" in `CONTRIBUTING.md`.
 - `README.markdown` covers setup, Docker, debugging, profiling and all config
   options. `loadtest/README.md` covers load testing.

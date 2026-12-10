@@ -76,8 +76,7 @@ you ran, the checks you skipped and why, and the checks you could not run.
 - **Scope.** Only the endpoints listed on the
   [Maglev 1.0 Endpoint Scope](https://github.com/OneBusAway/maglev/wiki/Maglev-1.0-Endpoint-Scope)
   page are in scope. Do not implement or fix any other endpoint, even if
-  Maglev still serves it. For example, `block` is out of scope, and #1176
-  tracks its removal.
+  Maglev still serves it. For example, `block` is out of scope.
 - **Spec.** Each endpoint's page on the
   [maglev.wiki](https://github.com/OneBusAway/maglev/wiki) defines its
   parameters, defaults, response fields and status codes. The page describes
