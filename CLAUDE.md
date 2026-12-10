@@ -85,12 +85,6 @@ cause is the missing tags, not missing fixtures.
 - **Nullable columns**: read `sql.Null*` fields with the functions in
   `internal/nulls` (`StringOrEmpty`, `StringOrDefault`, and others). Do not
   read `.String` directly.
-- **Static feeds**: the config accepts a list of static feeds, but Maglev
-  imports only the first one for now.
-- **Test fixtures**: `testdata/raba.zip` (static) and `testdata/raba-*.pb`
-  (real-time) both come from one agency, RABA. Real-time tests need static
-  and real-time data from the same agency. Otherwise the code that processes
-  vehicles never runs.
 
 ## Other guidance
 
