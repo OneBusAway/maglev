@@ -5,16 +5,14 @@ paths:
 
 # Database layer (`gtfsdb/`)
 
-- All queries are sqlc queries in `gtfsdb/query.sql`. After you change it or
-  `schema.sql`, run `make models`. Do not edit `db.go`, `models.go` or
-  `query.sql.go` by hand. sqlc generates them.
-- Two query files are written by hand, because sqlc does not support their
-  syntax: `fts_queries.go` (FTS5) and `stops_rtree.go` (R-tree). Do not add
-  more. If sqlc supports a query, put it in `query.sql`.
-- When you change `schema.sql`, also increase `schemaVersion` in `helpers.go`.
-  Then add the new SHA-256 hash to the end of `knownHashes` in
-  `TestSchemaVersion_MatchesSchemaHash` (`helpers_test.go`). Keep the existing
-  entries. `.gitattributes` sets LF line endings for `schema.sql`, so the hash
-  is the same on Windows.
-- Times in `stop_times` are nanoseconds from the start of the service day. See
-  "Times" in `CLAUDE.md`.
+- Write queries in `gtfsdb/query.sql` and run `make models`. Do not edit
+  `db.go`, `models.go` or `query.sql.go` by hand. sqlc generates them.
+- SQL is written by hand only where sqlc does not support it: FTS5 search
+  (`fts_queries.go`), the R-tree stop index (`stops_rtree.go`), and multi-row
+  inserts during import (`batch_insert.go`). Do not write SQL by hand for a
+  query that sqlc supports.
+- When you change `schema.sql`, increase `schemaVersion` in `helpers.go`.
+  Then add an entry for the new version, with the SHA-256 hash of the new
+  `schema.sql`, to the `knownHashes` map in
+  `TestSchemaVersion_MatchesSchemaHash` (`helpers_test.go`). Do not change the
+  existing entries.
