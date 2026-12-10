@@ -15,9 +15,9 @@ description: Steps for adding a OneBusAway REST endpoint to Maglev, or for chang
   defaults, fields and status codes. If there is no page, follow the Java
   implementation, not `testdata/openapi.yml`, and say so in the PR
   description.
-- Get a response from the Java production server for a typical request. The PR
-  description must include it, and it shows the exact field names and
-  structure.
+- If the Java server also serves the endpoint, get a response from the Java
+  production server for a typical request. The PR description must include
+  it, and it shows the exact field names and structure.
 
 ## 2. Start from the most similar handler
 
@@ -48,13 +48,16 @@ Initialize slices so that an empty list is encoded as `[]`, not `null`.
   lists, not an error.
 - Register the route in `routes.go` with `rateLimitAndValidateAPIKey` and a
   `CacheControlMiddleware` duration that matches how often the data changes.
+  For an endpoint that requires a protected API key, use
+  `rateLimitAndValidateProtectedAPIKey` instead. When you rewrite an existing
+  endpoint, keep the wrapper it already uses.
 
 ## 6. Tests
 
 Write table-driven tests in `<name>_handler_test.go` with `createTestApi` and
-`callAPIHandler`. Test a successful request, an invalid ID, an unknown ID
-(404), and every new branch. Use `createTestApiWithClock` when the result
-depends on the time.
+`callAPIHandler`. Test a successful request and every new branch. For an
+endpoint that takes an ID, also test an invalid ID and an unknown ID (404).
+Use `createTestApiWithClock` when the result depends on the time.
 
 ## 7. Before you open the PR
 
