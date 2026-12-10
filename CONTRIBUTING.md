@@ -111,13 +111,4 @@ you ran, the checks you skipped and why, and the checks you could not run.
 
 ## Writing Code
 
-The rules for writing code are in `.claude/rules/`. Each file covers one
-topic or one part of the code:
-
-| File | Covers |
-| --- | --- |
-| `go-code.md` | Code reuse and tests for all Go code |
-| `restapi.md` | Database errors in handlers |
-| `gtfs-manager.md` | Locks and real-time data in `internal/gtfs` |
-| `database.md` | sqlc, hand-written SQL and schema changes |
-| `testing.md` | Test helpers and test data |
+The rules for writing code are under "Rules" in `CLAUDE.md`.
