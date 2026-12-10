@@ -14,6 +14,9 @@ maintainer to confirm the problem and the approach before you write code. A PR
 without a triaged issue is converted back to Draft. Small fixes, such as typos
 or broken links, do not need an issue.
 
+Do not start work on an issue that already has an open PR. If you think that
+PR is wrong or has stalled, say so in a comment on the issue.
+
 ## Pull Requests
 
 ### Template
