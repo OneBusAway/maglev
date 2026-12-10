@@ -13,5 +13,3 @@ paths:
   handler.
 - Static and real-time test data must come from the same agency. Otherwise
   the code that matches vehicles to trips never runs.
-- Use table-driven tests (`tests := []struct{...}` with `t.Run`) for several
-  cases of the same function or handler.

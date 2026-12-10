@@ -38,10 +38,9 @@ cause is the missing tags, not missing fixtures.
 - Use CGO when you can. If it fails because there is no C compiler, run the
   tests in pure Go and report which mode ran. A pure-Go pass does not test
   CGO-only behavior.
-- Add `-count=1` to rerun tests without cached results.
 - `go vet` must pass with both sets of tags:
   `CGO_ENABLED=1 go vet -tags "sqlite_fts5 sqlite_math_functions" ./...` and
-  `CGO_ENABLED=0 go vet -tags purego ./...`. Run `gofmt -w` on changed files.
+  `CGO_ENABLED=0 go vet -tags purego ./...`.
 - Run `make models` to regenerate the sqlc code after you edit
   `gtfsdb/query.sql` or `gtfsdb/schema.sql`.
 - `make check-openapi` compares `testdata/openapi.yml` with the upstream copy

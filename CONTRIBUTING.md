@@ -64,7 +64,7 @@ Run the checks that apply to your change, and fix any failures:
 
 Decide by what the change affects, not by the file type. If you skip unrelated
 tests, you must still run the build, lint and code-generation checks that your
-change affects. Read your diff before you commit. In the PR, list the checks
+change affects. In the PR, list the checks
 you ran, the checks you skipped and why, and the checks you could not run.
 
 ### Review Feedback
@@ -117,7 +117,7 @@ topic or one part of the code:
 | File | Covers |
 | --- | --- |
 | `go-code.md` | Code reuse and tests for all Go code |
-| `restapi.md` | Database errors and request contexts in handlers |
+| `restapi.md` | Database errors in handlers |
 | `gtfs-manager.md` | Locks and real-time data in `internal/gtfs` |
 | `database.md` | sqlc, hand-written SQL and schema changes |
 | `testing.md` | Test helpers and test data |
