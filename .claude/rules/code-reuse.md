@@ -11,7 +11,7 @@ category:
 
 | Category | Location |
 | --- | --- |
-| Parameter parsing (`Parse*` functions return a value and field errors, for example `ParseFloatParam`, `ParseTimeParameter`, `ParseServiceDate`) | `internal/utils/api.go` |
+| Parameter parsing (`Parse*` functions return a value and field errors, for example `ParseFloatParam`, `ParseTimeParameter`, `ParseBoolParam`) | `internal/utils/api.go` |
 | Validation (`Validate*` functions return only an error, for example `ValidateLatitude`, `ValidateServiceDate`) | `internal/utils/validation.go` |
 | Reading IDs and latitude, longitude and radius from the request | `internal/restapi/id_helpers.go`, `location_params.go` |
 | Agency, route and situation references; `ShouldIncludeReferences` | `internal/restapi/reference_utils.go` |
