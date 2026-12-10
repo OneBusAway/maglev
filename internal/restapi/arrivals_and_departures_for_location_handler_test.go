@@ -98,6 +98,13 @@ func TestArrivalsAndDeparturesForLocationValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 			for _, field := range tt.wantFields {
 				assert.Contains(t, model.Data.FieldErrors, field)
+				// The invalid (unparseable) frequency-window values share
+				// parseMinutesValue, which now matches Java's field-error
+				// wording; negative values keep the non-negative message.
+				if tt.query.Get(field) == "invalid" &&
+					(field == "frequencyMinutesBefore" || field == "frequencyMinutesAfter") {
+					assert.Equal(t, `Invalid field value for field "`+field+`".`, model.Data.FieldErrors[field][0])
+				}
 			}
 		})
 	}
@@ -324,6 +331,57 @@ func TestArrivalsAndDeparturesForLocationOrdersNearestStopFirst(t *testing.T) {
 			assert.LessOrEqual(t, distance(prev.StopID), distance(curr.StopID),
 				"arrivals must be grouped nearest stop first")
 		}
+	}
+}
+
+func TestArrivalsAndDeparturesForLocationKeepsStopGroupsContiguous(t *testing.T) {
+	const stopA = nearbyIntervalAgencyID + "_a"
+	const stopB = nearbyIntervalAgencyID + "_b"
+	const earlyTrip = nearbyIntervalAgencyID + "_t2"
+	const lateTrip = nearbyIntervalAgencyID + "_t1"
+
+	tests := []struct {
+		name        string
+		aLat        string
+		wantStopIDs []string
+	}{
+		{name: "equal distance uses stop ID", aLat: "37", wantStopIDs: []string{stopA, stopB}},
+		{name: "closer stop comes first", aLat: "37.0001", wantStopIDs: []string{stopB, stopA}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := nearbyIntervalFiles()
+			files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon\na,A," + tt.aLat + ",-122\nb,B,37,-122\n"
+			files["trips.txt"] = "route_id,service_id,trip_id\nbus,svc,t1\nbus,svc,t2\n"
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,12:03:00,12:03:00,a,1\nt1,12:04:00,12:04:00,b,2\n" +
+				"t2,12:01:00,12:01:00,a,1\nt2,12:02:00,12:02:00,b,2\n"
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(nearbyIntervalClock), "platforms.zip", files)
+			query := url.Values{"lat": {"37"}, "lon": {"-122"}, "radius": {"50"}}
+
+			resp, model := callArrivalsForLocation(t, api, query)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			entry := model.Data.Entry
+			assert.Equal(t, tt.wantStopIDs, entry.StopIDs)
+			assert.False(t, entry.LimitExceeded)
+
+			arrivals := entry.ArrivalsAndDepartures
+			require.Len(t, arrivals, 4)
+			var arrivalStopIDs, arrivalTripIDs []string
+			for _, arrival := range arrivals {
+				arrivalStopIDs = append(arrivalStopIDs, arrival.StopID)
+				arrivalTripIDs = append(arrivalTripIDs, arrival.TripID)
+			}
+			first, second := tt.wantStopIDs[0], tt.wantStopIDs[1]
+			assert.Equal(t, []string{first, first, second, second}, arrivalStopIDs)
+			assert.Equal(t, []string{earlyTrip, lateTrip, earlyTrip, lateTrip}, arrivalTripIDs)
+
+			query.Set("maxCount", "2")
+			resp, capped := callArrivalsForLocation(t, api, query)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.True(t, capped.Data.Entry.LimitExceeded)
+			assert.Equal(t, arrivals[:2], capped.Data.Entry.ArrivalsAndDepartures)
+		})
 	}
 }
 
@@ -785,12 +843,19 @@ func TestNearbyCandidateIDsIncludesBoxCornerNeighbor(t *testing.T) {
 		Lat: 40.0 + 150.0/111320.0,
 		Lon: -122.0 + 150.0/(111320.0*0.766),
 	}
+	otherCenter := gtfsdb.Stop{ID: "other-center",
+		Lat: 40.0 + 300.0/111320.0,
+		Lon: -122.0 + 300.0/(111320.0*0.766),
+	}
 
 	require.Greater(t, utils.Distance(center.Lat, center.Lon, corner.Lat, corner.Lon), 100.0,
 		"corner neighbour must be outside a 100 m circle for the test to mean anything")
 
-	nearIDs, err := nearbyCandidateIDs(context.Background(),
-		[]gtfsdb.Stop{corner, far, center}, []gtfsdb.Stop{center})
+	boxes, candidateBounds, err := nearbyStopBoxes(t.Context(), []gtfsdb.Stop{center, otherCenter})
+	require.NoError(t, err)
+	require.True(t, utils.BoundsContain(candidateBounds, far.Lat, far.Lon),
+		"the candidate query can collect stops between the individual boxes")
+	nearIDs, err := nearbyCandidateIDs(t.Context(), []gtfsdb.Stop{corner, far, center}, boxes)
 	require.NoError(t, err)
 	assert.True(t, nearIDs["corner"], "box-corner neighbour must be nearby")
 	assert.False(t, nearIDs["far"], "stop outside the box must not be nearby")

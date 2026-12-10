@@ -288,22 +288,15 @@ func (api *RestAPI) tripUpdateVehicleOnServiceDate(ctx context.Context, tripID s
 	return today, nil
 }
 
-type positionVehicleScope uint8
-
-const (
-	positionOnTrip positionVehicleScope = iota
-	positionOnBlockInstance
-)
-
 // requestedVehicleForTrip applies record checks and matches the explicit ID.
 // A position vehicle can be selected by ID when the automatic lookup finds
 // another one, as can happen with multiple vehicles on a frequency trip.
-func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time, scope positionVehicleScope) *gtfs.Vehicle {
+func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time) *gtfs.Vehicle {
 	vehicle := api.vehicleForTrip(ctx, tripID, serviceDate)
 	if vehicle == nil || vehicle.ID == nil || vehicle.Trip == nil || responseVehicleID(agencyID, vehicle) != requestedID {
-		return api.requestedPositionVehicle(ctx, requestedID, agencyID, tripID, serviceDate, scope)
+		return api.requestedPositionVehicle(ctx, requestedID, agencyID, tripID, serviceDate)
 	}
-	if !isTripUpdateVehicle(vehicle) && !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate, scope) {
+	if !isTripUpdateVehicle(vehicle) && !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) {
 		return nil
 	}
 	return vehicle
@@ -312,7 +305,7 @@ func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, ag
 // requestedPositionVehicle finds an eligible position vehicle by its
 // agency-qualified ID and applies its record, or returns nil. The ID is read after
 // agencyID's prefix, since an agency ID can itself contain an underscore.
-func (api *RestAPI) requestedPositionVehicle(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time, scope positionVehicleScope) *gtfs.Vehicle {
+func (api *RestAPI) requestedPositionVehicle(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time) *gtfs.Vehicle {
 	rawVehicleID, hasAgencyPrefix := strings.CutPrefix(requestedID, agencyID+"_")
 	if !hasAgencyPrefix {
 		return nil
@@ -321,19 +314,19 @@ func (api *RestAPI) requestedPositionVehicle(ctx context.Context, requestedID, a
 	if err != nil || vehicle == nil || vehicle.Trip == nil || isTripUpdateVehicle(vehicle) {
 		return nil
 	}
-	if !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate, scope) ||
+	if !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) ||
 		!api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate) {
 		return nil
 	}
 	return api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
 }
 
-func (api *RestAPI) positionMatchesRequestedTrip(ctx context.Context, vehicle *gtfs.Vehicle, tripID string, serviceDate time.Time, scope positionVehicleScope) bool {
+func (api *RestAPI) positionMatchesRequestedTrip(ctx context.Context, vehicle *gtfs.Vehicle, tripID string, serviceDate time.Time) bool {
 	reportedTripID := vehicle.Trip.ID.ID
 	if reportedTripID == tripID {
 		return true
 	}
-	if scope != positionOnBlockInstance || runsOwnSchedule(vehicle) || !tripUpdateOnServiceDate(*vehicle.Trip, serviceDate) {
+	if runsOwnSchedule(vehicle) || !tripUpdateOnServiceDate(*vehicle.Trip, serviceDate) {
 		return false
 	}
 	shiftTripIDs, resolved := api.loadBlockShiftTripIDs(ctx, tripID, serviceDate)
@@ -558,6 +551,7 @@ func isCanceledVehicle(vehicle *gtfs.Vehicle) bool {
 // A schedule time before the block starts is held at the block's first stop.
 // Java's getScheduledBlockLocationBeforeStartOfBlock does the same however long
 // before the start, so distanceFromStop and numberOfStopsAway stay meaningful.
+// Pass nil status when only the snapshot is needed to predict arrival times.
 func (api *RestAPI) statusBlockSnapshot(
 	ctx context.Context,
 	status *models.TripStatus,
@@ -581,7 +575,7 @@ func (api *RestAPI) statusBlockSnapshot(
 
 	hasNoPosition := input.vehicle == nil || input.vehicle.Position == nil
 	followsBlockSchedule := hasNoPosition && !runsOwnSchedule(input.vehicle)
-	if record.present || followsBlockSchedule {
+	if status != nil && (record.present || followsBlockSchedule) {
 		applySnapshotStops(status, snap, input.agencyID)
 	}
 	if beforeBlockStart {

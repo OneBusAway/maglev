@@ -22,13 +22,28 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
-// alertIndex holds pre-built maps for O(1) alert lookups, keyed by trip, route, agency, and stop IDs.
-// It is rebuilt on every call to rebuildMergedRealtimeLocked under the existing write lock.
+// routeStopKey identifies a route+stop informed-entity pair.
+type routeStopKey struct {
+	routeID string
+	stopID  string
+}
+
+// tripStopKey identifies a trip+stop informed-entity pair.
+type tripStopKey struct {
+	tripID string
+	stopID string
+}
+
+// alertIndex holds pre-built maps for O(1) alert lookups, keyed by trip, route,
+// agency, stop, and the combined route+stop / trip+stop selectors. It is rebuilt
+// on every call to rebuildMergedRealtimeLocked under the existing write lock.
 type alertIndex struct {
-	byTrip   map[string][]FeedAlert
-	byRoute  map[string][]FeedAlert
-	byAgency map[string][]FeedAlert
-	byStop   map[string][]FeedAlert
+	byTrip      map[string][]FeedAlert
+	byRoute     map[string][]FeedAlert
+	byAgency    map[string][]FeedAlert
+	byStop      map[string][]FeedAlert
+	byRouteStop map[routeStopKey][]FeedAlert
+	byTripStop  map[tripStopKey][]FeedAlert
 	// all keeps every indexed alert, including two feeds that publish the same
 	// raw alert id. The by* maps collapse those by id on lookup.
 	all []FeedAlert
@@ -78,10 +93,12 @@ var emptyMergedRealtime = &mergedRealtime{
 	vehiclesByRoute:          map[string][]gtfs.Vehicle{},
 	vehiclePositionsByAgency: map[string]AgencyVehiclePositions{},
 	alerts: alertIndex{
-		byTrip:   map[string][]FeedAlert{},
-		byRoute:  map[string][]FeedAlert{},
-		byAgency: map[string][]FeedAlert{},
-		byStop:   map[string][]FeedAlert{},
+		byTrip:      map[string][]FeedAlert{},
+		byRoute:     map[string][]FeedAlert{},
+		byAgency:    map[string][]FeedAlert{},
+		byStop:      map[string][]FeedAlert{},
+		byRouteStop: map[routeStopKey][]FeedAlert{},
+		byTripStop:  map[tripStopKey][]FeedAlert{},
 	},
 	alertFeedsByAgency:  map[string]agencyAlertFeed{},
 	tripUpdatesByAgency: map[string]AgencyTripUpdates{},
@@ -112,11 +129,13 @@ func (m *mergedRealtime) clone() *mergedRealtime {
 		vehiclesByRoute:          maps.Clone(m.vehiclesByRoute),
 		vehiclePositionsByAgency: maps.Clone(m.vehiclePositionsByAgency),
 		alerts: alertIndex{
-			byTrip:   maps.Clone(m.alerts.byTrip),
-			byRoute:  maps.Clone(m.alerts.byRoute),
-			byAgency: maps.Clone(m.alerts.byAgency),
-			byStop:   maps.Clone(m.alerts.byStop),
-			all:      slices.Clone(m.alerts.all),
+			byTrip:      maps.Clone(m.alerts.byTrip),
+			byRoute:     maps.Clone(m.alerts.byRoute),
+			byAgency:    maps.Clone(m.alerts.byAgency),
+			byStop:      maps.Clone(m.alerts.byStop),
+			byRouteStop: maps.Clone(m.alerts.byRouteStop),
+			byTripStop:  maps.Clone(m.alerts.byTripStop),
+			all:         slices.Clone(m.alerts.all),
 		},
 		alertFeedsByAgency:  maps.Clone(m.alertFeedsByAgency),
 		tripUpdatesByAgency: maps.Clone(m.tripUpdatesByAgency),
@@ -384,7 +403,7 @@ func (manager *Manager) Alerts() []FeedAlert {
 
 // GetAlertsByIDs returns indexed alerts matching the given trip, route or
 // agency ID, in feed-id order. Each returned value carries the publishing
-// feed's first configured agency as FeedAgencyID.
+// feed's first configured agency and the creation time of its current content.
 func (manager *Manager) GetAlertsByIDs(tripID, routeID, agencyID string) []FeedAlert {
 	idx := manager.mergedRealtime().alerts
 
@@ -456,6 +475,30 @@ func (manager *Manager) GetAlertsForStop(stopID, agencyID string) []FeedAlert {
 	if agencyID != "" {
 		src = slices.Concat(src, idx.byAgency[agencyID])
 	}
+	return dedupeFeedAlerts(src)
+}
+
+// GetAlertsForRouteStop returns alerts whose informed entity names both the
+// given route and stop (and no trip). Empty arguments or no matches return nil.
+func (manager *Manager) GetAlertsForRouteStop(routeID, stopID string) []FeedAlert {
+	if routeID == "" || stopID == "" {
+		return nil
+	}
+	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byRouteStop[routeStopKey{routeID: routeID, stopID: stopID}])
+}
+
+// GetAlertsForTripStop returns alerts whose informed entity names both the
+// given trip and stop. Empty arguments or no matches return nil.
+func (manager *Manager) GetAlertsForTripStop(tripID, stopID string) []FeedAlert {
+	if tripID == "" || stopID == "" {
+		return nil
+	}
+	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byTripStop[tripStopKey{tripID: tripID, stopID: stopID}])
+}
+
+// dedupeFeedAlerts returns src with each alert ID kept once, in first-seen
+// order. An empty input yields nil so callers can treat "no alerts" uniformly.
+func dedupeFeedAlerts(src []FeedAlert) []FeedAlert {
 	if len(src) == 0 {
 		return nil
 	}
@@ -526,6 +569,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	var wg sync.WaitGroup
 	var tripData, vehicleData, alertData *gtfs.Realtime
 	var tripErr, vehicleErr, alertErr error
+	var alertReceivedAt time.Time
 	var measurements vehicleMeasurementFilter
 
 	// Fetch trip updates, vehicle positions, and alerts in parallel
@@ -560,6 +604,9 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		go func() {
 			defer wg.Done()
 			alertData, alertErr = loadRealtimeData(ctx, feedCfg.ServiceAlertsURL, feedCfg.Headers, nil)
+			if alertErr == nil {
+				alertReceivedAt = time.Now()
+			}
 			if alertErr != nil {
 				logging.LogError(logger, "Error loading GTFS-RT service alerts data", alertErr,
 					slog.String("feed", feedID),
@@ -764,7 +811,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	}
 
 	if alertData != nil && alertErr == nil {
-		manager.feedAlerts[feedID] = alertData.Alerts
+		manager.storeFeedAlerts(feedID, alertData.Alerts, alertReceivedAt)
 	}
 
 	tripsUpdated := tripData != nil && tripErr == nil
@@ -1504,6 +1551,85 @@ func (indices *vehicleIndices) indexDuplicatedVehicle(vehicle gtfs.Vehicle, trip
 	}
 }
 
+// alertEntitySeen dedups one alert across its informed entities. The maps are
+// per alert, so the caller creates them and passes the same pointer for every
+// entity of that alert.
+type alertEntitySeen struct {
+	trip      map[string]bool
+	route     map[string]bool
+	agency    map[string]bool
+	stop      map[string]bool
+	routeStop map[routeStopKey]bool
+	tripStop  map[tripStopKey]bool
+}
+
+// appendAlertOnce records feedAlert under key in bucket the first time that
+// key appears for the current alert. Later entities that reuse the key are
+// skipped so the same alert is not appended twice.
+func appendAlertOnce[K comparable](bucket map[K][]FeedAlert, seen map[K]bool, key K, feedAlert FeedAlert) {
+	if seen[key] {
+		return
+	}
+	seen[key] = true
+	bucket[key] = append(bucket[key], feedAlert)
+}
+
+// indexTripAlertEntity files trip-scoped selectors. Trip+stop is stop-specific
+// for that trip (Java's AffectsTripKeyFactory skips it). A trip with no stop
+// stays trip-wide, including an empty trip_id under byTrip[""].
+func indexTripAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInformedEntity, seen *alertEntitySeen) {
+	hasTripID := entity.TripID != nil && entity.TripID.ID != ""
+	if hasTripID && entity.StopID != nil {
+		appendAlertOnce(idx.byTripStop, seen.tripStop, tripStopKey{tripID: entity.TripID.ID, stopID: *entity.StopID}, feedAlert)
+		return
+	}
+	if entity.TripID != nil && entity.StopID == nil {
+		appendAlertOnce(idx.byTrip, seen.trip, entity.TripID.ID, feedAlert)
+	}
+}
+
+// isAgencyWideAlert reports an agency-only entity. {agencyId+stopId} is
+// stop-specific and filed in byStop, matching AffectsAgencyKeyFactory.
+func isAgencyWideAlert(entity gtfs.AlertInformedEntity) bool {
+	return entity.AgencyID != nil &&
+		entity.RouteID == nil &&
+		entity.TripID == nil &&
+		entity.StopID == nil
+}
+
+// isStopOnlyAlert reports a pure stop or agency+stop selector. A Trip
+// descriptor with an empty trip_id still names the stop, so it stays in byStop
+// instead of an unreadable byTripStop key.
+func isStopOnlyAlert(entity gtfs.AlertInformedEntity) bool {
+	if entity.StopID == nil {
+		return false
+	}
+	unresolvedTrip := entity.TripID != nil && entity.TripID.ID == ""
+	return unresolvedTrip || (entity.RouteID == nil && entity.TripID == nil)
+}
+
+// indexAlertEntity files one informed entity into the alert index. A trip_id is
+// the only trip key arrivals look up. go-gtfs also keeps a Trip descriptor with
+// an empty ID when route, direction, and start time/date identify a trip;
+// Maglev does not resolve those, so they stay in byStop instead of byTripStop.
+func indexAlertEntity(idx *alertIndex, feedAlert FeedAlert, entity gtfs.AlertInformedEntity, seen *alertEntitySeen) {
+	indexTripAlertEntity(idx, feedAlert, entity, seen)
+	// Route-wide only when there is no stop or trip restriction. Route+stop
+	// (no trip) goes to byRouteStop; Java's AffectsRouteKeyFactory skips it.
+	if entity.RouteID != nil && entity.StopID == nil && entity.TripID == nil {
+		appendAlertOnce(idx.byRoute, seen.route, *entity.RouteID, feedAlert)
+	}
+	if entity.RouteID != nil && entity.StopID != nil && entity.TripID == nil {
+		appendAlertOnce(idx.byRouteStop, seen.routeStop, routeStopKey{routeID: *entity.RouteID, stopID: *entity.StopID}, feedAlert)
+	}
+	if isAgencyWideAlert(entity) {
+		appendAlertOnce(idx.byAgency, seen.agency, *entity.AgencyID, feedAlert)
+	}
+	if isStopOnlyAlert(entity) {
+		appendAlertOnce(idx.byStop, seen.stop, *entity.StopID, feedAlert)
+	}
+}
+
 func (manager *Manager) rebuildMergedRealtimeLocked() {
 	builtAt := time.Now()
 	previous := manager.mergedRealtime()
@@ -1559,54 +1685,39 @@ func (manager *Manager) rebuildMergedRealtimeLocked() {
 	vehicleIndex := manager.buildVehicleIndices(vehicleFeedIDs, totalVehicles, tripLookup, allTrips)
 
 	idx := alertIndex{
-		byTrip:   make(map[string][]FeedAlert),
-		byRoute:  make(map[string][]FeedAlert),
-		byAgency: make(map[string][]FeedAlert),
-		byStop:   make(map[string][]FeedAlert),
+		byTrip:      make(map[string][]FeedAlert),
+		byRoute:     make(map[string][]FeedAlert),
+		byAgency:    make(map[string][]FeedAlert),
+		byStop:      make(map[string][]FeedAlert),
+		byRouteStop: make(map[routeStopKey][]FeedAlert),
+		byTripStop:  make(map[tripStopKey][]FeedAlert),
 	}
 	for _, id := range alertFeedIDs {
 		for _, alert := range manager.feedAlerts[id] {
 			if alert.InformedEntities == nil || alert.ID == "" {
 				continue
 			}
-			feedAlert := FeedAlert{Alert: alert, FeedAgencyID: manager.config.firstAgencyForFeed(id)}
+			feedAlert := FeedAlert{
+				Alert:        alert,
+				FeedAgencyID: manager.config.firstAgencyForFeed(id),
+				CreatedAt:    manager.feedAlertCreatedAt[id][alert.ID],
+			}
 			idx.all = append(idx.all, feedAlert)
 			// Per-alert per-bucket dedup: prevents the same alert from being appended
 			// to the same bucket more than once when it has multiple InformedEntities
 			// referencing the same key (e.g. two entities both pointing to stop "S1").
 			// Capacity is set to the entity count so the map never needs to grow.
 			n := len(alert.InformedEntities)
-			seenTrip := make(map[string]bool, n)
-			seenRoute := make(map[string]bool, n)
-			seenAgency := make(map[string]bool, n)
-			seenStop := make(map[string]bool, n)
+			seen := &alertEntitySeen{
+				trip:      make(map[string]bool, n),
+				route:     make(map[string]bool, n),
+				agency:    make(map[string]bool, n),
+				stop:      make(map[string]bool, n),
+				routeStop: make(map[routeStopKey]bool, n),
+				tripStop:  make(map[tripStopKey]bool, n),
+			}
 			for _, entity := range alert.InformedEntities {
-				if entity.TripID != nil && !seenTrip[entity.TripID.ID] {
-					seenTrip[entity.TripID.ID] = true
-					idx.byTrip[entity.TripID.ID] = append(idx.byTrip[entity.TripID.ID], feedAlert)
-				}
-				// Only match route-level entities that have no stop or trip restriction.
-				// Entities with {routeId + stopId} are stop-specific alerts and are filed
-				// in byStop only (matching Java's inverted index bucket behaviour).
-				if entity.RouteID != nil && entity.StopID == nil && entity.TripID == nil && !seenRoute[*entity.RouteID] {
-					seenRoute[*entity.RouteID] = true
-					idx.byRoute[*entity.RouteID] = append(idx.byRoute[*entity.RouteID], feedAlert)
-				}
-				// Only match agency-wide alerts: entity has agencyId but no route, trip
-				// or stop restriction. Entities with {agencyId + stopId} are stop-specific
-				// and are filed in byStop only, matching Java's AffectsAgencyKeyFactory.
-				isAgencyWide := entity.AgencyID != nil &&
-					entity.RouteID == nil &&
-					entity.TripID == nil &&
-					entity.StopID == nil
-				if isAgencyWide && !seenAgency[*entity.AgencyID] {
-					seenAgency[*entity.AgencyID] = true
-					idx.byAgency[*entity.AgencyID] = append(idx.byAgency[*entity.AgencyID], feedAlert)
-				}
-				if entity.StopID != nil && !seenStop[*entity.StopID] {
-					seenStop[*entity.StopID] = true
-					idx.byStop[*entity.StopID] = append(idx.byStop[*entity.StopID], feedAlert)
-				}
+				indexAlertEntity(&idx, feedAlert, entity, seen)
 			}
 		}
 	}
@@ -1651,9 +1762,17 @@ func calculateBackoff(baseInterval time.Duration, consecutiveErrors int, maxInte
 	return nextInterval + jitter
 }
 
+type feedPollState struct {
+	baseInterval        time.Duration
+	maxInterval         time.Duration
+	consecutiveErrors   int
+	lastSuccessfulFetch time.Time
+	feedCleared         bool // Track if data has already been cleared for this failure cycle
+}
+
 // pollFeed runs the polling loop for a single feed. Each feed gets its own
 // goroutine with exponential backoff on errors, reporting to prometheus metrics.
-func (manager *Manager) pollFeed(feedCfg RTFeedConfig) {
+func (manager *Manager) pollFeed(workerCtx context.Context, feedCfg RTFeedConfig) {
 	defer manager.wg.Done()
 
 	if feedCfg.RefreshInterval <= 0 {
@@ -1662,12 +1781,12 @@ func (manager *Manager) pollFeed(feedCfg RTFeedConfig) {
 
 	logger := slog.Default().With(slog.String("component", "gtfs_realtime_updater"))
 	baseInterval := time.Duration(feedCfg.RefreshInterval) * time.Second
-	maxInterval := 5 * time.Minute
-
-	consecutiveErrors := 0
-	// Initialize to time.Now() to grant a 5-minute startup grace period before triggering staleness clearing
-	lastSuccessfulFetch := time.Now()
-	feedCleared := false // Track if data has already been cleared for this failure cycle
+	state := &feedPollState{
+		baseInterval: baseInterval,
+		maxInterval:  5 * time.Minute,
+		// Initialize to time.Now() to grant a 5-minute startup grace period before triggering staleness clearing
+		lastSuccessfulFetch: time.Now(),
+	}
 
 	logging.LogOperation(logger, "started_realtime_feed_poller",
 		slog.String("feed", feedCfg.ID),
@@ -1688,76 +1807,84 @@ func (manager *Manager) pollFeed(feedCfg RTFeedConfig) {
 				slog.String("feed", feedCfg.ID))
 			return
 		case <-timer.C:
-			func() {
-				start := time.Now()
-
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				ctx = logging.WithLogger(ctx, logger)
-
-				logging.LogOperation(logger, "updating_gtfs_realtime_data",
-					slog.String("feed", feedCfg.ID))
-
-				hasNewData := manager.updateFeedRealtime(ctx, feedCfg)
-				duration := time.Since(start)
-
-				if hasNewData && manager.clearStaleTripUpdates(feedCfg.ID) {
-					logger.Warn("trip updates stale beyond threshold while sibling sub-feeds succeed, clearing trip data",
-						slog.String("feed", feedCfg.ID))
-				}
-				// Unguarded: when every sub-feed fails, the feed-wide clear can
-				// trail the vehicles' own clock by up to staleFeedThreshold.
-				if manager.clearStaleVehicles(feedCfg.ID) {
-					logger.Warn("vehicle positions stale beyond threshold, clearing vehicle data",
-						slog.String("feed", feedCfg.ID))
-				}
-
-				if manager.Metrics != nil {
-					manager.Metrics.FeedFetchDuration.WithLabelValues(feedCfg.ID).Observe(duration.Seconds())
-				}
-
-				if hasNewData {
-					consecutiveErrors = 0
-					lastSuccessfulFetch = time.Now()
-					feedCleared = false // Reset clearing flag on success
-
-					if manager.Metrics != nil {
-						manager.Metrics.FeedLastSuccessfulFetchTime.WithLabelValues(feedCfg.ID).Set(float64(lastSuccessfulFetch.Unix()))
-						manager.Metrics.FeedConsecutiveErrors.WithLabelValues(feedCfg.ID).Set(0)
-					}
-
-					timer.Reset(baseInterval) // Reset to standard interval on success
-				} else {
-					consecutiveErrors++
-
-					if manager.Metrics != nil {
-						manager.Metrics.FeedConsecutiveErrors.WithLabelValues(feedCfg.ID).Set(float64(consecutiveErrors))
-					}
-
-					// Circuit Breaker / Staleness Protection
-					if time.Since(lastSuccessfulFetch) > staleFeedThreshold {
-						if !feedCleared { // Only clear once per extended outage
-							logger.Warn("feed data is stale due to consecutive failures, clearing",
-								slog.String("feed", feedCfg.ID),
-								slog.Float64("staleness_ms", float64(time.Since(lastSuccessfulFetch))/float64(time.Millisecond)))
-							manager.clearFeedData(feedCfg.ID)
-							feedCleared = true
-						}
-					}
-
-					// Use extracted, testable backoff function
-					nextInterval := calculateBackoff(baseInterval, consecutiveErrors, maxInterval)
-
-					logger.Warn("feed update failed, applying backoff",
-						slog.String("feed", feedCfg.ID),
-						slog.Int("consecutive_errors", consecutiveErrors),
-						slog.Float64("next_interval_ms", float64(nextInterval)/float64(time.Millisecond)))
-
-					timer.Reset(nextInterval)
-				}
-			}()
+			timer.Reset(manager.pollFeedTick(workerCtx, feedCfg, logger, state))
 		}
 	}
+}
+
+func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedConfig, logger *slog.Logger, state *feedPollState) time.Duration {
+	start := time.Now()
+
+	ctx, cancel := context.WithTimeout(workerCtx, 15*time.Second)
+	defer cancel()
+	ctx = logging.WithLogger(ctx, logger)
+
+	logging.LogOperation(logger, "updating_gtfs_realtime_data",
+		slog.String("feed", feedCfg.ID))
+
+	hasNewData := manager.updateFeedRealtime(ctx, feedCfg)
+	duration := time.Since(start)
+
+	if hasNewData && manager.clearStaleTripUpdates(feedCfg.ID) {
+		logger.Warn("trip updates stale beyond threshold while sibling sub-feeds succeed, clearing trip data",
+			slog.String("feed", feedCfg.ID))
+	}
+	// Unguarded: when every sub-feed fails, the feed-wide clear can
+	// trail the vehicles' own clock by up to staleFeedThreshold.
+	if manager.clearStaleVehicles(feedCfg.ID) {
+		logger.Warn("vehicle positions stale beyond threshold, clearing vehicle data",
+			slog.String("feed", feedCfg.ID))
+	}
+
+	if manager.Metrics != nil {
+		manager.Metrics.FeedFetchDuration.WithLabelValues(feedCfg.ID).Observe(duration.Seconds())
+	}
+
+	if hasNewData {
+		return manager.recordPollSuccess(feedCfg.ID, state)
+	}
+	return manager.recordPollFailure(feedCfg.ID, logger, state)
+}
+
+func (manager *Manager) recordPollSuccess(feedID string, state *feedPollState) time.Duration {
+	state.consecutiveErrors = 0
+	state.lastSuccessfulFetch = time.Now()
+	state.feedCleared = false
+
+	if manager.Metrics != nil {
+		manager.Metrics.FeedLastSuccessfulFetchTime.WithLabelValues(feedID).Set(float64(state.lastSuccessfulFetch.Unix()))
+		manager.Metrics.FeedConsecutiveErrors.WithLabelValues(feedID).Set(0)
+	}
+
+	return state.baseInterval
+}
+
+func (manager *Manager) recordPollFailure(feedID string, logger *slog.Logger, state *feedPollState) time.Duration {
+	state.consecutiveErrors++
+
+	if manager.Metrics != nil {
+		manager.Metrics.FeedConsecutiveErrors.WithLabelValues(feedID).Set(float64(state.consecutiveErrors))
+	}
+
+	// Circuit Breaker / Staleness Protection
+	staleness := time.Since(state.lastSuccessfulFetch)
+	if staleness > staleFeedThreshold && !state.feedCleared {
+		logger.Warn("feed data is stale due to consecutive failures, clearing",
+			slog.String("feed", feedID),
+			slog.Float64("staleness_ms", float64(staleness)/float64(time.Millisecond)))
+		manager.clearFeedData(feedID)
+		state.feedCleared = true
+	}
+
+	// Use extracted, testable backoff function
+	nextInterval := calculateBackoff(state.baseInterval, state.consecutiveErrors, state.maxInterval)
+
+	logger.Warn("feed update failed, applying backoff",
+		slog.String("feed", feedID),
+		slog.Int("consecutive_errors", state.consecutiveErrors),
+		slog.Float64("next_interval_ms", float64(nextInterval)/float64(time.Millisecond)))
+
+	return nextInterval
 }
 
 // GetAlertsForRoute returns alerts matching the given route ID.

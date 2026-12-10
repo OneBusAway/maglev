@@ -67,6 +67,15 @@ type tripStatusInput struct {
 	currentTime time.Time
 }
 
+// preparedTripStatus holds the vehicle record and deviation used for both
+// arrival predictions and the finished trip status.
+type preparedTripStatus struct {
+	input  tripStatusInput
+	status *models.TripStatus
+	extras tripStatusExtras
+	err    error
+}
+
 // BuildTripStatus builds a TripStatus for the given trip.
 //
 // Pass a non-nil vehicle when it is already known (e.g. DUPLICATED trips, or when
@@ -115,46 +124,65 @@ func (api *RestAPI) buildTripStatusForVehicle(
 	currentTime time.Time,
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*models.TripStatus, *tripStatusExtras, error) {
-	status, extras := api.newTripStatus(ctx, agencyID, tripID, serviceDate)
-	applyVehicleDescriptorFields(status, agencyID, vehicle)
-	api.BuildVehicleStatus(ctx, vehicle, tripID, agencyID, status, currentTime)
+	prepared := api.prepareTripStatus(ctx, tripStatusInput{
+		agencyID: agencyID, tripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
+	}, freqMap)
+	return api.completeTripStatus(ctx, prepared)
+}
+
+func (api *RestAPI) prepareTripStatus(ctx context.Context, input tripStatusInput, freqMap map[string][]gtfsdb.Frequency) *preparedTripStatus {
+	status := models.NewTripStatus()
+	status.ActiveTripID = utils.FormCombinedID(input.agencyID, input.tripID)
+	status.ServiceDate = models.NewModelTime(servicedate.Of(input.serviceDate).Midnight(input.serviceDate.Location()))
+	prepared := &preparedTripStatus{input: input, status: status}
+	applyVehicleDescriptorFields(status, input.agencyID, input.vehicle)
+	api.BuildVehicleStatus(ctx, input.vehicle, input.tripID, input.agencyID, status, input.currentTime)
 
 	// Frequencies are reported even for CANCELED trips, so resolve the DB
 	// trip ID before the early-return.
 	_, activeTripRawID, err := utils.ExtractAgencyIDAndCodeID(status.ActiveTripID)
 	if err != nil {
-		return status, extras, err
+		prepared.err = err
+		return prepared
 	}
-	input := tripStatusInput{
-		agencyID:    agencyID,
-		tripID:      tripID,
-		dbTripID:    api.statusLookupTripID(ctx, activeTripRawID, tripID),
-		vehicle:     vehicle,
-		serviceDate: serviceDate,
-		currentTime: currentTime,
-	}
+	input.dbTripID = api.statusLookupTripID(ctx, activeTripRawID, input.tripID)
+	prepared.input = input
 
 	// Reuse the batch-fetched frequencies when supplied; single-entry handlers
 	// fall back to a per-trip query.
-	frequency, freqErr := api.frequencyForEntry(ctx, freqMap, input.dbTripID, serviceDate, currentTime)
+	frequency, freqErr := api.frequencyForEntry(ctx, freqMap, input.dbTripID, input.serviceDate, input.currentTime)
 	if freqErr != nil {
-		return status, extras, freqErr
+		prepared.err = freqErr
+		return prepared
 	}
 	status.Frequency = frequency
-	api.applyVehicleRecord(ctx, status, extras, input)
+	api.applyVehicleRecord(ctx, status, &prepared.extras, input)
 
-	// CANCELED trips are no longer running there is no active position or schedule
-	// to report. Return immediately with the cancellation status and skip all stop-time
-	// and shape calculations, which are meaningless for a trip that is not operating.
-	// Predicted is true because the cancellation itself is real-time information.
+	// Cancellation itself is real-time information.
 	if status.Status == "CANCELED" {
-		status.Predicted = extras.record.present || (vehicle != nil && !defaultStaleDetector.Check(vehicle, currentTime))
+		vehicleHasRealtime := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
+		status.Predicted = prepared.extras.record.present || vehicleHasRealtime
 		status.Scheduled = !status.Predicted
-		return status, extras, nil
+		return prepared
 	}
 
-	scheduleDeviation := api.applyBlockDeviation(ctx, status, extras, input)
+	api.applyBlockDeviation(ctx, status, &prepared.extras, input)
+	return prepared
+}
 
+func (api *RestAPI) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*models.TripStatus, *tripStatusExtras, error) {
+	status, extras, input := prepared.status, &prepared.extras, prepared.input
+	extras.situations = api.situationRefsForTrip(ctx, input.tripID)
+	status.SituationIDs = situationIDsFromRefs(extras.situations)
+	extras.tripBlockSequence = api.calculateBlockTripSequence(ctx, input.tripID, input.serviceDate)
+	if extras.tripBlockSequence > 0 {
+		status.BlockTripSequence = extras.tripBlockSequence
+	}
+	if prepared.err != nil || status.Status == "CANCELED" {
+		return status, extras, prepared.err
+	}
+
+	scheduleDeviation := status.ScheduleDeviation
 	stopTimes := api.statusStopTimes(ctx, input.dbTripID)
 	api.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
 
@@ -181,28 +209,6 @@ func (api *RestAPI) buildTripStatusForVehicle(
 
 	extras.snapshot = snap
 	return status, extras, nil
-}
-
-// newTripStatus starts a status with the fields every trip reports, however
-// little else is known about it.
-func (api *RestAPI) newTripStatus(ctx context.Context, agencyID, tripID string, serviceDate time.Time) (*models.TripStatus, *tripStatusExtras) {
-	// Normalize serviceDate to midnight for the response, consistent across all endpoints.
-	sdMidnight := time.Date(serviceDate.Year(), serviceDate.Month(), serviceDate.Day(),
-		0, 0, 0, 0, serviceDate.Location())
-	status := models.NewTripStatus()
-	status.ActiveTripID = utils.FormCombinedID(agencyID, tripID)
-	status.ServiceDate = models.NewModelTime(sdMidnight)
-	extras := &tripStatusExtras{situations: api.situationRefsForTrip(ctx, tripID)}
-	status.SituationIDs = situationIDsFromRefs(extras.situations)
-
-	// Computed up front (independent of vehicle/stop-time/shape data) so it is
-	// still set when a CANCELED trip skips the rest of the status.
-	blockTripSequence := api.calculateBlockTripSequence(ctx, tripID, serviceDate)
-	if blockTripSequence > 0 {
-		status.BlockTripSequence = blockTripSequence
-	}
-	extras.tripBlockSequence = blockTripSequence
-	return status, extras
 }
 
 // applyVehicleDescriptorFields copies the vehicle's ID and occupancy to the status.
@@ -261,8 +267,8 @@ func (api *RestAPI) applyVehicleRecord(ctx context.Context, status *models.TripS
 }
 
 // applyBlockDeviation sets the status's deviation and predicted flag from the
-// block's trip updates, and returns the deviation the later steps shift by.
-func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.TripStatus, extras *tripStatusExtras, input tripStatusInput) int {
+// block's trip updates.
+func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.TripStatus, extras *tripStatusExtras, input tripStatusInput) {
 	// Mirror Java's applyTripUpdatesToRecord: iterate all block trips in
 	// start-time order; last trip-level delay wins (Java overwrites
 	// best.scheduleDeviation unconditionally each time a trip-level delay is
@@ -292,7 +298,6 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 
 	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
 	status.SetPredicted(extras.record.present || hasVehicleRealtimeData || hasRealtimeTripUpdate)
-	return scheduleDeviation
 }
 
 // statusRecordUpdates uses one vehicle's fresh record. Without a vehicle there
@@ -1109,7 +1114,10 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 		return 0, false
 	}
 
-	formattedDate := serviceDate.Format("20060102")
+	// Map local-midnight/Start instants back to the intended service date on
+	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
+	// of the previous calendar day).
+	formattedDate := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
 	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, formattedDate)
 	if err != nil {
 		slog.Warn("blockTripSequence: failed to get active service IDs",
@@ -1195,6 +1203,20 @@ func projectOntoSegment(px, py, x1, y1, x2, y2 float64) (distance, ratio float64
 func distanceToLineSegment(px, py, x1, y1, x2, y2 float64) (distance, ratio float64) {
 	d, r, _, _ := projectOntoSegment(px, py, x1, y1, x2, y2)
 	return d, r
+}
+
+// appendStopScopedSituationRefs adds route+stop and trip+stop alerts for the
+// arrival's stop onto the trip-scoped base refs. base may be nil. Empty stopCode
+// leaves base unchanged. Index keys are bare GTFS IDs, not FormCombinedID.
+func (api *RestAPI) appendStopScopedSituationRefs(base []situationRef, tripID, routeID, stopCode string) []situationRef {
+	if stopCode == "" {
+		return base
+	}
+	firstAgency := api.GtfsManager.FirstStaticAgencyID()
+	merged := append([]situationRef(nil), base...)
+	merged = append(merged, situationRefsFromAlerts(api.GtfsManager.GetAlertsForRouteStop(routeID, stopCode), firstAgency)...)
+	merged = append(merged, situationRefsFromAlerts(api.GtfsManager.GetAlertsForTripStop(tripID, stopCode), firstAgency)...)
+	return dedupeSituationRefs(merged)
 }
 
 // situationRefsForTrip resolves the alerts affecting a trip and pairs each with

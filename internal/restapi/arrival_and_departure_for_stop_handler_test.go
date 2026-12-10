@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
@@ -382,6 +383,21 @@ func TestArrivalAndDepartureForStopHandlerValidatesTripIDFormat(t *testing.T) {
 	assert.Equal(t, "invalid format: invalid", model.Data.FieldErrors["tripId"][0])
 }
 
+func TestArrivalAndDepartureForStop_WrongTripIdAgencyPrefix(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	// Use a known RABA stop and trip; substitute a wrong agency prefix on the trip.
+	stopID := utils.FormCombinedID("25", "4062")
+	wrongTripID := utils.FormCombinedID("99", "0f36bccf-c435-4b31-b001-da345d06a57d")
+	serviceDate := time.Now().UnixMilli()
+
+	endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+		stopID, wrongTripID, serviceDate)
+	resp, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
 func TestArrivalAndDepartureForStopHandlerRequiresServiceDate(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -501,7 +517,7 @@ func TestArrivalAndDepartureForStopHandlerValidatesIntegerParamsRange(t *testing
 
 			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 			assert.Contains(t, model.Data.FieldErrors, tt.field)
-			assert.Equal(t, "must be a valid integer", model.Data.FieldErrors[tt.field][0])
+			assert.Equal(t, fmt.Sprintf("Invalid field value for field %q.", tt.field), model.Data.FieldErrors[tt.field][0])
 		})
 	}
 }
@@ -811,7 +827,8 @@ func TestParseArrivalAndDepartureParams_InvalidValues(t *testing.T) {
 	assert.Contains(t, errs, "serviceDate")
 	assert.Contains(t, errs, "stopSequence")
 
-	assert.Equal(t, "must be a valid integer", errs["minutesAfter"][0])
+	assert.Equal(t, `Invalid field value for field "minutesAfter".`, errs["minutesAfter"][0])
+	assert.Equal(t, `Invalid field value for field "stopSequence".`, errs["stopSequence"][0])
 	assert.Equal(t, `Invalid field value for field "time".`, errs["time"][0])
 	assert.Equal(t, errInvalidServiceDate, errs["serviceDate"][0])
 }
@@ -2248,6 +2265,73 @@ func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(
 	require.Equal(t, http.StatusNotFound, negModel.Code)
 }
 
+// A vehicle ID the plural endpoint reports must work when a client sends it
+// back, including while that vehicle is still on an earlier trip of the block.
+func TestArrivalAndDepartureForStopHandlerVehicleFilterMatchesBlockInstance(t *testing.T) {
+	const (
+		activeTrip = "tfr-trip-2"
+		nextTrip   = "tfr-trip-3"
+		busID      = "hunt-bus"
+	)
+	files := blockSequenceFiles()
+	files["trips.txt"] += tripsForRouteRouteID + ",tfr-svc,other-block-trip,Other block,0,other-block\n"
+	files["stop_times.txt"] += "other-block-trip,10:10:00,10:10:00," + tripsForRouteStop1ID + ",1\n" +
+		"other-block-trip,10:40:00,10:40:00," + tripsForRouteStop2ID + ",2\n"
+
+	now := blockSequenceClock
+	serviceDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	stopID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop1ID)
+	combinedBusID := utils.FormCombinedID(tripsForRouteAgencyID, busID)
+
+	tests := []struct {
+		name     string
+		tripID   string
+		filter   string
+		wantCode int
+	}{
+		{name: "next trip without filter", tripID: nextTrip, wantCode: http.StatusOK},
+		{name: "next trip with reported vehicle", tripID: nextTrip, filter: busID, wantCode: http.StatusOK},
+		{name: "current trip with vehicle", tripID: activeTrip, filter: busID, wantCode: http.StatusOK},
+		{name: "different block", tripID: "other-block-trip", filter: busID, wantCode: http.StatusNotFound},
+		{name: "unknown vehicle", tripID: nextTrip, filter: "unknown", wantCode: http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "arrival-vehicle-block.zip", files)
+			lat, lon := float32(37.78), float32(-122.415)
+			api.GtfsManager.MockSetAgencyVehicles("_test", tripsForRouteAgencyID, []gtfs.Vehicle{{
+				ID: &gtfs.VehicleID{ID: busID},
+				Trip: &gtfs.Trip{ID: gtfs.TripID{
+					ID: activeTrip, RouteID: tripsForRouteRouteID, HasStartDate: true, StartDate: serviceDate,
+				}},
+				Timestamp:         &now,
+				Position:          &gtfs.Position{Latitude: &lat, Longitude: &lon},
+				IsEntityInMessage: true,
+			}})
+
+			tripID := utils.FormCombinedID(tripsForRouteAgencyID, tt.tripID)
+			endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+				stopID, tripID, serviceDate.UnixMilli())
+			if tt.filter != "" {
+				endpoint += "&vehicleId=" + utils.FormCombinedID(tripsForRouteAgencyID, tt.filter)
+			}
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+			require.Equal(t, tt.wantCode, resp.StatusCode)
+			require.Equal(t, tt.wantCode, model.Code)
+			if tt.wantCode != http.StatusOK {
+				return
+			}
+
+			entry := model.Data.Entry
+			assert.Equal(t, tripID, entry.TripID)
+			assert.Equal(t, combinedBusID, entry.VehicleID)
+			require.NotNil(t, entry.TripStatus)
+			assert.Equal(t, combinedBusID, entry.TripStatus.VehicleID)
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, activeTrip), entry.TripStatus.ActiveTripID)
+		})
+	}
+}
+
 func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -2267,4 +2351,124 @@ func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	assert.Empty(t, model.Data.References.Routes, "references.routes must be empty when includeReferences=false")
 	assert.Empty(t, model.Data.References.Trips, "references.trips must be empty when includeReferences=false")
 	assert.Empty(t, model.Data.References.Stops, "references.stops must be empty when includeReferences=false")
+}
+
+// TestArrivalAndDepartureForStopHandler_OccupancyStatusFromVehicle verifies that
+// when an active vehicle reports occupancy, arrival-and-departure-for-stop
+// populates entry.occupancyStatus matching entry.tripStatus.occupancyStatus (#2270).
+func TestArrivalAndDepartureForStopHandler_OccupancyStatusFromVehicle(t *testing.T) {
+	t.Run("reported occupancy is populated on arrival entry", func(t *testing.T) {
+		api := createTestApi(t)
+		defer api.Shutdown()
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		tripIDRaw := "0f36bccf-c435-4b31-b001-da345d06a57d"
+		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripIDRaw)
+		require.NoError(t, err)
+
+		occ := gtfsrt.VehiclePosition_OccupancyStatus(gtfsrt.VehiclePosition_STANDING_ROOM_ONLY)
+		api.GtfsManager.MockAddVehicleWithOptions("v_occ_test", trip.ID, trip.RouteID, internalgtfs.MockVehicleOptions{
+			OccupancyStatus: &occ,
+		})
+
+		stopID := utils.FormCombinedID("25", "4062")
+		tripID := utils.FormCombinedID("25", trip.ID)
+		serviceDate := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC)
+
+		endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+			stopID, tripID, serviceDate.UnixMilli())
+		resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotNil(t, model.Data.Entry.TripStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", model.Data.Entry.TripStatus.OccupancyStatus)
+		assert.Equal(t, "STANDING_ROOM_ONLY", model.Data.Entry.OccupancyStatus)
+	})
+
+	t.Run("omitted occupancy leaves entry occupancyStatus empty", func(t *testing.T) {
+		api := createTestApi(t)
+		defer api.Shutdown()
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		tripIDRaw := "0f36bccf-c435-4b31-b001-da345d06a57d"
+		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripIDRaw)
+		require.NoError(t, err)
+
+		api.GtfsManager.MockAddVehicleWithOptions("v_no_occ", trip.ID, trip.RouteID, internalgtfs.MockVehicleOptions{
+			OccupancyStatus: nil,
+		})
+
+		stopID := utils.FormCombinedID("25", "4062")
+		tripID := utils.FormCombinedID("25", trip.ID)
+		serviceDate := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC)
+
+		endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+			stopID, tripID, serviceDate.UnixMilli())
+		resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotNil(t, model.Data.Entry.TripStatus)
+		assert.Equal(t, "", model.Data.Entry.TripStatus.OccupancyStatus)
+		assert.Equal(t, "", model.Data.Entry.OccupancyStatus)
+	})
+}
+
+func TestArrivalAndDepartureForStopValidatesAllRequiredFields(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	tests := []struct {
+		name            string
+		tripID          string
+		serviceDate     string
+		expectedTripErr string
+		expectedDateErr string
+		expectedErrCnt  int
+	}{
+		{
+			name:            "Empty tripID and serviceDate",
+			tripID:          "",
+			serviceDate:     "",
+			expectedTripErr: "missingRequiredField",
+			expectedDateErr: "missingRequiredField",
+			expectedErrCnt:  2,
+		},
+		{
+			name:            "Invalid tripID and empty serviceDate",
+			tripID:          "invalid",
+			serviceDate:     "",
+			expectedTripErr: "invalid format: invalid",
+			expectedDateErr: "missingRequiredField",
+			expectedErrCnt:  2,
+		},
+		{
+			name:            "Valid tripID and invalid serviceDate",
+			tripID:          "25_x",
+			serviceDate:     "abc",
+			expectedTripErr: "",
+			expectedDateErr: "must be a valid Unix timestamp in milliseconds or a date in yyyy-MM-dd format",
+			expectedErrCnt:  1,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			endpoint := fmt.Sprintf(
+				"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%s",
+				"25_4062", test.tripID, test.serviceDate,
+			)
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.Len(t, model.Data.FieldErrors, test.expectedErrCnt)
+
+			assert.Contains(t, model.Data.FieldErrors, "serviceDate")
+			assert.Equal(t, []string{test.expectedDateErr}, model.Data.FieldErrors["serviceDate"])
+
+			if test.expectedTripErr != "" {
+				assert.Contains(t, model.Data.FieldErrors, "tripId")
+				assert.Equal(t, []string{test.expectedTripErr}, model.Data.FieldErrors["tripId"])
+			}
+		})
+	}
 }

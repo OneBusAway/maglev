@@ -2,6 +2,8 @@ package restapi
 
 import (
 	"fmt"
+	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -588,4 +590,143 @@ func TestStopsForRoutePreservesDateAcrossSkippedMidnight(t *testing.T) {
 		assert.NotContains(t, stopIDs, "A_today1")
 		assert.NotContains(t, stopIDs, "A_today2")
 	})
+}
+
+type arrivalsBlockSeqResponse struct {
+	Data struct {
+		Entry struct {
+			ArrivalsAndDepartures []struct {
+				TripID            string `json:"tripId"`
+				BlockTripSequence int    `json:"blockTripSequence"`
+				TripStatus        struct {
+					BlockTripSequence int `json:"blockTripSequence"`
+				} `json:"tripStatus"`
+			} `json:"arrivalsAndDepartures"`
+		} `json:"entry"`
+	} `json:"data"`
+}
+
+// TestArrivalsBlockTripSequenceAcrossSkippedMidnight verifies that on a DST
+// spring-forward day whose local midnight does not exist, arrivals-and-departures-for-stop
+// still resolves blockTripSequence for later trips in a Sunday-only block.
+func TestArrivalsBlockTripSequenceAcrossSkippedMidnight(t *testing.T) {
+	tests := []struct {
+		name     string
+		timezone string
+		date     servicedate.Date
+	}{
+		{
+			name:     "control America/Santiago ordinary Sunday 2026-09-13",
+			timezone: "America/Santiago",
+			date:     servicedate.New(2026, time.September, 13),
+		},
+		{
+			name:     "control America/Los_Angeles DST Sunday 2026-03-08",
+			timezone: "America/Los_Angeles",
+			date:     servicedate.New(2026, time.March, 8),
+		},
+		{
+			name:     "America/Santiago skipped midnight Sunday 2026-09-06",
+			timezone: "America/Santiago",
+			date:     servicedate.New(2026, time.September, 6),
+		},
+		{
+			name:     "America/Havana skipped midnight Sunday 2026-03-08",
+			timezone: "America/Havana",
+			date:     servicedate.New(2026, time.March, 8),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.timezone)
+			require.NoError(t, err)
+
+			files := map[string]string{
+				"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+					fmt.Sprintf("A,Agency,http://example.com,%s\n", tc.timezone),
+				"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+					"s1,Stop 1,47.60,-122.33\n" +
+					"s2,Stop 2,47.61,-122.33\n" +
+					"s3,Stop 3,47.62,-122.33\n" +
+					"s4,Stop 4,47.63,-122.33\n",
+				"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+					"R,A,R1,Route 1,3\n",
+				"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+					"sun,0,0,0,0,0,0,1,20260101,20261231\n",
+				"trips.txt": "route_id,service_id,trip_id,block_id\n" +
+					"R,sun,block-trip-1,B\n" +
+					"R,sun,block-trip-2,B\n",
+				"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+					"block-trip-1,09:00:00,09:00:00,s1,1\n" +
+					"block-trip-1,09:30:00,09:30:00,s2,2\n" +
+					"block-trip-2,10:00:00,10:00:00,s3,1\n" +
+					"block-trip-2,10:30:00,10:30:00,s4,2\n",
+			}
+
+			queryTime := time.Date(tc.date.Year, tc.date.Month, tc.date.Day, 9, 50, 0, 0, loc)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "dst-block-seq-"+tc.date.String()+".zip", files)
+
+			resp, body := callAPIHandler[arrivalsBlockSeqResponse](t, api,
+				fmt.Sprintf("/api/where/arrivals-and-departures-for-stop/A_s3.json?key=TEST&time=%d", queryTime.UnixMilli()))
+			require.Equal(t, 200, resp.StatusCode)
+			require.Len(t, body.Data.Entry.ArrivalsAndDepartures, 1)
+
+			arrival := body.Data.Entry.ArrivalsAndDepartures[0]
+			assert.Equal(t, "A_block-trip-2", arrival.TripID)
+			assert.Equal(t, 1, arrival.BlockTripSequence, "arrival.blockTripSequence")
+			assert.Equal(t, 1, arrival.TripStatus.BlockTripSequence, "tripStatus.blockTripSequence")
+		})
+	}
+}
+
+// TestVehiclesBlockTripSequenceAtSkippedMidnightStartInstant verifies that
+// vehicles-for-agency still resolves blockTripSequence when `time` is exactly
+// the next service day's Start (23:00 of the previous calendar day on zones
+// that skip local midnight). Passing that raw instant into blockTripSequence
+// would look up the next day's services via FromInstant; the handler must use
+// the calendar service date instead.
+func TestVehiclesBlockTripSequenceAtSkippedMidnightStartInstant(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+
+	sunday := servicedate.New(2026, time.September, 6)
+	startInstant := sunday.Start(santiago) // 2026-09-05 23:00 -04
+	require.Equal(t, time.Saturday, startInstant.Weekday())
+	require.Equal(t, sunday, servicedate.FromInstant(startInstant, santiago))
+
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Agency,http://example.com,America/Santiago\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Stop 1,47.60,-122.33\n" +
+			"s2,Stop 2,47.61,-122.33\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R,A,R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20260101,20261231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\n" +
+			"R,sat,sat-trip-1,B\n" +
+			"R,sat,sat-trip-2,B\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"sat-trip-1,09:00:00,09:00:00,s1,1\n" +
+			"sat-trip-1,09:30:00,09:30:00,s2,2\n" +
+			"sat-trip-2,22:00:00,22:00:00,s1,1\n" +
+			"sat-trip-2,22:30:00,22:30:00,s2,2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(startInstant),
+		"dst-vehicle-block-seq-start.zip", files)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	const vehicleID = "v-sat-block"
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "sat-trip-2", "R", internalgtfs.MockVehicleOptions{})
+
+	params := url.Values{"time": {strconv.FormatInt(startInstant.UnixMilli(), 10)}}
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("A", params))
+	entry := findVehicleStatusByID(model.Data.List, vehicleID)
+	require.NotNil(t, entry)
+	require.NotNil(t, entry.TripStatus)
+	assert.Equal(t, 1, entry.TripStatus.BlockTripSequence,
+		"Saturday trip at Sunday's Start instant must keep Saturday's block index, not -1")
 }
