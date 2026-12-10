@@ -17,5 +17,4 @@ paths:
 
 ## Tests
 
-- Every new branch or condition needs a test.
 - A bug fix needs a test that fails without the fix and passes with it.
