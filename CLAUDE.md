@@ -80,6 +80,6 @@ cause is the missing tags, not missing fixtures.
 ## Other guidance
 
 - The rules for writing code are in `.claude/rules/`. Each file loads when
-  you read or edit a matching file: any Go file, `internal/`, `gtfsdb/`,
-  `internal/gtfs/`, `internal/restapi/`, or tests.
+  you read or edit a matching file: any Go file, `gtfsdb/`, `internal/gtfs/`,
+  `internal/restapi/`, or tests.
 - To review an API change, use the `oba-api-review` skill.

@@ -32,6 +32,18 @@ Reviewers check every rule below.
   shared type for each concept instead of several types that describe the
   same thing.
 
+## Code reuse
+
+- Before you write a parser, a validator, a reference builder, or a status or
+  distance calculation, search for an existing helper. Reviewers comment on
+  this more often than on anything else.
+- Put parsing functions in `internal/utils/api.go` and validation functions
+  in `internal/utils/validation.go`.
+- Put code that other packages or handlers can use in a shared file for its
+  category, not in a handler file.
+- Do not use a helper that does not fit the case. A helper used for the wrong
+  purpose makes the code harder to review.
+
 ## Tests
 
 - Every new branch or condition needs a test. Remove code that nothing uses.
