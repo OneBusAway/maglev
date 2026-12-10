@@ -45,8 +45,9 @@ cause is the missing tags, not missing fixtures.
 - Run `make models` to regenerate the sqlc code after you edit
   `gtfsdb/query.sql` or `gtfsdb/schema.sql`.
 - `make check-openapi` compares `testdata/openapi.yml` with the upstream copy
-  in OneBusAway/sdk-config. CI runs the same check on every push. If it fails,
-  run `make update-openapi` and commit the result. Never edit that file by hand.
+  in OneBusAway/sdk-config. CI runs the same check on pull requests. If it
+  fails, run `make update-openapi` and commit the result. Never edit that file
+  by hand.
 - `make run` starts the server on port 4000 with `config.json` (copy it from
   `config.example.json`). The health check is `http://localhost:4000/healthz`.
 
@@ -55,28 +56,16 @@ cause is the missing tags, not missing fixtures.
 - `cmd/api` creates the config, the GTFS manager and the HTTP server, and
   connects them. Routes are registered in `internal/restapi/routes.go`. Each
   handler is a method on `*RestAPI`, which embeds `*app.Application`.
-- Static GTFS data is stored in SQLite (`gtfsdb/`). Code reads it when needed
-  through the sqlc queries at `api.GtfsManager.GtfsDB.Queries`. The manager
-  keeps a few values derived from it in memory, such as the region bounds,
-  and rebuilds them on each static reload.
-- Real-time data is kept in memory in `internal/gtfs`, as a read-only snapshot
-  that is rebuilt after each feed update. Code that reads it does not take a
-  lock.
-- Some `GtfsManager` methods look like in-memory lookups but query the
-  database: `FindAgency`, `RoutesForAgencyID` and `VehiclesForAgencyID`.
-  `GetVehicleForTrip` also queries the database when no vehicle reports the
-  trip and it looks up the trip's block instead. `FindAgency` returns
-  `(nil, nil)` when the agency does not exist.
+- Static GTFS data is stored in SQLite (`gtfsdb/`) and read through sqlc
+  queries.
+- Real-time data is kept in memory in `internal/gtfs`, as a snapshot that is
+  rebuilt after each feed update.
 
 ## Conventions
 
 - **IDs**: API IDs join the agency ID and the entity ID as
   `{agencyID}_{codeID}`. The database stores GTFS IDs without the agency
-  prefix. In handlers, read a combined ID from the path with
-  `api.extractAndValidateAgencyCodeID`, and an agency ID, which has no
-  prefix, with `api.extractAndValidateID` (`internal/restapi/id_helpers.go`).
-  In other code, use `utils.ExtractAgencyIDAndCodeID` and
-  `utils.FormCombinedID`.
+  prefix.
 - **Times**: in `stop_times`, arrival and departure times are `int64`
   nanoseconds (a `time.Duration`) from the start of the service day. They can
   be more than 24 hours, for example `25:30:00`. The API returns epoch
@@ -92,6 +81,5 @@ cause is the missing tags, not missing fixtures.
 
 - The rules for writing code are in `.claude/rules/`. Each file loads when
   you read or edit a matching file: any Go file, `internal/`, `gtfsdb/`,
-  `internal/gtfs/`, `internal/restapi/`, the config code, or tests.
-- To add an endpoint, use the `maglev-new-endpoint` skill. To review an API
-  change, use the `oba-api-review` skill.
+  `internal/gtfs/`, `internal/restapi/`, or tests.
+- To review an API change, use the `oba-api-review` skill.

@@ -118,8 +118,7 @@ topic or one part of the code:
 | --- | --- |
 | `go-code.md` | Readability and test coverage for all Go code |
 | `code-reuse.md` | Where shared helpers are, and where to put new ones |
-| `restapi.md` | Handlers, routes, responses and errors |
+| `restapi.md` | Database errors and request contexts in handlers |
 | `gtfs-manager.md` | Locks and real-time data in `internal/gtfs` |
 | `database.md` | sqlc, hand-written SQL and schema changes |
 | `testing.md` | Test helpers and test data |
-| `config.md` | Configuration behavior that the README does not describe |
