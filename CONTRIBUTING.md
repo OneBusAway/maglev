@@ -116,7 +116,7 @@ topic or one part of the code:
 
 | File | Covers |
 | --- | --- |
-| `go-code.md` | Readability, code reuse and test coverage for all Go code |
+| `go-code.md` | Code reuse and tests for all Go code |
 | `restapi.md` | Database errors and request contexts in handlers |
 | `gtfs-manager.md` | Locks and real-time data in `internal/gtfs` |
 | `database.md` | sqlc, hand-written SQL and schema changes |
