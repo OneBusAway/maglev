@@ -9,6 +9,8 @@ import (
 )
 
 func TestParseMinutesValue(t *testing.T) {
+	// Kept independent of maxArrivalWindowMinutes so capped cases still check the numeric ceiling.
+	const expectedMaxArrivalWindowMinutes = 35791
 	fallback := 35 * time.Minute
 
 	tests := []struct {
@@ -64,25 +66,25 @@ func TestParseMinutesValue(t *testing.T) {
 			name:     "accepts value at maxArrivalWindowMinutes (35791)",
 			params:   url.Values{"minutesAfter": {"35791"}},
 			key:      "minutesAfter",
-			expected: 35791 * time.Minute,
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
 			name:     "bounds value above maxArrivalWindowMinutes to 35791",
 			params:   url.Values{"minutesAfter": {"36000"}},
 			key:      "minutesAfter",
-			expected: 35791 * time.Minute,
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
 			name:     "bounds huge integer before time.Duration conversion to prevent overflow",
 			params:   url.Values{"minutesAfter": {"153722868"}},
 			key:      "minutesAfter",
-			expected: 35791 * time.Minute,
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
 			name:     "bounds max int32 at maxArrivalWindowMinutes",
 			params:   url.Values{"minutesAfter": {"2147483647"}},
 			key:      "minutesAfter",
-			expected: 35791 * time.Minute,
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
 			name:         "reports error on int32 overflow 2147483648 and returns fallback",
