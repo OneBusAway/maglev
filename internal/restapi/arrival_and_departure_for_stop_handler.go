@@ -444,13 +444,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	references := models.NewEmptyReferences()
 
-  if !includeReferences {
+	if !includeReferences {
 		response := models.NewEntryResponse(arrival, *references, api.Clock)
 		api.sendResponse(w, r, response)
 		return
 	}
-  agencyIDSet := make(map[string]struct{})
-  
+	agencyIDSet := make(map[string]struct{})
+
 	// Add Stop Agency Reference
 	agencyIDSet[stopAgency.ID] = struct{}{}
 
@@ -631,11 +631,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		reqLogger.Warn("failed to batch fetch agencies", "error", err)
 		references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
 	}
-	agencyRefs := make([]models.AgencyReference, len(agencies))
-	for i, agency := range agencies {
-		agencyRefs[i] = models.AgencyReferenceFromDatabase(&agency)
-	}
-	references.Agencies = append(references.Agencies, agencyRefs...)
+	references.Agencies = buildAgencyReferences(agencies)
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)
