@@ -26,12 +26,15 @@ template" check fails until you fix it. When the check passes, the PR gets the
 
 ### Size and Scope
 
-- Keep PRs as small as possible, ideally under 200 changed lines.
-- Split a large PR, or a PR for more than one issue, into one PR per issue.
-  Reviewers will ask you to split it, so it takes less time to split it before
-  you open it. Fixes that depend on each other so closely that they cannot be
-  reviewed separately can stay in one PR.
-- You can include related fixes and cleanup, in separate commits.
+- Keep each PR compact and focused on one issue. A reviewer should be able to
+  understand the whole change without switching between PRs.
+- Open one PR per issue. If a PR addresses more than one issue, split it.
+- Do not split one change into a chain of dependent PRs only to make each PR
+  smaller. A stack of PRs that only make sense together is as hard to review
+  as one large PR. Keep the change in one PR, and use commits to separate its
+  steps.
+- Leave out changes that the issue does not need. Related fixes and cleanup
+  are fine, in separate commits.
 
 ### Commits
 
