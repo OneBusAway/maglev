@@ -111,4 +111,4 @@ you ran, the checks you skipped and why, and the checks you could not run.
 
 ## Writing Code
 
-The rules for writing code are under "Rules" in `CLAUDE.md`.
+The rules for writing code are under "Rules" in `AGENTS.md`.
