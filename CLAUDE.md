@@ -84,8 +84,7 @@ cause is the missing tags, not missing fixtures.
   with it.
 - **sqlc**: do not edit `gtfsdb/db.go`, `models.go` or `query.sql.go` by hand.
   sqlc generates them from `gtfsdb/query.sql`, so change queries there and
-  run `make models`. Hand-written SQL is fine in any file that is not
-  generated.
+  run `make models`.
 - **Schema changes**: when you change `gtfsdb/schema.sql`, increase
   `schemaVersion` in `gtfsdb/helpers.go`, and add the hash of the new
   `schema.sql` for the new version to `knownHashes` in
