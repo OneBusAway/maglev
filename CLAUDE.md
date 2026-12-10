@@ -7,7 +7,9 @@ OneBusAway-compatible JSON and GTFS-RT protobuf.
 <!-- Maintainers: keep this file short. Claude loads it in every session. Add
 only information that Claude cannot get by reading the code. Add a rule as one
 bullet under Rules. If the rules for one part of the code grow large, move
-them to .claude/rules/, which loads only for matching paths. Claude does not
+them to .claude/rules/, which loads only for matching paths. When a PR changes
+a command, file or helper that this file names, update this file in the same
+PR. Remove a rule when it no longer changes what Claude does. Claude does not
 see HTML comments like this one. -->
 
 ## Before you change anything
