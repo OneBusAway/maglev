@@ -24,8 +24,8 @@ description: Steps for adding a OneBusAway REST endpoint to Maglev, or for chang
 Find the in-scope handler that is most like the new one: the same kind of ID,
 and the same kind of response (a list or a single entry). Use the same
 structure for ID extraction, parameter parsing, references and error handling.
-Before you write a helper, check the table under "Code Reuse" in
-`CONTRIBUTING.md`.
+Before you write a helper, check the table in
+`.claude/rules/code-reuse.md`.
 
 ## 3. Queries
 

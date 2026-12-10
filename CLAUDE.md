@@ -12,9 +12,8 @@ in a skill. Claude does not see HTML comments like this one. -->
 ## Before you change anything
 
 - Read `CONTRIBUTING.md` before your first code change or commit in a session.
-  It contains the rules for issues, PR size, commits, pre-commit checks,
-  readability, testing, code reuse and conventions. Reviewers check all of
-  them.
+  It contains the rules for issues, PR size, commits, pre-commit checks and
+  review. Reviewers check all of them.
 - The [maglev.wiki](https://github.com/OneBusAway/maglev/wiki) defines endpoint
   behavior, not `testdata/openapi.yml`. Work only on the endpoints listed on
   [Maglev 1.0 Endpoint Scope](https://github.com/OneBusAway/maglev/wiki/Maglev-1.0-Endpoint-Scope),
@@ -95,7 +94,8 @@ cause is the missing tags, not missing fixtures.
 
 ## Other guidance
 
-- Files in `.claude/rules/` load when you read or edit files in `gtfsdb/`,
+- The rules for writing code are in `.claude/rules/`. Each file loads when
+  you read or edit a matching file: any Go file, `internal/`, `gtfsdb/`,
   `internal/gtfs/`, `internal/restapi/`, the config code, or tests.
 - To add an endpoint, use the `maglev-new-endpoint` skill. To review an API
   change, use the `oba-api-review` skill.
