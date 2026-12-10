@@ -562,3 +562,30 @@ func referencedStopCombinedIDs(stops []models.Stop) []string {
 	}
 	return ids
 }
+
+// TestArrivalWindowScheduledArrivalBeyond24Hours verifies a window wider than
+// 24h returns scheduled arrivals from later service days, not only day 0.
+func TestArrivalWindowScheduledArrivalBeyond24Hours(t *testing.T) {
+	files := frequencyFixtureFiles()
+	queryTime := time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "beyond-24h.zip", files)
+	defer api.Shutdown()
+
+	params := url.Values{
+		"time":          {fmt.Sprint(queryTime.UnixMilli())},
+		"minutesBefore": {"0"},
+		"minutesAfter":  {"3000"},
+	}
+	for _, endpoint := range []string{"stop", "location"} {
+		t.Run(endpoint, func(t *testing.T) {
+			arrivals := frequencyWindowArrivals(t, api, endpoint, params)
+			beyond := 0
+			for _, arrival := range arrivals {
+				if arrival.ScheduledArrivalTime.Time.Sub(queryTime) > 24*time.Hour {
+					beyond++
+				}
+			}
+			assert.Positive(t, beyond, "expected a scheduled arrival more than 24h after the query")
+		})
+	}
+}
