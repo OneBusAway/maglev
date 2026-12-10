@@ -58,7 +58,7 @@ Run the checks that apply to your change, and fix any failures:
 | If you changed | Run |
 | --- | --- |
 | Behavior, dependencies, SQL, tests or test data | `make test` (CGO) or `make test-pure` (no C compiler) |
-| Go code | `go vet` with `-tags "sqlite_fts5 sqlite_math_functions"` and again with `-tags purego`, on `./...`. Run `gofmt` on the changed files |
+| Go code | `CGO_ENABLED=1 go vet -tags "sqlite_fts5 sqlite_math_functions" ./...` and `CGO_ENABLED=0 go vet -tags purego ./...`. Run `gofmt` on the changed files |
 | `gtfsdb/query.sql` or `gtfsdb/schema.sql` | `make models`, then the tests |
 | Only documentation, comments, GitHub metadata or CI | Unit tests are not needed. Run the checks that apply, such as workflow validation. If you change a build or test workflow, check that the workflow still runs |
 

@@ -40,8 +40,8 @@ cause is the missing tags, not missing fixtures.
   CGO-only behavior.
 - Add `-count=1` to rerun tests without cached results.
 - `go vet` must pass with both sets of tags:
-  `go vet -tags "sqlite_fts5 sqlite_math_functions" ./...` and
-  `go vet -tags purego ./...`. Run `gofmt -w` on changed files.
+  `CGO_ENABLED=1 go vet -tags "sqlite_fts5 sqlite_math_functions" ./...` and
+  `CGO_ENABLED=0 go vet -tags purego ./...`. Run `gofmt -w` on changed files.
 - Run `make models` to regenerate the sqlc code after you edit
   `gtfsdb/query.sql` or `gtfsdb/schema.sql`.
 - `make check-openapi` compares `testdata/openapi.yml` with the upstream copy
@@ -55,9 +55,10 @@ cause is the missing tags, not missing fixtures.
 - `cmd/api` creates the config, the GTFS manager and the HTTP server, and
   connects them. Routes are registered in `internal/restapi/routes.go`. Each
   handler is a method on `*RestAPI`, which embeds `*app.Application`.
-- Static GTFS data is stored only in SQLite (`gtfsdb/`). Code reads it when
-  needed through the sqlc queries at `api.GtfsManager.GtfsDB.Queries`. It is
-  not cached in memory.
+- Static GTFS data is stored in SQLite (`gtfsdb/`). Code reads it when needed
+  through the sqlc queries at `api.GtfsManager.GtfsDB.Queries`. The manager
+  keeps a few values derived from it in memory, such as the region bounds,
+  and rebuilds them on each static reload.
 - Real-time data is kept in memory in `internal/gtfs`, as a read-only snapshot
   that is rebuilt after each feed update. Code that reads it does not take a
   lock.
@@ -71,8 +72,9 @@ cause is the missing tags, not missing fixtures.
 
 - **IDs**: API IDs join the agency ID and the entity ID as
   `{agencyID}_{codeID}`. The database stores GTFS IDs without the agency
-  prefix. In handlers, read IDs from the path with
-  `api.extractAndValidateAgencyCodeID` (`internal/restapi/id_helpers.go`).
+  prefix. In handlers, read a combined ID from the path with
+  `api.extractAndValidateAgencyCodeID`, and an agency ID, which has no
+  prefix, with `api.extractAndValidateID` (`internal/restapi/id_helpers.go`).
   In other code, use `utils.ExtractAgencyIDAndCodeID` and
   `utils.FormCombinedID`.
 - **Times**: in `stop_times`, arrival and departure times are `int64`
