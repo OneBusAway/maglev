@@ -65,12 +65,10 @@ cause is the missing tags, not missing fixtures.
 - **Nullable columns**: read `sql.Null*` fields with the functions in
   `internal/nulls` (`StringOrEmpty`, `StringOrDefault`, and others). Do not
   read `.String` directly.
-- **Code reuse**: before you write a parser, a validator, a reference
-  builder, or a status or distance calculation, search for an existing
-  helper. Put parsing functions in `internal/utils/api.go`, validation
-  functions in `internal/utils/validation.go`, and code that other packages
-  or handlers can use in a shared file for its category, not in a handler
-  file.
+- **Request parameters**: parse request parameters with the functions in
+  `internal/utils/api.go` and validate them with the functions in
+  `internal/utils/validation.go`. Add new parsing and validation functions to
+  those files, not to a handler file.
 - **Bug fixes**: a bug fix needs a test that fails without the fix and passes
   with it.
 - **sqlc**: do not edit `gtfsdb/db.go`, `models.go` or `query.sql.go` by hand.
