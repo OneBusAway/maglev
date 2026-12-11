@@ -19,6 +19,12 @@ const pickupDropOffNotAvailable int64 = 1
 // scheduleForRouteHandler returns the full schedule for a route on a given date,
 // organized by stop-trip groupings with associated service IDs.
 func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Request) {
+	includeReferences, referenceErrors := ShouldIncludeReferences(r, nil)
+	if len(referenceErrors) > 0 {
+		api.validationErrorResponse(w, r, referenceErrors)
+		return
+	}
+
 	agencyID, routeID, ok := api.extractAndValidateAgencyCodeID(w, r)
 	if !ok {
 		return
@@ -277,66 +283,69 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	references := models.NewEmptyReferences()
-	references.Agencies = append(references.Agencies, agencyModel)
-	references.Routes = utils.MapValues(routeRefs)
 
-	tripIDs := make([]string, 0, len(tripIDsSet))
-	for tid := range tripIDsSet {
-		tripIDs = append(tripIDs, tid)
-	}
+	if includeReferences {
+		references.Agencies = append(references.Agencies, agencyModel)
+		references.Routes = utils.MapValues(routeRefs)
 
-	if len(tripIDs) > 0 {
-		tripRows, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, tripIDs)
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
+		tripIDs := make([]string, 0, len(tripIDsSet))
+		for tid := range tripIDsSet {
+			tripIDs = append(tripIDs, tid)
 		}
 
-		for _, t := range tripRows {
-			combinedTripID := utils.FormCombinedID(agencyID, t.ID)
-			tripRef := models.NewTripReference(
-				combinedTripID,
-				utils.FormCombinedID(agencyID, t.RouteID),
-				utils.FormCombinedID(agencyID, t.ServiceID),
-				nulls.StringOrEmpty(t.TripHeadsign),
-				nulls.StringOrEmpty(t.TripShortName),
-				nulls.DirectionIDString(t.DirectionID),
-				utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
-				utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
-			)
-			references.Trips = append(references.Trips, *tripRef)
-		}
-	}
-
-	uniqueStopIDs := make([]string, 0, len(globalStopIDSet))
-	for sid := range globalStopIDSet {
-		uniqueStopIDs = append(uniqueStopIDs, sid)
-	}
-
-	if len(uniqueStopIDs) > 0 {
-		modelStops, stopRoutes, err := stopModelsByIDs(api, ctx, agencyID, uniqueStopIDs)
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
-		references.Stops = append(references.Stops, modelStops...)
-
-		// Every routeId a stop reference lists must resolve in references.routes.
-		for combinedID, row := range stopRoutes {
-			if _, ok := routeRefs[combinedID]; ok {
-				continue
+		if len(tripIDs) > 0 {
+			tripRows, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, tripIDs)
+			if err != nil {
+				api.serverErrorResponse(w, r, err)
+				return
 			}
-			references.Routes = append(references.Routes, routeReferenceFromStopRow(row))
-			api.appendRouteAgencyReference(ctx, references, row.AgencyID, agencyID)
-		}
-		if err := api.mergeParentStopsIntoReferences(ctx, references, modelStops, agencyID); err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
-	}
 
-	for _, sref := range stopTimesRefs {
-		references.StopTimes = append(references.StopTimes, sref...)
+			for _, t := range tripRows {
+				combinedTripID := utils.FormCombinedID(agencyID, t.ID)
+				tripRef := models.NewTripReference(
+					combinedTripID,
+					utils.FormCombinedID(agencyID, t.RouteID),
+					utils.FormCombinedID(agencyID, t.ServiceID),
+					nulls.StringOrEmpty(t.TripHeadsign),
+					nulls.StringOrEmpty(t.TripShortName),
+					nulls.DirectionIDString(t.DirectionID),
+					utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
+					utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
+				)
+				references.Trips = append(references.Trips, *tripRef)
+			}
+		}
+
+		uniqueStopIDs := make([]string, 0, len(globalStopIDSet))
+		for sid := range globalStopIDSet {
+			uniqueStopIDs = append(uniqueStopIDs, sid)
+		}
+
+		if len(uniqueStopIDs) > 0 {
+			modelStops, stopRoutes, err := stopModelsByIDs(api, ctx, agencyID, uniqueStopIDs)
+			if err != nil {
+				api.serverErrorResponse(w, r, err)
+				return
+			}
+			references.Stops = append(references.Stops, modelStops...)
+
+			// Every routeId a stop reference lists must resolve in references.routes.
+			for combinedID, row := range stopRoutes {
+				if _, ok := routeRefs[combinedID]; ok {
+					continue
+				}
+				references.Routes = append(references.Routes, routeReferenceFromStopRow(row))
+				api.appendRouteAgencyReference(ctx, references, row.AgencyID, agencyID)
+			}
+			if err := api.mergeParentStopsIntoReferences(ctx, references, modelStops, agencyID); err != nil {
+				api.serverErrorResponse(w, r, err)
+				return
+			}
+		}
+
+		for _, sref := range stopTimesRefs {
+			references.StopTimes = append(references.StopTimes, sref...)
+		}
 	}
 
 	entry := models.ScheduleForRouteEntry{
