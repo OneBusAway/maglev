@@ -287,6 +287,31 @@ func TestScheduleForRouteHandler_WithReferences(t *testing.T) {
 	require.NotEmpty(t, model.Data.References.StopTimes)
 }
 
+func TestScheduleForRouteWithoutReferences(t *testing.T) {
+	api := newScheduleForRouteAPI(t)
+	defer api.Shutdown()
+
+	routeID := testdata.Route1.ID
+	url := scheduleForRouteURL(routeID, "2025-06-12") + "&includeReferences=false"
+	resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, url)
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Schedule entry should still be populated
+	entry := model.Data.Entry
+	assert.Equal(t, routeID, entry.RouteID)
+	assert.NotEmpty(t, entry.ServiceIDs)
+	assert.NotEmpty(t, entry.StopTripGroupings)
+
+	// All reference collections should be empty
+	refs := model.Data.References
+	assert.Empty(t, refs.Agencies)
+	assert.Empty(t, refs.Routes)
+	assert.Empty(t, refs.Trips)
+	assert.Empty(t, refs.Stops)
+	assert.Empty(t, refs.StopTimes)
+}
+
 func TestScheduleForRouteHandler_StopRouteIDsResolve(t *testing.T) {
 	api := newScheduleForRouteAPI(t)
 	defer api.Shutdown()
