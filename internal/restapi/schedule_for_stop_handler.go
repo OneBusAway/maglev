@@ -177,6 +177,12 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	firstStopDepartureByTrip, err := api.fetchFirstStopDepartureTimesForExactTrips(ctx, freqMap)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
+
 	// Group schedule data by route -> direction -> slice of stop times, and track
 	// per-direction headsign vote counts, per spec steps 6-7.
 	routeDirectionScheduleMap, routeDirectionFrequencyMap, routeDirectionHeadsignCounts, err := groupScheduleRowsByRouteAndDirection(
@@ -186,6 +192,7 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 			serviceStart:               serviceStart,
 			activeServiceBlockTripsMap: activeServiceBlockTripsMap,
 			freqMap:                    freqMap,
+			firstStopDepartureByTrip:   firstStopDepartureByTrip,
 			logger:                     reqLogger,
 		},
 	)
@@ -386,8 +393,39 @@ type scheduleRowContext struct {
 	// freqMap maps trip ID to its frequency rows: exact_times=0 trips emit
 	// scheduleFrequencies; exact_times=1 trips expand into stop times.
 	freqMap map[string][]gtfsdb.Frequency
+	// firstStopDepartureByTrip maps trip ID to the departure time of its first stop
+	// (by stop_sequence), used as the offset base for exact_times=1 expansion.
+	firstStopDepartureByTrip map[string]int64
 	// logger reports malformed GTFS data; nil in tests.
 	logger *slog.Logger
+}
+
+// fetchFirstStopDepartureTimesForExactTrips returns the first stop's
+// departure_time (nanoseconds since midnight) for each trip in freqMap that has
+// at least one exact_times=1 frequency entry.
+func (api *RestAPI) fetchFirstStopDepartureTimesForExactTrips(ctx context.Context, freqMap map[string][]gtfsdb.Frequency) (map[string]int64, error) {
+	var exactTripIDs []string
+	for tripID, freqs := range freqMap {
+		for _, freq := range freqs {
+			if freq.ExactTimes != 0 {
+				exactTripIDs = append(exactTripIDs, tripID)
+				break
+			}
+		}
+	}
+	if len(exactTripIDs) == 0 {
+		return nil, nil
+	}
+
+	rows, err := utils.QueryInBatches(ctx, exactTripIDs, api.GtfsManager.GtfsDB.Queries.GetFirstStopDepartureTimesForTrips)
+	if err != nil {
+		return nil, err
+	}
+	firstDepartures := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		firstDepartures[row.TripID] = row.DepartureTime
+	}
+	return firstDepartures, nil
 }
 
 // routeDirection keys per-route, per-direction output buckets.
@@ -570,9 +608,13 @@ func expandExactTimesStopTimes(row gtfsdb.GetScheduleForStopOnDateRow, freq gtfs
 		return nil
 	}
 
-	// First stop time of the trip, falling back to this row's arrival.
+	// Offset from the template's first stop departure time (GTFS frequencies
+	// start_time anchors the first stop's departure), falling back to min
+	// arrival or this row's arrival when first-stop departure is unavailable.
 	var firstStopTime int64
-	if row.MinArrivalTime.Valid {
+	if firstDep, ok := rowCtx.firstStopDepartureByTrip[row.TripID]; ok {
+		firstStopTime = firstDep
+	} else if row.MinArrivalTime.Valid {
 		firstStopTime = row.MinArrivalTime.Int64
 	} else {
 		firstStopTime = row.ArrivalTime

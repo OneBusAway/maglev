@@ -1368,6 +1368,16 @@ SELECT trip_id, stop_id FROM stop_times
 WHERE trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY trip_id ASC, stop_sequence ASC;
 
+-- name: GetFirstStopDepartureTimesForTrips :many
+SELECT st.trip_id, st.departure_time
+FROM stop_times st
+WHERE st.trip_id IN (sqlc.slice('trip_ids'))
+  AND st.stop_sequence = (
+      SELECT MIN(st2.stop_sequence)
+      FROM stop_times st2
+      WHERE st2.trip_id = st.trip_id
+  );
+
 -- name: GetTripsByBlockIDs :many
 SELECT
     t.id,

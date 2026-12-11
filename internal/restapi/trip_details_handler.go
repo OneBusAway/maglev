@@ -255,7 +255,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	// that date. Per the wiki spec: "serviceDate is provided but no
 	// block instance exists for that service date → HTTP 404".
 	if params.ServiceDate != nil {
-		serviceActive, svcErr := api.serviceActiveOn(ctx, trip.ServiceID, serviceDate)
+		serviceActive, svcErr := api.serviceActiveOn(ctx, trip.ServiceID, date)
 		if svcErr != nil {
 			api.serverErrorResponse(w, r, svcErr)
 			return
@@ -306,7 +306,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 			// The serviceDate check above already returned 404 unless the
 			// trip's service runs that day.
 			serviceConfirmed := params.ServiceDate != nil
-			scheduled, schedErr := api.tripScheduledToRunAt(ctx, trip, freqRows, serviceDate, currentTime.Sub(serviceStart), serviceConfirmed)
+			scheduled, schedErr := api.tripScheduledToRunAt(ctx, trip, freqRows, date, currentTime.Sub(serviceStart), serviceConfirmed)
 			if schedErr != nil {
 				api.serverErrorResponse(w, r, schedErr)
 				return
@@ -424,8 +424,8 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.
-func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, serviceDate time.Time) (bool, error) {
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
+func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, serviceDate servicedate.Date) (bool, error) {
+	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.String())
 	if err != nil {
 		return false, err
 	}
@@ -436,7 +436,7 @@ func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, servi
 // scheduleOffset after the start of serviceDate: scheduleOffset falls within
 // its scheduled span and its service runs that day. serviceConfirmed skips the
 // calendar query when the caller has already checked the service.
-func (api *RestAPI) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, serviceDate time.Time, scheduleOffset time.Duration, serviceConfirmed bool) (bool, error) {
+func (api *RestAPI) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, serviceDate servicedate.Date, scheduleOffset time.Duration, serviceConfirmed bool) (bool, error) {
 	if !tripSpanCovers(trip, freqs, scheduleOffset) {
 		return false, nil
 	}
