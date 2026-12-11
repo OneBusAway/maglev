@@ -209,9 +209,9 @@ func TestArrivalsAndDeparturesForStopHandlerEndToEnd(t *testing.T) {
 // includeReferences=false returns the entry data with empty reference arrays,
 // matching the wiki's intended behavior for the list endpoint.
 func TestArrivalsAndDeparturesForStopHandlerExcludesReferences(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
-	defer cleanup()
-	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+	api := createTestApi(t)
+	api.Clock = clock.NewMockClock(arrivalsTestClock)
+	defer api.Shutdown()
 
 	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
 		arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
@@ -234,8 +234,8 @@ func TestArrivalsAndDeparturesForStopHandlerExcludesReferences(t *testing.T) {
 }
 
 func TestArrivalsAndDeparturesForStopHandlerRejectsInvalidIncludeReferences(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(arrivalsTestClock))
-	defer cleanup()
+	api := createTestApi(t)
+	defer api.Shutdown()
 
 	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
 		arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{"includeReferences": {"notabool"}}))
