@@ -235,7 +235,10 @@ func databaseFile(dataPath string) (string, bool) {
 	}
 	path := uri.Path
 	if path == "" {
-		path = uri.Opaque
+		path, err = url.PathUnescape(uri.Opaque)
+		if err != nil {
+			return "", false
+		}
 	}
 	inMemory := path == "" || path == sqliteMemoryDatabase || uri.Query().Get("mode") == "memory"
 	return path, !inMemory

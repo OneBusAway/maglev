@@ -169,6 +169,9 @@ func TestNewDownloadLocation(t *testing.T) {
 		{"relative database file", "gtfs.db", downloadLocation{".", "gtfs-static-gtfs.db-"}},
 		{"database URI", "file:/data/gtfs.db?cache=shared", downloadLocation{"/data", "gtfs-static-gtfs.db-"}},
 		{"relative database URI", "file:data/gtfs.db", downloadLocation{"data", "gtfs-static-gtfs.db-"}},
+		{"escaped relative database URI", "file:transit%20data/feed.db?cache=private", downloadLocation{"transit data", "gtfs-static-feed.db-"}},
+		{"literal plus and escaped percent in relative URI", "file:a+b/feed%2520.db", downloadLocation{"a+b", "gtfs-static-feed%20.db-"}},
+		{"invalid escape in relative URI", "file:transit%2Gdata/feed.db", inMemory},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
