@@ -110,7 +110,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		if first == "" || last == "" || targetDate < first || targetDate > last {
 			text = "ServiceDateOutOfRange"
 		}
-		return buildNoServiceResponse(agencyID, routeID, scheduleDate, agencyModel, routeModel, text, api.Clock), nil
+		return buildNoServiceResponse(agencyID, routeID, scheduleDate, agencyModel, routeModel, text, includeReferences, api.Clock), nil
 	}
 
 	if len(serviceIDs) == 0 {
@@ -362,12 +362,14 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 // the body uses code 200 — the route exists and the request succeeded, the schedule is
 // simply empty — while the text carries the reason ("ServiceDateOutOfRange" or
 // "NoServiceThatDay"). The body includes the route ID, schedule date, empty serviceIds
-// and stopTripGroupings arrays, plus agency and route references.
-func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agencyModel models.AgencyReference, routeModel models.Route, text string, clk clock.Clock) models.ResponseModel {
+// and stopTripGroupings arrays, plus agency and route references when enabled.
+func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agencyModel models.AgencyReference, routeModel models.Route, text string, includeReferences bool, clk clock.Clock) models.ResponseModel {
 	refs := models.NewEmptyReferences()
-	refs.Agencies = append(refs.Agencies, agencyModel)
-	refs.Routes = append(refs.Routes, routeModel)
-	refs.Normalize()
+	if includeReferences {
+		refs.Agencies = append(refs.Agencies, agencyModel)
+		refs.Routes = append(refs.Routes, routeModel)
+		refs.Normalize()
+	}
 	entry := models.ScheduleForRouteEntry{
 		RouteID:           utils.FormCombinedID(agencyID, routeID),
 		ScheduleDate:      scheduleDate,
