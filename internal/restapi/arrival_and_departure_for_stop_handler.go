@@ -254,7 +254,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	serviceDate := servicedate.FromInstant(*params.ServiceDate, loc)
 	serviceMidnight := serviceDate.Midnight(loc)
-	active, err := api.serviceActiveOn(ctx, trip.ServiceID, serviceMidnight)
+	active, err := api.serviceActiveOn(ctx, trip.ServiceID, serviceDate)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
