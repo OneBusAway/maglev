@@ -560,6 +560,7 @@ func loadRealtimeData(ctx context.Context, source string, headers map[string]str
 type feedUpdateResult struct {
 	DataUpdated     bool
 	PollSucceeded   bool
+	ContextCanceled bool
 	SubFeedFetches  map[string]bool
 	DataUpdateTimes map[string]time.Time
 }
@@ -590,7 +591,11 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 
 // updateFeedRealtimeWithStatus fetches and processes realtime data for a single
 // feed, returning data application and polling health independently.
-func (manager *Manager) updateFeedRealtimeWithStatus(ctx context.Context, feedCfg RTFeedConfig) feedUpdateResult {
+func (manager *Manager) updateFeedRealtimeWithStatus(ctx context.Context, feedCfg RTFeedConfig) (result feedUpdateResult) {
+	defer func() {
+		result.ContextCanceled = errors.Is(ctx.Err(), context.Canceled)
+	}()
+
 	logger := logging.ForComponent(ctx, "gtfs_realtime")
 	feedID := feedCfg.ID
 
@@ -663,7 +668,7 @@ func (manager *Manager) updateFeedRealtimeWithStatus(ctx context.Context, feedCf
 			break
 		}
 	}
-	result := feedUpdateResult{
+	result = feedUpdateResult{
 		PollSucceeded:   allFetchesSucceeded,
 		SubFeedFetches:  subFeedFetches,
 		DataUpdateTimes: make(map[string]time.Time, 3),
@@ -1795,16 +1800,14 @@ func (manager *Manager) recordFeedPollMetrics(feedID string, duration time.Durat
 
 	manager.Metrics.FeedFetchDuration.WithLabelValues(feedID).Observe(duration.Seconds())
 	manager.Metrics.FeedLastPollTime.WithLabelValues(feedID).Set(float64(completedAt.Unix()))
-	if result.DataUpdated {
-		manager.Metrics.FeedLastSuccessfulFetchTime.WithLabelValues(feedID).Set(float64(completedAt.Unix()))
-	}
-	if !result.PollSucceeded {
+
+	if !result.ContextCanceled && !result.PollSucceeded {
 		manager.Metrics.FeedPollErrorsTotal.WithLabelValues(feedID).Inc()
 	}
 	for subFeed, succeeded := range result.SubFeedFetches {
 		if succeeded {
 			manager.Metrics.FeedSubFeedLastSuccessfulFetchTime.WithLabelValues(feedID, subFeed).Set(float64(completedAt.Unix()))
-		} else {
+		} else if !result.ContextCanceled {
 			manager.Metrics.FeedSubFeedPollErrorsTotal.WithLabelValues(feedID, subFeed).Inc()
 		}
 	}

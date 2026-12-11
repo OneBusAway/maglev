@@ -57,6 +57,47 @@ func TestRecordFeedPollMetrics_SeparatesFreshnessFromFailures(t *testing.T) {
 	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedLastDataUpdateTime.WithLabelValues("unchanged", "trip_updates")))
 }
 
+func TestUpdateFeedRealtime_CanceledPollDoesNotIncrementErrorMetrics(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	appMetrics := metrics.New()
+	manager := newTestManager()
+	manager.Metrics = appMetrics
+	completedAt := time.Now()
+
+	// Shutdown cancellation should not be counted as a feed or sub-feed error.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledResult := manager.updateFeedRealtimeWithStatus(canceledCtx, RTFeedConfig{
+		ID:             "canceled-feed",
+		TripUpdatesURL: server.URL,
+	})
+	require.True(t, canceledResult.ContextCanceled)
+	require.False(t, canceledResult.PollSucceeded)
+	manager.recordFeedPollMetrics("canceled-feed", time.Second, completedAt, canceledResult)
+
+	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedPollErrorsTotal.WithLabelValues("canceled-feed")))
+	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedSubFeedPollErrorsTotal.WithLabelValues("canceled-feed", "trip_updates")))
+	assert.Equal(t, float64(completedAt.Unix()), testutil.ToFloat64(appMetrics.FeedLastPollTime.WithLabelValues("canceled-feed")))
+
+	// A deadline timeout is still a polling failure and must be counted.
+	deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer deadlineCancel()
+	deadlineResult := manager.updateFeedRealtimeWithStatus(deadlineCtx, RTFeedConfig{
+		ID:             "deadline-feed",
+		TripUpdatesURL: server.URL,
+	})
+	require.False(t, deadlineResult.ContextCanceled)
+	require.False(t, deadlineResult.PollSucceeded)
+	manager.recordFeedPollMetrics("deadline-feed", time.Second, completedAt, deadlineResult)
+
+	assert.Equal(t, float64(1), testutil.ToFloat64(appMetrics.FeedPollErrorsTotal.WithLabelValues("deadline-feed")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(appMetrics.FeedSubFeedPollErrorsTotal.WithLabelValues("deadline-feed", "trip_updates")))
+}
+
 func TestAdvanceFeedSourceTimestamp(t *testing.T) {
 	feedID := "feed-a"
 	first := time.Unix(1_800_000_000, 0)
