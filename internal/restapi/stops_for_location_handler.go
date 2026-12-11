@@ -195,6 +195,13 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 		isLimitExceeded = true
 	}
 
+	// Spec Extension 5a: when the active-service filter leaves nothing, the response
+	// is an empty list with limitExceeded false. The flag above comes from the
+	// geospatial query, which caps its candidates before that filter runs.
+	if len(results) == 0 {
+		isLimitExceeded = false
+	}
+
 	// Spec: results are ordered lexicographically by combined stop ID.
 	slices.SortStableFunc(results, func(a, b models.Stop) int {
 		return cmp.Compare(a.ID, b.ID)
