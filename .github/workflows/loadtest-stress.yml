@@ -3,6 +3,20 @@ name: Performance Stress Test (Nightly)
 on:
   push:
     branches: [main]
+    # Keep the template in CI: cmd/prtemplatecheck tests read it.
+    paths:
+      - '**'
+      - '!**.md'
+      - '!README.markdown'
+      - '!LICENSE'
+      - '!docs/**'
+      - '!.claude/**'
+      - '!.agents/**'
+      - '!.codex/**'
+      - '!.cursor/**'
+      - '!.pi/**'
+      - '!.gemini/**'
+      - '.github/pull_request_template.md'
   pull_request:
     paths:
       - '.github/workflows/loadtest-stress.yml'
