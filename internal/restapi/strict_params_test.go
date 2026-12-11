@@ -28,6 +28,7 @@ func TestStrictIncludeReferencesAcrossHandlers(t *testing.T) {
 		"stops-for-location", "routes-for-agency/unknown", "search/route", "agencies-with-coverage",
 		"search/stop", "trip-details/1_any", "trip/1_any", "stops-for-route/1_any", "stop/1_any",
 		"routes-for-location", "trip-for-vehicle/1_any", "trips-for-route/1_any",
+		"stops-for-agency/1",
 	}
 	for _, endpoint := range endpoints {
 		for _, value := range []string{"1", "0", "t", "f", "garbage", " true "} {
