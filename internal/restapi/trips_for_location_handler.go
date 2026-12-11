@@ -1225,16 +1225,17 @@ func (rb *referenceBuilder) enrichTripsData() error {
 
 func (rb *referenceBuilder) createTrip(trip gtfsdb.Trip) models.Trip {
 	return models.Trip{
-		ID:            trip.ID,
-		RouteID:       trip.RouteID,
-		ServiceID:     trip.ServiceID,
-		TripHeadsign:  nulls.StringOrEmpty(trip.TripHeadsign),
-		TripShortName: nulls.StringOrEmpty(trip.TripShortName),
-		DirectionID:   nulls.DirectionIDString(trip.DirectionID),
-		BlockID:       nulls.StringOrEmpty(trip.BlockID),
-		ShapeID:       nulls.StringOrEmpty(trip.ShapeID),
-		PeakOffPeak:   0,
-		TimeZone:      "",
+		ID:                   trip.ID,
+		RouteID:              trip.RouteID,
+		ServiceID:            trip.ServiceID,
+		TripHeadsign:         nulls.StringOrEmpty(trip.TripHeadsign),
+		TripShortName:        nulls.StringOrEmpty(trip.TripShortName),
+		DirectionID:          nulls.DirectionIDString(trip.DirectionID),
+		BlockID:              nulls.StringOrEmpty(trip.BlockID),
+		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
+		PeakOffPeak:          0,
+		TimeZone:             "",
+		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
 	}
 }
 
@@ -1314,16 +1315,17 @@ func (rb *referenceBuilder) buildTripReferences() error {
 
 func (rb *referenceBuilder) createTripReference(trip models.Trip, currentAgency string) models.Trip {
 	return models.Trip{
-		ID:            utils.FormCombinedID(currentAgency, trip.ID),
-		RouteID:       utils.FormCombinedID(currentAgency, trip.RouteID),
-		ServiceID:     utils.FormCombinedID(currentAgency, trip.ServiceID),
-		TripHeadsign:  trip.TripHeadsign,
-		TripShortName: trip.TripShortName,
-		DirectionID:   trip.DirectionID,
-		BlockID:       utils.FormBlockID(currentAgency, trip.BlockID, trip.ID),
-		ShapeID:       utils.FormCombinedID(currentAgency, trip.ShapeID),
-		PeakOffPeak:   0,
-		TimeZone:      "",
+		ID:                   utils.FormCombinedID(currentAgency, trip.ID),
+		RouteID:              utils.FormCombinedID(currentAgency, trip.RouteID),
+		ServiceID:            utils.FormCombinedID(currentAgency, trip.ServiceID),
+		TripHeadsign:         trip.TripHeadsign,
+		TripShortName:        trip.TripShortName,
+		DirectionID:          trip.DirectionID,
+		BlockID:              utils.FormBlockID(currentAgency, trip.BlockID, trip.ID),
+		ShapeID:              utils.FormCombinedID(currentAgency, trip.ShapeID),
+		PeakOffPeak:          0,
+		TimeZone:             "",
+		WheelchairAccessible: trip.WheelchairAccessible,
 	}
 }
 

@@ -224,6 +224,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 			utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 		)
+		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 
