@@ -902,16 +902,10 @@ func (manager *Manager) updateFeedRealtimeWithStatus(ctx context.Context, feedCf
 		}
 	}
 
-	pollSucceeded := hasURLs &&
-		(feedCfg.TripUpdatesURL == "" || tripsUpdated) &&
-		(feedCfg.VehiclePositionsURL == "" || (vehicleData != nil && vehicleErr == nil)) &&
-		(feedCfg.ServiceAlertsURL == "" || alertsUpdated)
-
 	if !hasURLs {
 		hasNewData = false
 	}
 	result.DataUpdated = hasNewData
-	result.PollSucceeded = pollSucceeded
 
 	// A stale vehicle skip already logged skipping_stale_vehicle_realtime_feed.
 	// Do not also report that as a failed update when nothing else failed.
@@ -945,7 +939,7 @@ func (manager *Manager) updateFeedRealtimeWithStatus(ctx context.Context, feedCf
 			// vehicle_positions_success false. That skip is not a fetch error.
 			logger.Warn("realtime feed partially updated",
 				slog.String("feed", feedID),
-				slog.Bool("poll_succeeded", pollSucceeded),
+				slog.Bool("poll_succeeded", result.PollSucceeded),
 				slog.Bool("trip_updates_configured", feedCfg.TripUpdatesURL != ""),
 				slog.Bool("trip_updates_success", tripsUpdated),
 				slog.Bool("vehicle_positions_configured", feedCfg.VehiclePositionsURL != ""),
@@ -957,7 +951,7 @@ func (manager *Manager) updateFeedRealtimeWithStatus(ctx context.Context, feedCf
 	} else if !skippedStaleVehiclesOnly {
 		logger.Error("realtime feed update failed",
 			slog.String("feed", feedID),
-			slog.Bool("poll_succeeded", pollSucceeded),
+			slog.Bool("poll_succeeded", result.PollSucceeded),
 			slog.Bool("trip_updates_configured", feedCfg.TripUpdatesURL != ""),
 			slog.Bool("trip_updates_error", tripErr != nil),
 			slog.Bool("vehicle_positions_configured", feedCfg.VehiclePositionsURL != ""),
