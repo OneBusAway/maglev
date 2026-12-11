@@ -81,10 +81,11 @@ OR REPLACE INTO stops (
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 )
 VALUES
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: CreateCalendar :one
 INSERT
@@ -331,7 +332,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -356,7 +358,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -383,7 +386,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stops
     JOIN stop_times ON stops.id = stop_times.stop_id
@@ -800,7 +804,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stop_times
     JOIN trips ON stop_times.trip_id = trips.id

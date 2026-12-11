@@ -157,6 +157,7 @@ type Stop struct {
 	PlatformCode       sql.NullString
 	Direction          sql.NullString
 	ParentStation      sql.NullString
+	TtsStopName        sql.NullString
 }
 
 type StopAgency struct {
