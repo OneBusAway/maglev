@@ -316,7 +316,7 @@ func TestPositionAndOrientationAtDistance_Antimeridian(t *testing.T) {
 				{Latitude: -16.8, Longitude: tt.fromLon},
 				{Latitude: -16.8, Longitude: tt.toLon},
 			}
-			cumulative := preCalculateCumulativeDistances(shape)
+			cumulative := utils.CumulativeShapeDistances(shape)
 			for _, sample := range []struct {
 				name    string
 				ratio   float64
@@ -685,9 +685,9 @@ func TestLoadBlockShapes_OmitsShapelessTrip(t *testing.T) {
 	shapes := api.loadBlockShapes(ctx, []blockTripRef{{id: "shaped", shapeID: "shape"}, {id: "shapeless"}})
 
 	require.Contains(t, shapes, "shaped")
-	assert.Len(t, shapes["shaped"].points, 2)
-	assert.Len(t, shapes["shaped"].cumDistances, 2)
-	assert.Greater(t, shapes["shaped"].totalDist, 0.0)
+	assert.Len(t, shapes["shaped"].Points, 2)
+	assert.Len(t, shapes["shaped"].CumulativeDistances, 2)
+	assert.Greater(t, shapes["shaped"].TotalDistance, 0.0)
 	assert.NotContains(t, shapes, "shapeless")
 }
 
@@ -1081,7 +1081,7 @@ func TestProjectStopsInSequence_FindsCloserMatchAfterSparseDetour(t *testing.T) 
 	}
 	const stopID = "detour_stop"
 	stops := map[string]gtfsdb.Stop{stopID: {ID: stopID, Lat: 0, Lon: 0}}
-	cumulativeDistances := preCalculateCumulativeDistances(shape)
+	cumulativeDistances := utils.CumulativeShapeDistances(shape)
 
 	distances := projectStopsInSequence([]string{stopID}, stops, shape, cumulativeDistances)
 
@@ -1092,7 +1092,7 @@ func TestProjectStopsInSequence_FindsCloserMatchAfterSparseDetour(t *testing.T) 
 func TestProjectStopsInSequence_KeepsStopsOnOutboundLeg(t *testing.T) {
 	shape, stops := outAndBackProjectionFixture()
 
-	distances := projectStopsInSequence([]string{"A", "B"}, stops, shape, preCalculateCumulativeDistances(shape))
+	distances := projectStopsInSequence([]string{"A", "B"}, stops, shape, utils.CumulativeShapeDistances(shape))
 
 	require.Len(t, distances, 2)
 	assert.InDelta(t, 222.4, distances[0], 0.5)
@@ -1125,7 +1125,7 @@ func TestProjectStopsInSequence_HandlesRepeatedVerticesAndMissingStops(t *testin
 		"A": {Lon: 0.001},
 		"B": {Lon: 0.002},
 	}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 
 	distances := projectStopsInSequence([]string{"A", "missing", "A", "B"}, stops, shape, cumulative)
 
@@ -1150,7 +1150,7 @@ func TestProjectStopsInSequence_ProjectsAllStopsGeometrically(t *testing.T) {
 		{Latitude: 0.0, Longitude: 0.00075},
 		{Latitude: 0.0, Longitude: 0.00100},
 	}
-	cumDist := preCalculateCumulativeDistances(shape)
+	cumDist := utils.CumulativeShapeDistances(shape)
 	totalDist := cumDist[len(cumDist)-1]
 
 	// Feed publishes bogus shape_dist_traveled values (arbitrary unit,
@@ -1209,7 +1209,7 @@ func TestProjectStopsInSequence_LoopRouteRevisitsSameCoords(t *testing.T) {
 		{Latitude: 0.0, Longitude: 0.0001},
 		{Latitude: 0.0, Longitude: 0.0},
 	}
-	cumDist := preCalculateCumulativeDistances(shape)
+	cumDist := utils.CumulativeShapeDistances(shape)
 	require.Len(t, cumDist, 5)
 	require.Greater(t, cumDist[len(cumDist)-1], 0.0, "shape must have non-zero total distance")
 
@@ -1246,7 +1246,7 @@ func TestProjectStopsInSequence_LoopRouteRevisitsSameCoords(t *testing.T) {
 func BenchmarkProjectStopsInSequence(b *testing.B) {
 	b.Run("OutAndBack", func(b *testing.B) {
 		shape, stops := outAndBackProjectionFixture()
-		benchmarkStopProjection(b, []string{"A", "B"}, stops, shape, preCalculateCumulativeDistances(shape))
+		benchmarkStopProjection(b, []string{"A", "B"}, stops, shape, utils.CumulativeShapeDistances(shape))
 	})
 
 	api := createTestApi(b)
@@ -1771,7 +1771,7 @@ func TestProjectionKeepsReversedStopsNearTheirPositions(t *testing.T) {
 		{{Longitude: 0}, {Longitude: .01}},
 		{{Longitude: 0}, {Longitude: .005}, {Longitude: .005}, {Longitude: .01}},
 	} {
-		d := projectStopsInSequence([]string{"A", "B", "C"}, stops, shape, preCalculateCumulativeDistances(shape))
+		d := projectStopsInSequence([]string{"A", "B", "C"}, stops, shape, utils.CumulativeShapeDistances(shape))
 		for _, distance := range d {
 			require.InDelta(t, 550, distance, 25)
 		}
@@ -1802,7 +1802,7 @@ func TestProjectionLaterCloseParallelPass(t *testing.T) {
 	stops := map[string]gtfsdb.Stop{
 		"A": {Lon: .002}, "B": {Lon: .004}, "C": {Lon: .006}, "D": {Lon: .008},
 	}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	distances := projectStopsInSequence([]string{"A", "B", "C", "D"}, stops, shape, cumulative)
 	for i, distance := range distances {
 		require.InDelta(t, cumulative[4*segmentsPerLeg]+utils.Distance(0, -.01, 0, .002*float64(i+1)), distance, .01)
@@ -1817,12 +1817,12 @@ func TestProjectionAtAntimeridian(t *testing.T) {
 			{Latitude: .001, Longitude: 179.990},
 		}
 		stops := map[string]gtfsdb.Stop{"A": {Lon: -179.999}}
-		distances := projectStopsInSequence([]string{"A"}, stops, shape, preCalculateCumulativeDistances(shape))
+		distances := projectStopsInSequence([]string{"A"}, stops, shape, utils.CumulativeShapeDistances(shape))
 		require.Equal(t, []float64{0}, distances)
 	})
 	t.Run("stop on a crossing segment", func(t *testing.T) {
 		shape := []gtfs.ShapePoint{{Longitude: 179.999}, {Longitude: -179.997}}
-		cumulative := preCalculateCumulativeDistances(shape)
+		cumulative := utils.CumulativeShapeDistances(shape)
 		stop := gtfsdb.Stop{Lon: -179.999}
 		distances := projectStopsInSequence([]string{"A"}, map[string]gtfsdb.Stop{"A": stop}, shape, cumulative)
 		require.InDelta(t, cumulative[1]/2, distances[0], .001)
@@ -1844,7 +1844,7 @@ func TestBoundedProjectionMatchesFullScan(t *testing.T) {
 		}
 		matcher := stopProjectionMatcher{
 			shape:      shape,
-			cumulative: preCalculateCumulativeDistances(shape),
+			cumulative: utils.CumulativeShapeDistances(shape),
 			boxes:      projectionBounds(shape, 12),
 		}
 		hits := 0
@@ -1881,7 +1881,7 @@ func TestProjectionSeparatesConsecutiveVisitsToSameStop(t *testing.T) {
 		{Latitude: .0006, Longitude: 128.0 / 65536},
 		{Longitude: stopLongitude},
 	}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	stops := map[string]gtfsdb.Stop{
 		"A": {Lon: stopLongitude},
 		"B": {Lat: shape[2].Latitude, Lon: shape[2].Longitude},
@@ -1908,13 +1908,13 @@ func TestProjectionSeparatesConsecutiveVisitsToSameStop(t *testing.T) {
 func TestProjectionOrdersShuttleStops(t *testing.T) {
 	t.Run("all stops can use a closest match", func(t *testing.T) {
 		shape, ids, stops := shuttleProjectionFixture(7, 6)
-		cumulative := preCalculateCumulativeDistances(shape)
+		cumulative := utils.CumulativeShapeDistances(shape)
 		distances := projectStopsInSequence(ids, stops, shape, cumulative)
 		require.InDeltaSlice(t, cumulative[1:], distances, .001)
 	})
 	t.Run("one traversal is missing", func(t *testing.T) {
 		shape, ids, stops := shuttleProjectionFixture(6, 6)
-		cumulative := preCalculateCumulativeDistances(shape)
+		cumulative := utils.CumulativeShapeDistances(shape)
 		distances := projectStopsInSequence(ids, stops, shape, cumulative)
 		require.True(t, slices.IsSorted(distances))
 		var cost float64
@@ -1927,7 +1927,7 @@ func TestProjectionOrdersShuttleStops(t *testing.T) {
 	t.Run("off-shape conflict shares the midpoint", func(t *testing.T) {
 		shape, ids, stops := shuttleProjectionFixture(6, 6)
 		offsetShuttleStops(stops)
-		cumulative := preCalculateCumulativeDistances(shape)
+		cumulative := utils.CumulativeShapeDistances(shape)
 		positions := projectStopsInSequence(ids, stops, shape, cumulative)
 		require.True(t, slices.IsSorted(positions))
 		var cost float64
@@ -1978,7 +1978,7 @@ func BenchmarkStopProjectionRepeatedTraversals(b *testing.B) {
 			if scenario.name == "OrderConflict" {
 				offsetShuttleStops(stops)
 			}
-			benchmarkStopProjection(b, ids, stops, shape, preCalculateCumulativeDistances(shape))
+			benchmarkStopProjection(b, ids, stops, shape, utils.CumulativeShapeDistances(shape))
 		})
 	}
 }
@@ -2005,7 +2005,7 @@ func BenchmarkStopProjectionLarge(b *testing.B) {
 			if scenario == "OrderConflict" {
 				ids[50], ids[51] = ids[51], ids[50]
 			}
-			benchmarkStopProjection(b, ids, stops, shape, preCalculateCumulativeDistances(shape))
+			benchmarkStopProjection(b, ids, stops, shape, utils.CumulativeShapeDistances(shape))
 		})
 	}
 }
@@ -2050,7 +2050,7 @@ func TestBlockProjectionReuseSeparatesStopPatternsAndShapes(t *testing.T) {
 func TestProjectionCanMoveEarlierStopsBack(t *testing.T) {
 	const unit = 1.0 / 512
 	shape := []gtfs.ShapePoint{{Longitude: 0}, {Longitude: 8 * unit}}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	stops := map[string]gtfsdb.Stop{
 		"A": {Lon: 4 * unit}, "B": {Lon: 2 * unit}, "C": {Lon: unit},
 	}
@@ -2066,7 +2066,7 @@ func TestProjectionKeepsCloserHighLatitudeVertex(t *testing.T) {
 		{Latitude: 80},
 		{Latitude: 80.01, Longitude: -.01},
 	}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	stop := gtfsdb.Stop{Lat: 80.001, Lon: -.01}
 	distances := projectStopsInSequence([]string{"A"}, map[string]gtfsdb.Stop{"A": stop}, shape, cumulative)
 	position, _ := positionAndOrientationAtDistance(shape, cumulative, distances[0])
@@ -2076,7 +2076,7 @@ func TestProjectionKeepsCloserHighLatitudeVertex(t *testing.T) {
 
 func TestProjectionFindsSharedInteriorMinimum(t *testing.T) {
 	shape := []gtfs.ShapePoint{{Longitude: 0}, {Longitude: .01}}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	stops := map[string]gtfsdb.Stop{
 		"A": {Lat: .001, Lon: .006}, "B": {Lat: .001, Lon: .004},
 	}
@@ -2094,7 +2094,7 @@ func TestOrderedProjectionBeatsGridSearch(t *testing.T) {
 		{Latitude: 45}, {Latitude: 45.003, Longitude: .008},
 		{Latitude: 45.002, Longitude: -.002}, {Latitude: 45.005, Longitude: .01},
 	}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	const samples = 300
 	for trial := range 80 {
 		ids := []string{"A", "B", "C", "D", "E"}
@@ -2165,7 +2165,7 @@ func TestScheduledBlockSnapshot_ScheduledPositionWithoutShape(t *testing.T) {
 
 func TestRepeatedVisitsUseEarlierEquivalentPass(t *testing.T) {
 	shape := []gtfs.ShapePoint{{Longitude: .45e-6 / metresPerDegree}, {Longitude: .002}, {}}
-	cumulative := preCalculateCumulativeDistances(shape)
+	cumulative := utils.CumulativeShapeDistances(shape)
 	distances := projectStopsInSequence([]string{"A", "A"}, map[string]gtfsdb.Stop{"A": {}}, shape, cumulative)
 	require.Equal(t, []float64{0, cumulative[2]}, distances)
 }
