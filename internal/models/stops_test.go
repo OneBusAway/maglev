@@ -126,3 +126,37 @@ func TestStopsResponseWithEmptyList(t *testing.T) {
 	assert.Empty(t, unmarshaledResponse.List)
 	assert.True(t, unmarshaledResponse.OutOfRange)
 }
+
+func TestStopTTSStopNameJSON(t *testing.T) {
+	t.Run("includes ttsStopName when set", func(t *testing.T) {
+		stop := Stop{
+			ID:          "agency_s1",
+			Name:        "2nd Av & Main St",
+			TTSStopName: "Second Avenue and Main Street",
+		}
+
+		jsonData, err := json.Marshal(stop)
+		assert.NoError(t, err)
+
+		var raw map[string]any
+		err = json.Unmarshal(jsonData, &raw)
+		assert.NoError(t, err)
+		assert.Equal(t, "Second Avenue and Main Street", raw["ttsStopName"])
+	})
+
+	t.Run("omits ttsStopName when empty", func(t *testing.T) {
+		stop := Stop{
+			ID:   "agency_s2",
+			Name: "3rd Ave",
+		}
+
+		jsonData, err := json.Marshal(stop)
+		assert.NoError(t, err)
+
+		var raw map[string]any
+		err = json.Unmarshal(jsonData, &raw)
+		assert.NoError(t, err)
+		_, exists := raw["ttsStopName"]
+		assert.False(t, exists)
+	})
+}

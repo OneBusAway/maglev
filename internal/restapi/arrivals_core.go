@@ -1457,6 +1457,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
+			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			StaticRouteIDs:     staticRouteIDs,
 		}
