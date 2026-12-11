@@ -3207,7 +3207,7 @@ func TestTripsForRouteHandler_ScheduleFrequencyMatchesActiveWindow(t *testing.T)
 			break
 		}
 	}
-	fmt.Print(model.Data.List)
+
 	require.NotNil(t, matched, "expected frequency trip %q in response", freqTwoWindowTripID)
 	require.NotNil(t, matched.Frequency, "expected entry frequency to be populated")
 	require.NotNil(t, matched.Schedule, "expected trip schedule to be included")
