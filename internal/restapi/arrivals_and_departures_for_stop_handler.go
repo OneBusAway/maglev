@@ -14,12 +14,13 @@ import (
 
 // Define params structure for the plural handler
 type ArrivalsStopParams struct {
-	After           time.Duration
-	Before          time.Duration
-	FrequencyBefore time.Duration
-	FrequencyAfter  time.Duration
-	Time            time.Time
-	TimeParam       string
+	After             time.Duration
+	Before            time.Duration
+	FrequencyBefore   time.Duration
+	FrequencyAfter    time.Duration
+	Time              time.Time
+	TimeParam         string
+	IncludeReferences bool
 }
 
 // parseArrivalsAndDeparturesParams parses and validates parameters.
@@ -30,11 +31,12 @@ func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsS
 	const maxAfter = 24 * time.Hour
 
 	params := ArrivalsStopParams{
-		After:           35 * time.Minute, // Default
-		Before:          5 * time.Minute,  // Default
-		FrequencyBefore: defaultFrequencyBefore,
-		FrequencyAfter:  defaultFrequencyAfter,
-		Time:            api.Clock.Now(), // Default to current time
+		After:             35 * time.Minute, // Default
+		Before:            5 * time.Minute,  // Default
+		FrequencyBefore:   defaultFrequencyBefore,
+		FrequencyAfter:    defaultFrequencyAfter,
+		Time:              api.Clock.Now(), // Default to current time
+		IncludeReferences: true,            // Default
 	}
 
 	var fieldErrors map[string][]string
@@ -59,6 +61,8 @@ func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsS
 			params.Time = time.UnixMilli(ms)
 		}
 	}
+
+	params.IncludeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
 
 	return params, fieldErrors
 }
@@ -109,7 +113,6 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 
 	acc := newArrivalsAccumulator()
 	references := models.NewEmptyReferences()
-	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&agency))
 
 	result, err := api.arrivalsForStop(ctx, stopArrivalsInput{
 		StopCode:        stopCode,
@@ -151,19 +154,21 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		acc.stopIDs[stopCode] = true
 	}
 
-	addNearbyStopRefs(acc, bareNearbyStopIDs)
+	if params.IncludeReferences {
+		addNearbyStopRefs(acc, bareNearbyStopIDs)
 
-	references, err = api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
-		fallbackAgencyID: stopAgencyID,
-		stopAgencies:     stopAgencies,
-		primaryAgency:    &agency,
-	}, acc)
-	if err != nil {
-		api.canceledOrServerErrorResponse(w, r, ctx, err)
-		return
+		references, err = api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
+			fallbackAgencyID: stopAgencyID,
+			stopAgencies:     stopAgencies,
+			primaryAgency:    &agency,
+		}, acc)
+		if err != nil {
+			api.canceledOrServerErrorResponse(w, r, ctx, err)
+			return
+		}
 	}
 
-	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID)
+	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID, params.IncludeReferences)
 	response := models.NewArrivalsAndDepartureResponse(result.Arrivals, *references, nearbyStopIDs, topLevelSituationIDs, stopID, api.Clock)
 	api.sendResponse(w, r, response)
 }
@@ -180,8 +185,13 @@ func addNearbyStopRefs(acc *arrivalsAccumulator, bareNearbyStopIDs []string) {
 // entrySituations, merges those with arrival-carried refs into
 // references.situations, and returns only the entry IDs (stop + serving-route).
 // Arrival situationIds still resolve because their refs stay in acc.situations.
-func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, entrySituations *situationCollector, stopCode, stopAgencyID string) []string {
+// When includeReferences is false it returns the entry IDs without touching
+// references, leaving the caller's empty references block intact.
+func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, entrySituations *situationCollector, stopCode, stopAgencyID string, includeReferences bool) []string {
 	entrySituations.add(api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID), api.GtfsManager.FirstStaticAgencyID())
+	if !includeReferences {
+		return situationIDsFromRefs(entrySituations.refs)
+	}
 	refSituations := newSituationCollector()
 	refSituations.addRefs(entrySituations.refs)
 	refSituations.addRefs(acc.situations.refs)
