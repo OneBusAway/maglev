@@ -107,6 +107,38 @@ func TestFetchFeedFileDownload(t *testing.T) {
 	assert.Empty(t, entries, "a failed download leaves no file behind")
 }
 
+func TestDownloadFeedFileDoesNotForwardAuthHeaderAcrossOrigins(t *testing.T) {
+	const secret = "static-feed-secret"
+	sourceHeader := make(chan string, 1)
+	targetHeader := make(chan string, 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHeader <- r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("static-feed-content"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHeader <- r.Header.Get("Authorization")
+		http.Redirect(w, r, target.URL+"/feed.zip", http.StatusFound)
+	}))
+	defer source.Close()
+
+	config := Config{
+		GtfsURL:               source.URL + "/feed.zip",
+		GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticAuthHeaderKey:   "Authorization",
+		StaticAuthHeaderValue: "Bearer " + secret,
+	}
+
+	feed, err := downloadFeedFile(context.Background(), config)
+	require.NoError(t, err)
+	defer feed.close()
+
+	assert.Equal(t, "Bearer "+secret, <-sourceHeader)
+	assert.Empty(t, <-targetHeader, "static feed credentials must not cross origins")
+}
+
 func TestFeedHashIncludesGTFSTidy(t *testing.T) {
 	assert.Equal(t, "abc", feedHash("abc", Config{}))
 	assert.Equal(t, "abc+gtfstidy", feedHash("abc", Config{EnableGTFSTidy: true}))
@@ -169,6 +201,9 @@ func TestNewDownloadLocation(t *testing.T) {
 		{"relative database file", "gtfs.db", downloadLocation{".", "gtfs-static-gtfs.db-"}},
 		{"database URI", "file:/data/gtfs.db?cache=shared", downloadLocation{"/data", "gtfs-static-gtfs.db-"}},
 		{"relative database URI", "file:data/gtfs.db", downloadLocation{"data", "gtfs-static-gtfs.db-"}},
+		{"escaped relative database URI", "file:transit%20data/feed.db?cache=private", downloadLocation{"transit data", "gtfs-static-feed.db-"}},
+		{"literal plus and escaped percent in relative URI", "file:a+b/feed%2520.db", downloadLocation{"a+b", "gtfs-static-feed%20.db-"}},
+		{"invalid escape in relative URI", "file:transit%2Gdata/feed.db", inMemory},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

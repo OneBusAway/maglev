@@ -56,9 +56,8 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	bounds := internalgtfs.BoundsFromParams(parsedReq.LocationParams, true)
-	visibleTripIDs, positionedTripIDs, err := liveTripIDsInBounds(ctx, bounds, api.GtfsManager.GetRealTimeVehicles())
+	visibleTripIDs, positionedTripIDs, err := liveTripIDsInBounds(ctx, bounds, api.GtfsManager.GetRealTimeVehicles(), parsedReq.CurrentTime)
 	if err != nil {
-		api.clientCanceledResponse(w, r, ctx.Err())
 		api.clientCanceledResponse(w, r, err)
 		return
 	}
@@ -252,7 +251,7 @@ func mergeFieldErrors(dst, src map[string][]string) map[string][]string {
 //
 // A live vehicle's reported position is the better signal when one exists, so
 // a trip in positionedTripIDs is skipped here rather than being placed twice.
-// A trip with a live vehicle but no reported position is not in
+// A trip whose vehicle reported no position, or a stale one, is not in
 // positionedTripIDs and still runs through the schedule below.
 func (api *RestAPI) scheduledTripIDsInBounds(
 	ctx context.Context,
@@ -689,9 +688,10 @@ func extractStopIDs(stops []gtfsdb.Stop) []string {
 }
 
 // liveTripIDsInBounds returns deduplicated trip IDs for live vehicles whose
-// reported GPS position falls inside bounds, plus every trip ID with a reported
-// live position (inside or outside bounds) so scheduled fallback skips them.
-func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, vehicles []gtfs.Vehicle) ([]string, map[string]struct{}, error) {
+// fresh reported GPS position falls inside bounds, plus every trip ID with a
+// fresh live position (inside or outside bounds) so scheduled fallback skips
+// them. Stale fixes are left to the scheduled pass, matching BuildTripStatus.
+func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, vehicles []gtfs.Vehicle, currentTime time.Time) ([]string, map[string]struct{}, error) {
 	visibleTripIDs := make([]string, 0, len(vehicles))
 	seenVisible := make(map[string]struct{}, len(vehicles))
 	positionedTripIDs := make(map[string]struct{}, len(vehicles))
@@ -703,7 +703,11 @@ func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, veh
 		if vehicle.Trip == nil || vehicle.Trip.ID.ID == "" {
 			continue
 		}
-		if vehicle.Position == nil || vehicle.Position.Latitude == nil || vehicle.Position.Longitude == nil {
+		// A stale fix says nothing about where the trip is at currentTime, so
+		// the trip is left to the scheduled pass, as BuildTripStatus does.
+		isLivePosition := vehicleHasCoordinates(&vehicle) &&
+			!defaultStaleDetector.Check(&vehicle, currentTime)
+		if !isLivePosition {
 			continue
 		}
 		tripID := vehicle.Trip.ID.ID

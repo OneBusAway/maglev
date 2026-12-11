@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/gtfsdb"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
@@ -519,35 +520,14 @@ func getStringValue(ptr *string) string {
 	return *ptr
 }
 
+// mapAlertCauseToReason returns the GTFS-RT cause name (matching Java's
+// ServiceAlertBeanHelper.getCauseAsReason) and falls back to UNKNOWN_CAUSE for
+// values outside the Alert_Cause enum.
 func mapAlertCauseToReason(cause gtfs.AlertCause) string {
-	switch cause {
-	case 1: // UNKNOWN_CAUSE
-		return "UNKNOWN_CAUSE"
-	case 2: // OTHER_CAUSE
-		return "miscellaneousReason"
-	case 3: // TECHNICAL_PROBLEM
-		return "equipmentReason"
-	case 4: // STRIKE
-		return "personnelReason"
-	case 5: // DEMONSTRATION
-		return "miscellaneousReason"
-	case 6: // ACCIDENT
-		return "miscellaneousReason"
-	case 7: // HOLIDAY
-		return "miscellaneousReason"
-	case 8: // WEATHER
-		return "environmentReason"
-	case 9: // MAINTENANCE
-		return "equipmentReason"
-	case 10: // CONSTRUCTION
-		return "equipmentReason"
-	case 11: // POLICE_ACTIVITY
-		return "securityAlert"
-	case 12: // MEDICAL_EMERGENCY
-		return "miscellaneousReason"
-	default:
-		return "UNKNOWN_CAUSE"
+	if name, ok := gtfsrt.Alert_Cause_name[int32(cause)]; ok {
+		return name
 	}
+	return gtfs.UnknownCause.String()
 }
 
 func mapAlertEffectToSeverity(effect gtfs.AlertEffect) string {

@@ -261,6 +261,33 @@ func TestLoadRealtimeData_RedactsRedirectLoopLocation(t *testing.T) {
 	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
 }
 
+func TestLoadRealtimeDataDoesNotForwardConfiguredHeadersAcrossOrigins(t *testing.T) {
+	const secret = "realtime-feed-secret"
+	sourceHeader := make(chan string, 1)
+	targetHeader := make(chan string, 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHeader <- r.Header.Get("X-Feed-Token")
+		_, _ = w.Write(encodeTripFeed(time.Now(), "trip", "route"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHeader <- r.Header.Get("X-Feed-Token")
+		http.Redirect(w, r, target.URL+"/feed.pb", http.StatusFound)
+	}))
+	defer source.Close()
+
+	data, err := loadRealtimeData(context.Background(), source.URL+"/feed.pb", map[string]string{
+		"X-Feed-Token": secret,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, data)
+
+	assert.Equal(t, secret, <-sourceHeader)
+	assert.Empty(t, <-targetHeader, "GTFS-Realtime credentials must not cross origins")
+}
+
 func TestLoadRealtimeData_Non200StatusCode(t *testing.T) {
 	tests := []struct {
 		name       string

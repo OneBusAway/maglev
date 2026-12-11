@@ -297,7 +297,7 @@ func multiTimezoneTripsForLocationFiles() map[string]string {
 // per-aspect reference tests (stops/routes/agencies cross-references, combined IDs,
 // orphaned stops, direction populated) into one fetch + structured assertions.
 func TestTripsForLocationHandler_ReferencesAreConsistent(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -380,7 +380,7 @@ func TestTripsForLocationHandler_ScheduleInclusion(t *testing.T) {
 }
 
 func TestTripsForLocationHandler_StatusInclusion(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -504,7 +504,7 @@ func TestTripsForLocationHandler_ParseAndValidateRequest(t *testing.T) {
 }
 
 func TestTripsForLocationHandler_TripInclusion(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -544,7 +544,7 @@ func TestTripsForLocationHandler_TripInclusion(t *testing.T) {
 }
 
 func TestTripsForLocationHandler_BoundsClamping(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -571,7 +571,7 @@ func TestTripsForLocationHandler_BoundsClamping(t *testing.T) {
 }
 
 func TestTripsForLocationHandler_IncludeReferences(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -604,7 +604,7 @@ func TestTripsForLocationHandler_IncludeReferences(t *testing.T) {
 }
 
 func TestTripsForLocationHandler_TimeParameter(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -613,7 +613,7 @@ func TestTripsForLocationHandler_TimeParameter(t *testing.T) {
 		loc, err := time.LoadLocation("America/Los_Angeles")
 		require.NoError(t, err)
 
-		targetTime := time.Date(2025, 6, 15, 14, 30, 0, 0, loc)
+		targetTime := tripsForLocationServiceDayClock.In(loc)
 		targetMidnight := time.Date(targetTime.Year(), targetTime.Month(), targetTime.Day(), 0, 0, 0, 0, loc)
 		url := tripsForLocationURL(1.0, 1.0, fmt.Sprintf("includeStatus=true&time=%d", targetTime.UnixMilli()))
 
@@ -638,10 +638,8 @@ func TestTripsForLocationHandler_TimeParameter(t *testing.T) {
 	})
 
 	t.Run("Zero Time Means Now", func(t *testing.T) {
-		loc, err := time.LoadLocation("America/Los_Angeles")
-		require.NoError(t, err)
 		// Pin the clock to a date with service so the comparison cannot pass on two empty lists.
-		mockAPI, cleanupMock := createTestApiWithRealTimeData(t, clock.NewMockClock(time.Date(2025, 6, 15, 14, 30, 0, 0, loc)))
+		mockAPI, cleanupMock := createTestApiWithRealTimeData(t, clock.NewMockClock(tripsForLocationServiceDayClock))
 		defer cleanupMock()
 
 		_, omittedModel := callAPIHandler[TripsForLocationResponse](t, mockAPI, tripsForLocationURL(1.0, 1.0, "includeStatus=true"))
@@ -728,7 +726,7 @@ func TestTripsForLocationHandler_InvalidParametersAndValidationErrors(t *testing
 }
 
 func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -737,7 +735,7 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 		loc, err := time.LoadLocation("America/Los_Angeles")
 		require.NoError(t, err)
 
-		dateStr := "2025-06-15_00-00-00"
+		dateStr := tripsForLocationServiceDayClock.In(loc).Format("2006-01-02_15-04-05")
 		parsedDate, err := time.ParseInLocation("2006-01-02_15-04-05", dateStr, loc)
 		require.NoError(t, err)
 		targetMidnight := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 0, 0, 0, 0, loc)
@@ -765,7 +763,8 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 	})
 
 	t.Run("Query Time Far Outside Service Window", func(t *testing.T) {
-		// Querying at epoch millis for Jan 1, 2010. ServiceDate on all returned active trips must reflect this historical timestamp.
+		// Jan 1, 2010 predates the RABA calendar, and the recorded vehicles are
+		// years stale relative to it, so no trip is in service at that time.
 		const historicalMillis = int64(1262332800000)
 		url := tripsForLocationURL(1.0, 1.0, fmt.Sprintf("time=%d", historicalMillis))
 		resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
@@ -773,10 +772,7 @@ func TestTripsForLocationHandler_TimeParameterVariations(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Equal(t, http.StatusOK, model.Code)
 		assert.False(t, model.Data.OutOfRange)
-		require.NotEmpty(t, model.Data.List, "expected at least one entry to verify ServiceDate equality")
-		for _, entry := range model.Data.List {
-			assert.Equal(t, historicalMillis, entry.ServiceDate, "entry.ServiceDate should match the historical timestamp parameter")
-		}
+		assert.Empty(t, model.Data.List, "no trip runs at a time outside the service window")
 	})
 }
 
@@ -799,7 +795,7 @@ func TestTripsForLocationHandler_ZeroVehiclesOrStaticOnly(t *testing.T) {
 }
 
 func TestTripsForLocationHandler_IncludeTripFalseWithReferencesTrue(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -816,7 +812,7 @@ func TestTripsForLocationHandler_IncludeTripFalseWithReferencesTrue(t *testing.T
 }
 
 func TestTripsForLocationHandler_ScheduleDetailsAndDistances(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	time.Sleep(500 * time.Millisecond)
@@ -884,7 +880,7 @@ func TestTripsForLocationHandler_ContextCancellation(t *testing.T) {
 // situationId emitted on a list entry resolves to an entry in
 // references.situations.
 func TestTripsForLocationHandler_SituationReferences(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	// createTestApiWithRealTimeData returns before the first feed poll lands, and
@@ -925,7 +921,7 @@ func TestTripsForLocationHandler_SituationReferences(t *testing.T) {
 // TestTripsForLocationHandler_ScheduleStopsAreReferenced verifies that every
 // stop named by an entry's schedule resolves to an entry in references.stops.
 func TestTripsForLocationHandler_ScheduleStopsAreReferenced(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	// createTestApiWithRealTimeData returns before the first feed poll lands, and
@@ -976,7 +972,7 @@ func TestTripsForLocationHandler_ScheduleStopsAreReferenced(t *testing.T) {
 // no stop times to collect, so closestStop and nextStop are the whole of what
 // references.stops has to resolve.
 func TestTripsForLocationHandler_StatusStopsAreReferenced(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	require.Eventually(t, func() bool {
@@ -1017,7 +1013,7 @@ func TestTripsForLocationHandler_StatusStopsAreReferenced(t *testing.T) {
 // merely inside the search bounds are not emitted as references when nothing in
 // the response points at them.
 func TestTripsForLocationHandler_UnreferencedStopsAreOmitted(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	// createTestApiWithRealTimeData returns before the first feed poll lands, and
@@ -1044,7 +1040,7 @@ func TestTripsForLocationHandler_UnreferencedStopsAreOmitted(t *testing.T) {
 // that stop drops out of the candidate set and this trip disappears from the
 // response.
 func TestTripsForLocationHandler_CandidateStopsAreNotCapped(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	// createTestApiWithRealTimeData returns before the first feed poll lands, and
@@ -1075,9 +1071,11 @@ func TestTripsForLocationHandler_CandidateStopsAreNotCapped(t *testing.T) {
 		t, ctx, api, uncapped[models.DefaultMaxCountForStops:], cappedStopIDs)
 
 	lat, lon := float32(lateStop.Lat), float32(lateStop.Lon)
+	vehicleTime := vehiclesRealTimeDataClock
 	api.GtfsManager.MockAddVehicleWithOptions("cap-regression-vehicle", lateTripID, lateTripRouteID,
 		internalgtfs.MockVehicleOptions{
-			Position: &gtfs.Position{Latitude: &lat, Longitude: &lon},
+			Timestamp: &vehicleTime,
+			Position:  &gtfs.Position{Latitude: &lat, Longitude: &lon},
 		})
 
 	bounds := internalgtfs.BoundsFromParams(params, true)
@@ -1764,4 +1762,117 @@ func TestTripsForLocationHandler_LiveVehicleInBoundsWithStopsOutside(t *testing.
 		require.Len(t, model.Data.List, 1)
 		assert.Equal(t, wantTripID, model.Data.List[0].TripId)
 	})
+}
+
+// singleTripTripsForLocationFiles is a UTC feed with one trip, tfl-trip,
+// running 10:00–10:20 along a straight shape whose scheduled midpoint at
+// 10:10 is (37.78, -122.41).
+func singleTripTripsForLocationFiles() map[string]string {
+	return map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"tfl-agency,TFL Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"tfl-route,tfl-agency,1,TFL Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"tfl-svc,1,1,1,1,1,1,1,20250101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"tfl-s1,Stop 1,37.7700,-122.4200\n" +
+			"tfl-s2,Stop 2,37.7900,-122.4000\n",
+		"shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" +
+			"tfl-shape,37.7700,-122.4200,1\n" +
+			"tfl-shape,37.7900,-122.4000,2\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id,shape_id\n" +
+			"tfl-route,tfl-svc,tfl-trip,tfl-block,tfl-shape\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"tfl-trip,10:00:00,10:00:00,tfl-s1,1\n" +
+			"tfl-trip,10:20:00,10:20:00,tfl-s2,2\n",
+	}
+}
+
+// TestTripsForLocationHandler_IgnoresStaleVehiclePositions verifies that a
+// vehicle whose fix is stale relative to the request time neither places its
+// trip in the box nor keeps the scheduled pass from placing it.
+func TestTripsForLocationHandler_IgnoresStaleVehiclePositions(t *testing.T) {
+	at := func(hour, minute int) time.Time {
+		return time.Date(2025, 6, 12, hour, minute, 0, 0, time.UTC)
+	}
+	insideLat, insideLon := float32(37.7800), float32(-122.4100)
+	outsideLat, outsideLon := float32(37.9000), float32(-122.5000)
+
+	tests := []struct {
+		name          string
+		serverTime    time.Time
+		vehicleTime   time.Time
+		vehicleLat    float32
+		vehicleLon    float32
+		timeParam     string
+		wantTrips     int
+		wantPredicted bool
+	}{
+		{
+			name:          "fresh fix inside box",
+			serverTime:    at(10, 10),
+			vehicleTime:   at(10, 10),
+			vehicleLat:    insideLat,
+			vehicleLon:    insideLon,
+			wantTrips:     1,
+			wantPredicted: true,
+		},
+		{
+			name:        "time parameter after trip ended",
+			serverTime:  at(10, 10),
+			vehicleTime: at(10, 10),
+			vehicleLat:  insideLat,
+			vehicleLon:  insideLon,
+			timeParam:   "time=2025-06-12_16-00-00",
+			wantTrips:   0,
+		},
+		{
+			name:          "stale fix outside box falls back to schedule",
+			serverTime:    at(10, 10),
+			vehicleTime:   at(9, 40),
+			vehicleLat:    outsideLat,
+			vehicleLon:    outsideLon,
+			wantTrips:     1,
+			wantPredicted: false,
+		},
+		{
+			name:        "stale fix inside box after trip ended",
+			serverTime:  at(10, 35),
+			vehicleTime: at(10, 10),
+			vehicleLat:  insideLat,
+			vehicleLon:  insideLon,
+			wantTrips:   0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tt.serverTime),
+				"trips-for-location-single-trip.zip", singleTripTripsForLocationFiles())
+			api.GtfsManager.MockAddVehicleWithOptions("veh-1", "tfl-trip", "tfl-route",
+				internalgtfs.MockVehicleOptions{
+					Timestamp: &tt.vehicleTime,
+					Position:  &gtfs.Position{Latitude: &tt.vehicleLat, Longitude: &tt.vehicleLon},
+				})
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			url := "/api/where/trips-for-location.json?key=TEST&lat=37.78&lon=-122.41" +
+				"&latSpan=0.05&lonSpan=0.05&includeStatus=true"
+			if tt.timeParam != "" {
+				url += "&" + tt.timeParam
+			}
+			resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Len(t, model.Data.List, tt.wantTrips)
+			if tt.wantTrips == 0 {
+				return
+			}
+
+			entry := model.Data.List[0]
+			assert.Equal(t, "tfl-agency_tfl-trip", entry.TripId)
+			require.NotNil(t, entry.Status)
+			assert.Equal(t, tt.wantPredicted, entry.Status.Predicted)
+		})
+	}
 }
