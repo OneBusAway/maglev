@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,6 +97,18 @@ func TestRun(t *testing.T) {
 			wantStderr:   true,
 		},
 		{
+			name: "nan_threshold",
+			args: []string{
+				"-issue-number", "1",
+				"-issue-title", "x",
+				"-issue-body", bodyPath,
+				"-candidates", candidatesPath,
+				"-threshold", "NaN",
+			},
+			wantExitCode: 2,
+			wantStderr:   true,
+		},
+		{
 			name: "invalid_max",
 			args: []string{
 				"-issue-number", "1",
@@ -147,4 +160,28 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write failed")
+}
+
+func TestRunStdoutWriteError(t *testing.T) {
+	bodyPath := writeFile(t, "body.md", "After reloading GTFS, trip references on blocks are empty.")
+	candidatesPath := writeCandidates(t, []Issue{{
+		Number: 55,
+		Title:  "Trip references missing after GTFS reload",
+		Body:   "After reloading GTFS, trip references on blocks are empty and arrivals fail.",
+	}})
+	var stderr bytes.Buffer
+	code := run([]string{
+		"-issue-number", "99",
+		"-issue-title", "Trip references missing after GTFS reload",
+		"-issue-body", bodyPath,
+		"-candidates", candidatesPath,
+	}, errWriter{}, &stderr)
+	assert.Equal(t, 2, code)
+	assert.NotEmpty(t, stderr.String())
 }

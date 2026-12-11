@@ -27,4 +27,11 @@ func TestRenderComment(t *testing.T) {
 func TestSanitizeTitle(t *testing.T) {
 	assert.Equal(t, "(no title)", sanitizeTitle(" \n\t "))
 	assert.Equal(t, "one two", sanitizeTitle("one\rtwo"))
+	assert.Equal(t, `\[shape cache miss\]\(https://example\.invalid\)`,
+		sanitizeTitle("[shape cache miss](https://example.invalid)"))
+}
+
+func TestEscapeMarkdown(t *testing.T) {
+	assert.Equal(t, `plain title`, escapeMarkdown("plain title"))
+	assert.Equal(t, `\*bold\* \_under\_`, escapeMarkdown("*bold* _under_"))
 }

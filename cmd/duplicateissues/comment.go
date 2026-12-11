@@ -33,7 +33,7 @@ func RenderComment(matches []Match) string {
 }
 
 // sanitizeTitle keeps comment markup from carrying raw issue titles that
-// could confuse Markdown (e.g. leading list markers).
+// could confuse Markdown (e.g. leading list markers or GFM links).
 func sanitizeTitle(title string) string {
 	title = strings.ReplaceAll(title, "\n", " ")
 	title = strings.ReplaceAll(title, "\r", " ")
@@ -41,5 +41,20 @@ func sanitizeTitle(title string) string {
 	if title == "" {
 		return "(no title)"
 	}
-	return title
+	return escapeMarkdown(title)
+}
+
+// escapeMarkdown backslash-escapes GFM punctuation so issue titles render as
+// literal text instead of links, emphasis, or other markup.
+func escapeMarkdown(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

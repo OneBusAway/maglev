@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 )
@@ -48,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-issue-number, -issue-title, -issue-body, and -candidates are required")
 		return exitErrors
 	}
-	if *threshold < 0 || *threshold > 1 {
+	if math.IsNaN(*threshold) || *threshold < 0 || *threshold > 1 {
 		fmt.Fprintln(stderr, "-threshold must be between 0 and 1")
 		return exitErrors
 	}
@@ -79,6 +80,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Body:   string(body),
 	}
 	matches := FindMatches(current, candidates, *threshold, *maxResults)
-	fmt.Fprint(stdout, RenderComment(matches))
+	if _, err := fmt.Fprint(stdout, RenderComment(matches)); err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitErrors
+	}
 	return exitOK
 }
