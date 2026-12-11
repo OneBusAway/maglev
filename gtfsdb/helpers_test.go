@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -774,46 +775,66 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		"schema.sql changed: bump schemaVersion and add a new hash entry")
 }
 
-func TestDatabaseMigration_V1AddsTTSStopName(t *testing.T) {
-	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "v1.db")
+func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {
+	for _, startVersion := range []int{0, 1} {
+		t.Run(fmt.Sprintf("user_version_%d", startVersion), func(t *testing.T) {
+			ctx := context.Background()
+			dbPath := filepath.Join(t.TempDir(), fmt.Sprintf("v%d.db", startVersion))
 
-	db, err := sql.Open(DriverName, dbPath)
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+			db, err := sql.Open(DriverName, dbPath)
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
 
-	_, err = db.ExecContext(ctx, `
-		CREATE TABLE stops (
-			id TEXT PRIMARY KEY,
-			code TEXT,
-			name TEXT,
-			desc TEXT,
-			lat REAL NOT NULL,
-			lon REAL NOT NULL,
-			zone_id TEXT,
-			url TEXT,
-			location_type INTEGER DEFAULT 0,
-			timezone TEXT,
-			wheelchair_boarding INTEGER DEFAULT 0,
-			platform_code TEXT,
-			direction TEXT,
-			parent_station TEXT
-		) STRICT;
-		PRAGMA user_version = 1;
-	`)
-	require.NoError(t, err)
+			_, err = db.ExecContext(ctx, fmt.Sprintf(`
+				CREATE TABLE stops (
+					id TEXT PRIMARY KEY,
+					code TEXT,
+					name TEXT,
+					desc TEXT,
+					lat REAL NOT NULL,
+					lon REAL NOT NULL,
+					zone_id TEXT,
+					url TEXT,
+					location_type INTEGER DEFAULT 0,
+					timezone TEXT,
+					wheelchair_boarding INTEGER DEFAULT 0,
+					platform_code TEXT,
+					direction TEXT,
+					parent_station TEXT
+				) STRICT;
+				CREATE TABLE import_metadata (
+					id INTEGER PRIMARY KEY CHECK (id = 1),
+					file_hash TEXT NOT NULL,
+					import_time INTEGER NOT NULL,
+					file_source TEXT NOT NULL,
+					feed_expires_at INTEGER
+				) STRICT;
+				INSERT INTO import_metadata (id, file_hash, import_time, file_source)
+				VALUES (1, 'abc123', 1000, 'https://example.com/gtfs.zip');
+				PRAGMA user_version = %d;
+			`, startVersion))
+			require.NoError(t, err)
 
-	require.NoError(t, performDatabaseMigration(ctx, db))
+			require.NoError(t, performDatabaseMigration(ctx, db))
 
-	var userVersion int
-	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
-	assert.Equal(t, schemaVersion, userVersion)
+			var userVersion int
+			require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+			assert.Equal(t, schemaVersion, userVersion)
 
-	var colCount int
-	require.NoError(t, db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
-	).Scan(&colCount))
-	assert.Equal(t, 1, colCount)
+			var colCount int
+			require.NoError(t, db.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+			).Scan(&colCount))
+			assert.Equal(t, 1, colCount)
+
+			var fileHash, fileSource string
+			require.NoError(t, db.QueryRowContext(ctx,
+				`SELECT file_hash, file_source FROM import_metadata WHERE id = 1`,
+			).Scan(&fileHash, &fileSource))
+			assert.Empty(t, fileHash, "migration should invalidate file_hash to trigger re-import")
+			assert.Equal(t, "https://example.com/gtfs.zip", fileSource)
+		})
+	}
 }
 
 func TestStopTTSStopNamePersistence(t *testing.T) {

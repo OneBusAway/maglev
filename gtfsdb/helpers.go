@@ -208,17 +208,29 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			}
 		}
 
-		if currentVersion > 0 && currentVersion < 2 {
-			var hasTTSStopName int
+		var hasTTSStopName int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+		).Scan(&hasTTSStopName); err != nil {
+			return fmt.Errorf("failed to inspect stops schema: %w", err)
+		}
+		if hasTTSStopName == 0 {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
+				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+			}
+			// Invalidate any cached feed hash so the next startup re-imports the feed
+			// and populates tts_stop_name, while keeping the row for transactional replacement.
+			var hasImportMetadata int
 			if err := tx.QueryRowContext(
 				ctx,
-				`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
-			).Scan(&hasTTSStopName); err != nil {
-				return fmt.Errorf("failed to inspect stops schema: %w", err)
+				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
+			).Scan(&hasImportMetadata); err != nil {
+				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
 			}
-			if hasTTSStopName == 0 {
-				if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
-					return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+			if hasImportMetadata > 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_hash = ''`); err != nil {
+					return fmt.Errorf("failed to invalidate import metadata hash: %w", err)
 				}
 			}
 		}
