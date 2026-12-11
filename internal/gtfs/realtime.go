@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	"github.com/OneBusAway/go-gtfs/extensions"
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/logging"
@@ -174,12 +175,8 @@ const staleVehicleTimeout = 15 * time.Minute
 // staleFeedThreshold is the duration after which feed data is cleared if fetches keep failing
 const staleFeedThreshold = 5 * time.Minute
 
-// maxVehicleFeedFutureSkew is how far a vehicle-feed header may sit ahead of
-// local time and still be stored as the freshness watermark. A larger jump is
-// still applied, so a millisecond header or a clock written as local epoch
-// seconds keeps publishing vehicles, but it is not recorded. clearFeedData
-// keeps the watermark, so a future value would reject a corrected clock until
-// wall time passed it.
+// maxVehicleFeedFutureSkew bounds measurement timestamps and header watermarks
+// against local receipt time. A future header still permits plausible measurements.
 const maxVehicleFeedFutureSkew = 15 * time.Minute
 
 // realtimeHTTPClient is a dedicated HTTP client for GTFS-RT feed fetching,
@@ -209,12 +206,14 @@ func newRealtimeHTTPClient() *http.Client {
 
 // isVehicleStale returns true if the incoming vehicle update is older
 // than the existing vehicle based on GTFS-RT timestamps.
-func isVehicleStale(existing, incoming gtfs.Vehicle) bool {
+func isVehicleStale(existing, incoming gtfs.Vehicle, receivedAt time.Time) bool {
 	if existing.Timestamp == nil || incoming.Timestamp == nil {
 		// If either timestamp is missing, we cannot safely compare
 		return false
 	}
-	return incoming.Timestamp.Before(*existing.Timestamp)
+	// A cached report from a fast clock must not block a current correction.
+	return incoming.Timestamp.Before(*existing.Timestamp) &&
+		!existing.Timestamp.After(receivedAt.Add(maxVehicleFeedFutureSkew))
 }
 
 type vehicleFeedTimestampReason int
@@ -233,7 +232,7 @@ type vehicleFeedTimestampDecision struct {
 
 // decideVehicleFeedTimestamp decides whether a vehicle payload is new and which
 // watermark to store. Headers beyond maxVehicleFeedFutureSkew are applied and
-// left out of the watermark, so a fast producer clock still publishes vehicles
+// left out of the watermark, so a fast header still permits valid measurements
 // without blocking a later correction. Unchanged and older plausible headers
 // stay rejected, including after clearFeedData keeps the watermark.
 func decideVehicleFeedTimestamp(prev uint64, createdAt, now time.Time) vehicleFeedTimestampDecision {
@@ -514,8 +513,9 @@ func dedupeFeedAlerts(src []FeedAlert) []FeedAlert {
 	return out
 }
 
-// Fetches GTFS-RT data from a URL with per-feed headers.
-func loadRealtimeData(ctx context.Context, source string, headers map[string]string) (*gtfs.Realtime, error) {
+// loadRealtimeData fetches and parses a feed. When supplied, the measurement
+// filter checks each vehicle before go-gtfs merges entities.
+func loadRealtimeData(ctx context.Context, source string, headers map[string]string, measurements *vehicleMeasurementFilter) (*gtfs.Realtime, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", source, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid GTFS-RT source URL: %w", appconf.RedactURLError(err, source))
@@ -551,7 +551,12 @@ func loadRealtimeData(ctx context.Context, source string, headers map[string]str
 		return nil, fmt.Errorf("GTFS-RT response exceeds size limit of %d bytes", maxBodySize)
 	}
 
-	return gtfs.ParseRealtime(body, &gtfs.ParseRealtimeOptions{})
+	opts := &gtfs.ParseRealtimeOptions{}
+	if measurements != nil {
+		measurements.receivedAt = time.Now()
+		opts.Extension = measurements
+	}
+	return gtfs.ParseRealtime(body, opts)
 }
 
 // updateFeedRealtime fetches and processes realtime data for a single feed.
@@ -565,13 +570,14 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	var tripData, vehicleData, alertData *gtfs.Realtime
 	var tripErr, vehicleErr, alertErr error
 	var alertReceivedAt time.Time
+	var measurements vehicleMeasurementFilter
 
 	// Fetch trip updates, vehicle positions, and alerts in parallel
 	if feedCfg.TripUpdatesURL != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tripData, tripErr = loadRealtimeData(ctx, feedCfg.TripUpdatesURL, feedCfg.Headers)
+			tripData, tripErr = loadRealtimeData(ctx, feedCfg.TripUpdatesURL, feedCfg.Headers, nil)
 			if tripErr != nil {
 				logging.LogError(logger, "Error loading GTFS-RT trip updates data", tripErr,
 					slog.String("feed", feedID),
@@ -584,7 +590,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			vehicleData, vehicleErr = loadRealtimeData(ctx, feedCfg.VehiclePositionsURL, feedCfg.Headers)
+			vehicleData, vehicleErr = loadRealtimeData(ctx, feedCfg.VehiclePositionsURL, feedCfg.Headers, &measurements)
 			if vehicleErr != nil {
 				logging.LogError(logger, "Error loading GTFS-RT vehicle positions data", vehicleErr,
 					slog.String("feed", feedID),
@@ -597,7 +603,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			alertData, alertErr = loadRealtimeData(ctx, feedCfg.ServiceAlertsURL, feedCfg.Headers)
+			alertData, alertErr = loadRealtimeData(ctx, feedCfg.ServiceAlertsURL, feedCfg.Headers, nil)
 			if alertErr == nil {
 				alertReceivedAt = time.Now()
 			}
@@ -610,6 +616,11 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	}
 
 	wg.Wait()
+
+	if vehicleErr == nil && measurements.rejected > 0 {
+		vehicleData.Vehicles = slices.DeleteFunc(vehicleData.Vehicles, measurements.rejectedTripReference)
+		logger.Warn("rejecting_future_vehicle_measurements", slog.String("feed", feedID), slog.Int("count", measurements.rejected))
+	}
 
 	// Check for context cancellation
 	if ctx.Err() != nil {
@@ -650,7 +661,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		for i := range vehicleData.Vehicles {
 			vehicleData.Vehicles[i].Position = sanitizeVehiclePosition(vehicleData.Vehicles[i].Position)
 		}
-		normalizeVehicleTimestamps(vehicleData.Vehicles, time.Now())
+		normalizeVehicleTimestamps(vehicleData.Vehicles, measurements.receivedAt)
 		var ok bool
 		vehicleData.Vehicles, vehicleAgencies, ok = manager.attributeFeedVehicles(ctx, logger, feedCfg, vehicleData.Vehicles)
 		if !ok {
@@ -668,13 +679,13 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 
 	// False until a vehicle payload is actually stored. A stale header is not
 	// stored and must not reset the poller circuit breaker. A header past
-	// maxVehicleFeedFutureSkew is stored without moving the watermark.
+	// maxVehicleFeedFutureSkew permits an update without moving the watermark.
 	applyVehicleUpdate := false
 	if vehicleData != nil && vehicleErr == nil {
 		// Guard against zero CreatedAt from feeds without FeedHeader timestamp.
 		// When CreatedAt is zero time.Time{}, UnixNano() returns a negative value that
 		// wraps to ~11.6×10¹⁸ when cast to uint64, which would permanently block updates.
-		decision := decideVehicleFeedTimestamp(manager.feedVehicleTimestamp[feedID], vehicleData.CreatedAt, time.Now())
+		decision := decideVehicleFeedTimestamp(manager.feedVehicleTimestamp[feedID], vehicleData.CreatedAt, measurements.receivedAt)
 		applyVehicleUpdate = decision.apply
 		switch decision.reason {
 		case vehicleFeedSkipFuture:
@@ -723,7 +734,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 				}
 
 				if prev, exists := prevByID[newVehicleKey(v.ID)]; exists {
-					if isVehicleStale(prev, v) {
+					if isVehicleStale(prev, v, measurements.receivedAt) {
 						// Log and keep the newer existing vehicle, dropping the stale update
 						logging.LogOperation(logger, "skipping_stale_vehicle_entity",
 							slog.String("feed", feedID),
@@ -949,6 +960,46 @@ func normalizeTripUpdateTimestamps(tripData *gtfs.Realtime, fetchedAt time.Time)
 		tripData.Trips[i].Timestamp = &normalized
 	}
 	return feedTime
+}
+
+// vehicleMeasurementFilter checks each wire entity before go-gtfs combines
+// reports for the same vehicle. Its state belongs to one vehicle feed poll.
+type vehicleMeasurementFilter struct {
+	extensions.NoExtensionImpl
+	receivedAt       time.Time
+	rejected         int
+	rejectedVehicles map[vehicleKey]struct{}
+}
+
+// UpdateVehicle clears a future-dated report before it can replace a valid
+// position for the same vehicle in this poll.
+func (f *vehicleMeasurementFilter) UpdateVehicle(v *gtfsrt.VehiclePosition) {
+	if v.Timestamp == nil {
+		return
+	}
+	reported := timestampInSeconds(time.Unix(int64(*v.Timestamp), 0), f.receivedAt)
+	if !reported.After(f.receivedAt.Add(maxVehicleFeedFutureSkew)) {
+		return
+	}
+	f.rejected++
+	if id := v.GetVehicle(); id != nil {
+		if f.rejectedVehicles == nil {
+			f.rejectedVehicles = make(map[vehicleKey]struct{})
+		}
+		key := newVehicleKey(&gtfs.VehicleID{ID: id.GetId(), Label: id.GetLabel(), LicensePlate: id.GetLicensePlate()})
+		f.rejectedVehicles[key] = struct{}{}
+	}
+	// The parser hook cannot skip a vehicle. Clearing it prevents this entity
+	// from overwriting another report or assigning its trip to that vehicle.
+	v.Reset()
+}
+
+func (f *vehicleMeasurementFilter) rejectedTripReference(v gtfs.Vehicle) bool {
+	if v.ID == nil {
+		return true
+	}
+	_, rejected := f.rejectedVehicles[newVehicleKey(v.ID)]
+	return rejected && !v.IsEntityInMessage
 }
 
 // normalizeVehicleTimestamps corrects vehicle timestamps that a feed sent in
