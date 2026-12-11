@@ -72,7 +72,8 @@ func (api *RestAPI) tripHandler(w http.ResponseWriter, r *http.Request) {
 		// Maglev does not store that column, so it is always empty — matching the
 		// Java reference (BeanFactoryV2.getTrip reads trip.getRouteShortName()).
 		// Clients fall back to the route's shortName in the references block.
-		RouteShortName: "",
+		RouteShortName:       "",
+		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
 	}
 	tripResponse := models.NewTripResponse(
 		tripModel,

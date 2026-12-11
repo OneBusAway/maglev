@@ -550,17 +550,18 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 		blockID := utils.FormBlockID(agencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
 
 		refTripModel := &models.Trip{
-			ID:             entry.combinedID,
-			RouteID:        utils.FormCombinedID(refRoute.AgencyID, refTrip.RouteID),
-			ServiceID:      utils.FormCombinedID(agencyID, refTrip.ServiceID),
-			ShapeID:        utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
-			TripHeadsign:   nulls.StringOrEmpty(refTrip.TripHeadsign),
-			TripShortName:  nulls.StringOrEmpty(refTrip.TripShortName),
-			DirectionID:    nulls.DirectionIDString(refTrip.DirectionID),
-			BlockID:        blockID,
-			RouteShortName: "",
-			TimeZone:       "",
-			PeakOffPeak:    0,
+			ID:                   entry.combinedID,
+			RouteID:              utils.FormCombinedID(refRoute.AgencyID, refTrip.RouteID),
+			ServiceID:            utils.FormCombinedID(agencyID, refTrip.ServiceID),
+			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
+			TripHeadsign:         nulls.StringOrEmpty(refTrip.TripHeadsign),
+			TripShortName:        nulls.StringOrEmpty(refTrip.TripShortName),
+			DirectionID:          nulls.DirectionIDString(refTrip.DirectionID),
+			BlockID:              blockID,
+			RouteShortName:       "",
+			TimeZone:             "",
+			PeakOffPeak:          0,
+			WheelchairAccessible: utils.MapTripWheelchairAccessible(refTrip.WheelchairAccessible),
 		}
 
 		referencedTrips = append(referencedTrips, refTripModel)

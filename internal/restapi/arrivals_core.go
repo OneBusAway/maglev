@@ -1396,6 +1396,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
+		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 }
