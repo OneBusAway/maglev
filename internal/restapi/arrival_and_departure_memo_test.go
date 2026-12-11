@@ -77,10 +77,10 @@ func TestArrivalAndDepartureSkipsReferenceQueries(t *testing.T) {
 // TestArrivalsAndDeparturesForStopSkipsReferenceQueries checks that the list
 // endpoint also skips reference lookups when includeReferences=false.
 func TestArrivalsAndDeparturesForStopSkipsReferenceQueries(t *testing.T) {
-	api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+	api := createTestApi(t)
+	api.Clock = clock.NewMockClock(arrivalsTestClock)
+	defer api.Shutdown()
 	counter := swapInQueryCounter(t, api)
-	mux := http.NewServeMux()
-	api.SetRoutes(mux)
 
 	base := arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
 		"minutesBefore": {"60"},
@@ -88,9 +88,8 @@ func TestArrivalsAndDeparturesForStopSkipsReferenceQueries(t *testing.T) {
 	})
 	queriesFor := func(url string) int64 {
 		counter.count.Store(0)
-		recorder := httptest.NewRecorder()
-		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, url, nil))
-		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		resp, _ := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, url)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
 		return counter.count.Load()
 	}
 
