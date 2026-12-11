@@ -810,7 +810,7 @@ func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {
 					feed_expires_at INTEGER
 				) STRICT;
 				INSERT INTO import_metadata (id, file_hash, import_time, file_source)
-				VALUES (1, 'abc123', 1000, 'https://example.com/gtfs.zip');
+				VALUES (1, 'abc12345', 1000, 'https://example.com/gtfs.zip');
 				PRAGMA user_version = %d;
 			`, startVersion))
 			require.NoError(t, err)
@@ -831,8 +831,22 @@ func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {
 			require.NoError(t, db.QueryRowContext(ctx,
 				`SELECT file_hash, file_source FROM import_metadata WHERE id = 1`,
 			).Scan(&fileHash, &fileSource))
-			assert.Empty(t, fileHash, "migration should invalidate file_hash to trigger re-import")
-			assert.Equal(t, "https://example.com/gtfs.zip", fileSource)
+			assert.Equal(t, "abc12345", fileHash, "migration should preserve file_hash")
+			assert.Empty(t, fileSource, "migration should invalidate file_source to trigger re-import")
+
+			// Verify a subsequent StoreGtfsData re-imports cleanly without panicking on FileHash[:8].
+			require.NoError(t, db.Close())
+			client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+
+			rabaBytes, err := os.ReadFile("../testdata/raba.zip")
+			require.NoError(t, err)
+			parsed, err := ParseGtfsData(rabaBytes, "https://example.com/gtfs.zip")
+			require.NoError(t, err)
+			imported, err := client.StoreGtfsData(ctx, parsed)
+			require.NoError(t, err)
+			assert.True(t, imported)
 		})
 	}
 }

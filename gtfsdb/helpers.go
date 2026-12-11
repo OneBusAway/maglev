@@ -219,8 +219,9 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
 				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
 			}
-			// Invalidate any cached feed hash so the next startup re-imports the feed
-			// and populates tts_stop_name, while keeping the row for transactional replacement.
+			// Invalidate file_source so the next startup re-imports the feed and
+			// populates tts_stop_name, while keeping file_hash intact (reimport logs
+			// slice FileHash[:8]).
 			var hasImportMetadata int
 			if err := tx.QueryRowContext(
 				ctx,
@@ -229,8 +230,8 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
 			}
 			if hasImportMetadata > 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_hash = ''`); err != nil {
-					return fmt.Errorf("failed to invalidate import metadata hash: %w", err)
+				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
 				}
 			}
 		}
