@@ -110,7 +110,16 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		if first == "" || last == "" || targetDate < first || targetDate > last {
 			text = "ServiceDateOutOfRange"
 		}
-		return buildNoServiceResponse(agencyID, routeID, scheduleDate, agencyModel, routeModel, text, includeReferences, api.Clock), nil
+		return buildNoServiceResponse(noServiceResponseParams{
+			agencyID:          agencyID,
+			routeID:           routeID,
+			scheduleDate:      scheduleDate,
+			agencyModel:       agencyModel,
+			routeModel:        routeModel,
+			text:              text,
+			includeReferences: includeReferences,
+			clk:               api.Clock,
+		}), nil
 	}
 
 	if len(serviceIDs) == 0 {
@@ -357,22 +366,34 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	api.sendResponse(w, r, models.NewEntryResponse(entry, *references, api.Clock))
 }
 
+// noServiceResponseParams groups parameters for buildNoServiceResponse.
+type noServiceResponseParams struct {
+	agencyID          string
+	routeID           string
+	scheduleDate      int64
+	agencyModel       models.AgencyReference
+	routeModel        models.Route
+	text              string
+	includeReferences bool
+	clk               clock.Clock
+}
+
 // buildNoServiceResponse constructs the empty-schedule response for a route that has
 // no service on the requested date. Per the schedule-for-route Implementation Decisions,
 // the body uses code 200 — the route exists and the request succeeded, the schedule is
 // simply empty — while the text carries the reason ("ServiceDateOutOfRange" or
 // "NoServiceThatDay"). The body includes the route ID, schedule date, empty serviceIds
 // and stopTripGroupings arrays, plus agency and route references when enabled.
-func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agencyModel models.AgencyReference, routeModel models.Route, text string, includeReferences bool, clk clock.Clock) models.ResponseModel {
+func buildNoServiceResponse(p noServiceResponseParams) models.ResponseModel {
 	refs := models.NewEmptyReferences()
-	if includeReferences {
-		refs.Agencies = append(refs.Agencies, agencyModel)
-		refs.Routes = append(refs.Routes, routeModel)
+	if p.includeReferences {
+		refs.Agencies = append(refs.Agencies, p.agencyModel)
+		refs.Routes = append(refs.Routes, p.routeModel)
 		refs.Normalize()
 	}
 	entry := models.ScheduleForRouteEntry{
-		RouteID:           utils.FormCombinedID(agencyID, routeID),
-		ScheduleDate:      scheduleDate,
+		RouteID:           utils.FormCombinedID(p.agencyID, p.routeID),
+		ScheduleDate:      p.scheduleDate,
 		ServiceIDs:        []string{},
 		StopTripGroupings: []models.StopTripGrouping{},
 	}
@@ -380,7 +401,7 @@ func buildNoServiceResponse(agencyID, routeID string, scheduleDate int64, agency
 		"entry":      entry,
 		"references": *refs,
 	}
-	return models.NewResponse(200, data, text, clk)
+	return models.NewResponse(200, data, p.text, p.clk)
 }
 
 func (api *RestAPI) orderGroupStops(ctx context.Context, trips []gtfsdb.Trip, stopTimesByTrip map[string][]gtfsdb.StopTime) ([]string, error) {
