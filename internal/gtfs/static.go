@@ -105,15 +105,17 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
-// publishStaticSnapshot swaps in the region bounds and first agency of a reload.
+// publishStaticSnapshot swaps in the region bounds, first agency and latest
+// trip departure of a reload.
 // The static lock covers only the swap and the cache replacement, so readers are
 // not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string) {
+func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture tripDepartureBound) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
 	manager.regionBounds = regionBounds
 	manager.firstAgencyID = firstAgencyID
+	manager.latestTripDeparture = latestTripDeparture
 
 	// Replace direction and trip-distance caches together for the new feed.
 	// In-flight calculations retain the retired cache generation.
@@ -130,6 +132,36 @@ func (manager *Manager) FirstStaticAgencyID() string {
 	manager.staticMutex.RLock()
 	defer manager.staticMutex.RUnlock()
 	return manager.firstAgencyID
+}
+
+// tripDepartureBound is the latest departure of any trip in the static feed.
+// The zero value is unknown: before the first load, or after a reload whose
+// lookup failed, since the stored feed may then differ from the last one read.
+type tripDepartureBound struct {
+	latest time.Duration
+	known  bool
+}
+
+// LatestTripDeparture returns the latest departure, as an offset from the
+// start of its service day, of any trip in the loaded static feed. Arrivals
+// use it to skip the per-stop lookback query on feeds whose trips all end
+// within a day of their service date. ok is false while the value is unknown.
+func (manager *Manager) LatestTripDeparture() (latest time.Duration, ok bool) {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return manager.latestTripDeparture.latest, manager.latestTripDeparture.known
+}
+
+// readLatestTripDeparture reads the latest trip departure of the stored feed.
+// A failed query gives an unknown bound rather than the previous feed's value,
+// which could be shorter than a trip in the feed now stored.
+func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slog.Logger) tripDepartureBound {
+	latest, err := manager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
+	if err != nil {
+		logging.LogError(logger, "failed to read latest trip departure; arrivals will read each stop's instead", err)
+		return tripDepartureBound{}
+	}
+	return tripDepartureBound{latest: time.Duration(latest), known: true}
 }
 
 // currentRegionBounds returns the previously published region bounds map so a
@@ -175,7 +207,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID)
+	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))

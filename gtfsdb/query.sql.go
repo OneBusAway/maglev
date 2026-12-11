@@ -2600,6 +2600,44 @@ func (q *Queries) GetInServiceTripIDsForStops(ctx context.Context, arg GetInServ
 	return items, nil
 }
 
+const getLatestDepartureForStops = `-- name: GetLatestDepartureForStops :one
+SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM stop_times
+WHERE stop_id IN (/*SLICE:stop_ids*/?)
+`
+
+// The latest departure offset served at any of the stops. Trips that run for
+// several days stop past 48:00:00, so arrivals use this to decide how many
+// service days back a trip can still reach the stops.
+func (q *Queries) GetLatestDepartureForStops(ctx context.Context, stopIds []string) (int64, error) {
+	query := getLatestDepartureForStops
+	var queryParams []interface{}
+	if len(stopIds) > 0 {
+		for _, v := range stopIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", strings.Repeat(",?", len(stopIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", "NULL", 1)
+	}
+	row := q.queryRow(ctx, nil, query, queryParams...)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
+const getLatestTripDeparture = `-- name: GetLatestTripDeparture :one
+SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips
+`
+
+func (q *Queries) GetLatestTripDeparture(ctx context.Context) (int64, error) {
+	row := q.queryRow(ctx, q.getLatestTripDepartureStmt, getLatestTripDeparture)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
 const getNextAndPreviousTripsInBlock = `-- name: GetNextAndPreviousTripsInBlock :one
 WITH NavTrips AS (
     SELECT

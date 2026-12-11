@@ -170,7 +170,8 @@ type timezoneGroup struct {
 }
 
 // activeStopTimesForWindow collects the stop_times falling inside the request
-// window across yesterday, today and tomorrow, resolving each serving agency
+// window across every service day that can reach it (see
+// earliestServiceDayOffset) through tomorrow, resolving each serving agency
 // in its own timezone so trips from agencies in other timezones are not dropped.
 //
 // Agencies are grouped by distinct timezone: a stop served by five agencies in
@@ -298,15 +299,20 @@ func groupAgenciesByTimezone(locations map[string]*time.Location) (map[string]*t
 	return groups, slices.Sorted(maps.Keys(groups))
 }
 
-// collectGroupWindow gathers the stop_times of yesterday, today and tomorrow for
-// one timezone group that fall inside the request window. A day-0 failure in any
-// group is returned so the request fails loud instead of emitting a 200
-// with the most important day's arrivals missing; window-spillover days are
-// best-effort and only log on error.
+// collectGroupWindow gathers the stop_times of every service day from
+// earliestServiceDayOffset through tomorrow for one timezone group that fall
+// inside the request window. A day-0 failure in any group is returned so the
+// request fails loud instead of emitting a 200 with the most important day's
+// arrivals missing; window-spillover days are best-effort and only log on error.
 func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput, routeAgencyMap map[string]string, group *timezoneGroup, isPrimaryGroup bool) ([]activeStopTime, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
+	windowStart, _ := arrivalCandidateWindow(in.QueryTime,
+		max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
+	queryDate := servicedate.Of(in.QueryTime.In(group.location))
+	firstDayOffset := api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode})
+
 	var groupRows []activeStopTime
-	for dayOffset := -1; dayOffset <= 1; dayOffset++ {
+	for dayOffset := firstDayOffset; dayOffset <= 1; dayOffset++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -653,12 +659,17 @@ func groupStopsByAgency(stops []gtfsdb.Stop, agencies *stopAgencyIndex, queryTim
 }
 
 // loadBatchedStopTimes collects the active stop_times for every group, keeping
-// first-seen group order, dayOffset -1..1 within a group, and query-row order
-// within a day.
+// first-seen group order, ascending dayOffset (earliestServiceDayOffset through
+// tomorrow) within a group, and query-row order within a day.
 func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArrivalsInput, groups []agencyGroup, activeByDate map[string]map[string]bool) ([]batchedActiveStopTime, error) {
 	var allActive []batchedActiveStopTime
 	for _, group := range groups {
-		for dayOffset := -1; dayOffset <= 1; dayOffset++ {
+		windowStart, _ := arrivalCandidateWindow(group.queryTime,
+			max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
+		queryDate := servicedate.Of(group.queryTime.In(group.location))
+		firstDayOffset := api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, group.stopIDs)
+
+		for dayOffset := firstDayOffset; dayOffset <= 1; dayOffset++ {
 			if err := api.appendBatchedStopTimesForDay(ctx, group, dayOffset, in, activeByDate, &allActive); err != nil {
 				return nil, err
 			}
@@ -731,7 +742,7 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 
 // activeServicesForDate resolves the active service IDs for one service date,
 // memoizing them in activeByDate. A nil map (with nil error) means the caller
-// should skip the day: a ±1-day window-spillover failure is best-effort, while
+// should skip the day: a window-spillover day's failure is best-effort, while
 // a dayOffset==0 failure is fatal because the user's actual service date is
 // the most important day's arrivals.
 func (api *RestAPI) activeServicesForDate(ctx context.Context, serviceDateStr string, dayOffset int, activeByDate map[string]map[string]bool) (map[string]bool, error) {
@@ -823,6 +834,60 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 // predicted times.
 func arrivalCandidateWindow(queryTime time.Time, before, after time.Duration) (start, end time.Time) {
 	return queryTime.Add(-before - runningLate), queryTime.Add(after + runningEarly)
+}
+
+// yesterdayOffset is the service-day offset every arrivals window reads back
+// to, whatever the feed's trip lengths.
+const yesterdayOffset = -1
+
+// earliestServiceDayOffset returns the oldest service day, relative to the
+// query's service date, whose trips can still reach the stops inside the
+// window. It is never later than yesterday. A trip can stop days after its
+// service date (GTFS times past 48:00:00 on long-distance rail), so it steps
+// back while that day's start plus the stops' latest departure still reaches
+// windowStart, like Java's ServiceInterval-based service date lookup.
+func earliestServiceDayOffset(queryDate servicedate.Date, location *time.Location, windowStart time.Time, latestDeparture time.Duration) int {
+	offset := yesterdayOffset
+	for !queryDate.AddDays(offset - 1).Start(location).Add(latestDeparture).Before(windowStart) {
+		offset--
+	}
+	return offset
+}
+
+// firstServiceDayOffset returns earliestServiceDayOffset for the stops. It
+// first tries the feed's latest trip departure, cached at load: when even the
+// longest trip cannot reach the window from before yesterday, no trip at these
+// stops can either, so the per-stop query is skipped. Only feeds with trips
+// running more than a day past their service date, or whose bound is
+// unknown, pay for that query.
+func (api *RestAPI) firstServiceDayOffset(ctx context.Context, queryDate servicedate.Date, location *time.Location, windowStart time.Time, stopIDs []string) int {
+	feedLatest, feedLatestKnown := api.GtfsManager.LatestTripDeparture()
+	feedEndsByYesterday := feedLatestKnown &&
+		earliestServiceDayOffset(queryDate, location, windowStart, feedLatest) == yesterdayOffset
+	if feedEndsByYesterday {
+		return yesterdayOffset
+	}
+	return earliestServiceDayOffset(queryDate, location, windowStart, api.latestDepartureForStops(ctx, stopIDs))
+}
+
+// latestDepartureForStops returns the latest departure offset served at the
+// stops, reading them in batches under SQLite's bind limit. A failed lookup is
+// logged and returns zero, which keeps the yesterday-to-tomorrow window.
+func (api *RestAPI) latestDepartureForStops(ctx context.Context, stopIDs []string) time.Duration {
+	latestPerBatch, err := utils.QueryInBatches(ctx, stopIDs, func(ctx context.Context, batch []string) ([]int64, error) {
+		latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestDepartureForStops(ctx, batch)
+		return []int64{latest}, err
+	})
+	if err != nil {
+		logging.ForComponent(ctx, "http_server").Warn("failed to query latest departure for stops",
+			slog.Any("error", err))
+		return 0
+	}
+	var latest int64
+	for _, batchLatest := range latestPerBatch {
+		latest = max(latest, batchLatest)
+	}
+	return time.Duration(latest)
 }
 
 // stopTimeInArrivalWindow checks scheduled and available predicted times against

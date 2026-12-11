@@ -259,3 +259,24 @@ func TestLogFeedExpiryClassifiesFractionalDayExpiry(t *testing.T) {
 		})
 	}
 }
+
+// TestReloadStaticMarksLatestTripDepartureUnknownOnQueryError checks that when
+// the latest-trip-departure lookup fails during a reload, the bound becomes
+// unknown instead of keeping the previous feed's value, so arrivals fall back
+// to reading each stop's own latest departure.
+func TestReloadStaticMarksLatestTripDepartureUnknownOnQueryError(t *testing.T) {
+	manager := initManagerWithFileDB(t)
+
+	latest, known := manager.LatestTripDeparture()
+	require.True(t, known)
+	require.Positive(t, latest)
+
+	_, err := manager.GtfsDB.DB.Exec(`ALTER TABLE trips RENAME COLUMN max_departure_time TO renamed_max_departure_time`)
+	require.NoError(t, err)
+
+	changed, err := manager.ReloadStatic(context.Background())
+	require.NoError(t, err)
+	assert.False(t, changed)
+	_, known = manager.LatestTripDeparture()
+	assert.False(t, known)
+}
