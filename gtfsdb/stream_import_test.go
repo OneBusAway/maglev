@@ -451,6 +451,19 @@ func TestNormalizeMissingAgencyIDs(t *testing.T) {
 	assert.Equal(t, "keep-me", agencies[2].Id)
 }
 
+func TestNormalizeMissingAgencyIDs_SkipsCollisionWithExplicitID(t *testing.T) {
+	// Pathological multi-agency feed: one agency is explicitly "Metro", another
+	// looks synthesized as Metro_id. Rewriting the second would INSERT OR
+	// REPLACE over the first.
+	agencies := []gtfs.Agency{
+		{Id: "Metro", Name: "Other"},
+		{Id: "Metro_id", Name: "Metro"},
+	}
+	normalizeMissingAgencyIDs(agencies)
+	assert.Equal(t, "Metro", agencies[0].Id)
+	assert.Equal(t, "Metro_id", agencies[1].Id, "must not overwrite the explicit Metro agency")
+}
+
 // TestParseGtfsStream_MissingAgencyIDUsesAgencyName covers #1607: go-gtfs
 // synthesizes "<name>_id" when the agency_id column is omitted, and leaves Id
 // empty when the cell is blank. Either form breaks Maglev's agency_code split.

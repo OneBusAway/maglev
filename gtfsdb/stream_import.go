@@ -18,12 +18,34 @@ import (
 // (#1607). An explicit agency_id that happens to equal name+"_id" is rewritten
 // too — go-gtfs does not distinguish that from a synthesized ID. Agency names
 // that contain "_" still break ExtractAgencyIDAndCodeID, same as in Java.
+//
+// Skip the rewrite when another agency already uses the target name as its Id:
+// CreateAgency is INSERT OR REPLACE, so a collision would silently overwrite
+// the explicit row and leave routes pointing at the wrong agency.
 func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
+	occupied := make(map[string]struct{}, len(agencies))
+	for i := range agencies {
+		if id := agencies[i].Id; id != "" {
+			occupied[id] = struct{}{}
+		}
+	}
 	for i := range agencies {
 		agency := &agencies[i]
-		if agency.Id == "" || agency.Id == agency.Name+"_id" {
-			agency.Id = agency.Name
+		if agency.Id != "" && agency.Id != agency.Name+"_id" {
+			continue
 		}
+		target := agency.Name
+		if target == "" {
+			continue
+		}
+		if _, taken := occupied[target]; taken && agency.Id != target {
+			continue
+		}
+		if agency.Id != "" {
+			delete(occupied, agency.Id)
+		}
+		agency.Id = target
+		occupied[target] = struct{}{}
 	}
 }
 
