@@ -16,12 +16,194 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/internal/appconf"
 	logging "maglev.onebusaway.org/internal/logging"
+	"maglev.onebusaway.org/internal/metrics"
 )
+
+func TestRecordFeedPollMetrics_SeparatesFreshnessFromFailures(t *testing.T) {
+	appMetrics := metrics.New()
+	manager := &Manager{Metrics: appMetrics}
+	completedAt := time.Unix(1_800_000_000, 0)
+
+	// A partial poll can apply fresh data and still fail because one of its
+	// configured sub-feeds failed.
+	manager.recordFeedPollMetrics("partial", 2*time.Second, completedAt, feedUpdateResult{
+		DataUpdated:     true,
+		PollSucceeded:   false,
+		SubFeedFetches:  map[string]bool{"trip_updates": true, "vehicle_positions": false},
+		DataUpdateTimes: map[string]time.Time{"trip_updates": completedAt.Add(-time.Second)},
+	})
+	assert.Equal(t, float64(completedAt.Unix()), testutil.ToFloat64(appMetrics.FeedLastPollTime.WithLabelValues("partial")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(appMetrics.FeedPollErrorsTotal.WithLabelValues("partial")))
+	assert.Equal(t, float64(completedAt.Unix()), testutil.ToFloat64(appMetrics.FeedSubFeedLastSuccessfulFetchTime.WithLabelValues("partial", "trip_updates")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(appMetrics.FeedSubFeedPollErrorsTotal.WithLabelValues("partial", "vehicle_positions")))
+	assert.Equal(t, float64(completedAt.Add(-time.Second).Unix()), testutil.ToFloat64(appMetrics.FeedLastDataUpdateTime.WithLabelValues("partial", "trip_updates")))
+
+	// An unchanged but successfully fetched payload advances poll liveness,
+	// not the data-freshness timestamp or the failed-poll counter.
+	manager.recordFeedPollMetrics("unchanged", time.Second, completedAt.Add(time.Second), feedUpdateResult{
+		DataUpdated:    false,
+		PollSucceeded:  true,
+		SubFeedFetches: map[string]bool{"trip_updates": true},
+	})
+	assert.Equal(t, float64(completedAt.Add(time.Second).Unix()), testutil.ToFloat64(appMetrics.FeedSubFeedLastSuccessfulFetchTime.WithLabelValues("unchanged", "trip_updates")))
+	assert.Equal(t, float64(completedAt.Add(time.Second).Unix()), testutil.ToFloat64(appMetrics.FeedLastPollTime.WithLabelValues("unchanged")))
+	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedPollErrorsTotal.WithLabelValues("unchanged")))
+	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedLastDataUpdateTime.WithLabelValues("unchanged", "trip_updates")))
+}
+
+func TestUpdateFeedRealtime_CanceledPollDoesNotIncrementErrorMetrics(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	appMetrics := metrics.New()
+	manager := newTestManager()
+	manager.Metrics = appMetrics
+	completedAt := time.Now()
+
+	// Shutdown cancellation should not be counted as a feed or sub-feed error.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledResult := manager.updateFeedRealtimeWithStatus(canceledCtx, RTFeedConfig{
+		ID:             "canceled-feed",
+		TripUpdatesURL: server.URL,
+	})
+	require.True(t, canceledResult.ContextCanceled)
+	require.False(t, canceledResult.PollSucceeded)
+	manager.recordFeedPollMetrics("canceled-feed", time.Second, completedAt, canceledResult)
+
+	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedPollErrorsTotal.WithLabelValues("canceled-feed")))
+	assert.Equal(t, float64(0), testutil.ToFloat64(appMetrics.FeedSubFeedPollErrorsTotal.WithLabelValues("canceled-feed", "trip_updates")))
+	assert.Equal(t, float64(completedAt.Unix()), testutil.ToFloat64(appMetrics.FeedLastPollTime.WithLabelValues("canceled-feed")))
+
+	// A deadline timeout is still a polling failure and must be counted.
+	deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer deadlineCancel()
+	deadlineResult := manager.updateFeedRealtimeWithStatus(deadlineCtx, RTFeedConfig{
+		ID:             "deadline-feed",
+		TripUpdatesURL: server.URL,
+	})
+	require.False(t, deadlineResult.ContextCanceled)
+	require.False(t, deadlineResult.PollSucceeded)
+	manager.recordFeedPollMetrics("deadline-feed", time.Second, completedAt, deadlineResult)
+
+	assert.Equal(t, float64(1), testutil.ToFloat64(appMetrics.FeedPollErrorsTotal.WithLabelValues("deadline-feed")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(appMetrics.FeedSubFeedPollErrorsTotal.WithLabelValues("deadline-feed", "trip_updates")))
+}
+
+func TestAdvanceFeedSourceTimestamp(t *testing.T) {
+	feedID := "feed-a"
+	first := time.Unix(1_800_000_000, 0)
+	newer := first.Add(time.Minute)
+	sourceTimes := make(map[string]time.Time)
+
+	assert.True(t, advanceFeedSourceTimestamp(&sourceTimes, feedID, first))
+	assert.False(t, advanceFeedSourceTimestamp(&sourceTimes, feedID, first), "unchanged headers are not fresh")
+	assert.False(t, advanceFeedSourceTimestamp(&sourceTimes, feedID, first.Add(-time.Minute)), "older headers are not fresh")
+	assert.True(t, advanceFeedSourceTimestamp(&sourceTimes, feedID, newer))
+	assert.Equal(t, newer, sourceTimes[feedID])
+	assert.False(t, advanceFeedSourceTimestamp(&sourceTimes, "missing", time.Time{}), "missing headers cannot establish freshness")
+}
+
+func TestUpdateFeedRealtime_FeedFreshnessRequiresAdvancingHeaders(t *testing.T) {
+	const feedID = "freshness-feed"
+	headerTimestamp := uint64(time.Now().Add(-5 * time.Minute).Unix())
+	manager := newTestManager()
+	manager.Metrics = metrics.New()
+
+	tripServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feed := &gtfsrt.FeedMessage{
+			Header: &gtfsrt.FeedHeader{
+				GtfsRealtimeVersion: proto.String("2.0"),
+				Timestamp:           proto.Uint64(headerTimestamp),
+			},
+			Entity: []*gtfsrt.FeedEntity{{
+				Id: proto.String("trip-update"),
+				TripUpdate: &gtfsrt.TripUpdate{
+					Trip: &gtfsrt.TripDescriptor{TripId: proto.String("trip-1")},
+				},
+			}},
+		}
+		body, err := proto.Marshal(feed)
+		if err != nil {
+			t.Errorf("marshal trip feed: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(body)
+	}))
+	defer tripServer.Close()
+
+	alertServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feed := &gtfsrt.FeedMessage{
+			Header: &gtfsrt.FeedHeader{
+				GtfsRealtimeVersion: proto.String("2.0"),
+				Timestamp:           proto.Uint64(headerTimestamp),
+			},
+			Entity: []*gtfsrt.FeedEntity{{
+				Id: proto.String("service-alert"),
+				Alert: &gtfsrt.Alert{InformedEntity: []*gtfsrt.EntitySelector{{
+					Trip: &gtfsrt.TripDescriptor{TripId: proto.String("trip-1")},
+				}}},
+			}},
+		}
+		body, err := proto.Marshal(feed)
+		if err != nil {
+			t.Errorf("marshal alert feed: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(body)
+	}))
+	defer alertServer.Close()
+
+	cfg := RTFeedConfig{
+		ID:               feedID,
+		TripUpdatesURL:   tripServer.URL,
+		ServiceAlertsURL: alertServer.URL,
+		Enabled:          true,
+	}
+
+	recordPoll := func() feedUpdateResult {
+		t.Helper()
+		result := manager.updateFeedRealtimeWithStatus(context.Background(), cfg)
+		require.True(t, result.PollSucceeded)
+		manager.recordFeedPollMetrics(feedID, time.Second, time.Now(), result)
+		return result
+	}
+
+	first := recordPoll()
+	require.Contains(t, first.DataUpdateTimes, "trip_updates")
+	require.Contains(t, first.DataUpdateTimes, "service_alerts")
+	tripFreshness := testutil.ToFloat64(manager.Metrics.FeedLastDataUpdateTime.WithLabelValues(feedID, "trip_updates"))
+	alertFreshness := testutil.ToFloat64(manager.Metrics.FeedLastDataUpdateTime.WithLabelValues(feedID, "service_alerts"))
+	require.Equal(t, float64(headerTimestamp), tripFreshness)
+	require.Equal(t, float64(headerTimestamp), alertFreshness)
+
+	// A valid response with the same source header is a successful fetch, but it
+	// must not advance either source-freshness gauge.
+	second := recordPoll()
+	assert.NotContains(t, second.DataUpdateTimes, "trip_updates")
+	assert.NotContains(t, second.DataUpdateTimes, "service_alerts")
+	assert.Equal(t, tripFreshness, testutil.ToFloat64(manager.Metrics.FeedLastDataUpdateTime.WithLabelValues(feedID, "trip_updates")))
+	assert.Equal(t, alertFreshness, testutil.ToFloat64(manager.Metrics.FeedLastDataUpdateTime.WithLabelValues(feedID, "service_alerts")))
+	assert.Equal(t, float64(0), testutil.ToFloat64(manager.Metrics.FeedPollErrorsTotal.WithLabelValues(feedID)))
+
+	// Both gauges advance only after the upstream source timestamp advances.
+	headerTimestamp += 60
+	third := recordPoll()
+	assert.Equal(t, float64(headerTimestamp), testutil.ToFloat64(manager.Metrics.FeedLastDataUpdateTime.WithLabelValues(feedID, "trip_updates")))
+	assert.Equal(t, float64(headerTimestamp), testutil.ToFloat64(manager.Metrics.FeedLastDataUpdateTime.WithLabelValues(feedID, "service_alerts")))
+	require.Contains(t, third.DataUpdateTimes, "trip_updates")
+	require.Contains(t, third.DataUpdateTimes, "service_alerts")
+}
 
 func TestGetAlertsForTrip(t *testing.T) {
 	tripID := gtfs.TripID{ID: "trip123"}
@@ -475,7 +657,9 @@ func TestClearFeedData_StalePayloadStaysRejected(t *testing.T) {
 	manager.realTimeMutex.RUnlock()
 	assert.Equal(t, stamp, kept, "clearing a feed should keep the vehicle freshness watermark")
 
-	assert.False(t, manager.updateFeedRealtime(ctx, feed), "the same payload must stay stale after the feed is cleared")
+	result := manager.updateFeedRealtimeWithStatus(ctx, feed)
+	assert.False(t, result.DataUpdated, "the same payload must stay stale after the feed is cleared")
+	assert.True(t, result.PollSucceeded, "fetching an unchanged stale payload is still a successful poll")
 	assert.Empty(t, manager.GetRealTimeVehicles(), "a rejected stale payload must not republish vehicles")
 }
 
@@ -2208,7 +2392,7 @@ func TestCalculateBackoff(t *testing.T) {
 	}
 }
 
-func TestUpdateFeedRealtime_SubFeedSuccess_OrLogic(t *testing.T) {
+func TestUpdateFeedRealtime_SeparatesDataAndPollSuccess(t *testing.T) {
 	// A server that returns 200 OK AND a valid GTFS-RT protobuf payload
 	goodServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-protobuf")
@@ -2241,8 +2425,11 @@ func TestUpdateFeedRealtime_SubFeedSuccess_OrLogic(t *testing.T) {
 		VehiclePositionsURL: badServer.URL,  // Fails
 	}
 
-	hasNewData := manager.updateFeedRealtime(context.Background(), cfg)
-	assert.True(t, hasNewData, "OR check should return true if ANY configured sub-feed succeeds")
+	partialResult := manager.updateFeedRealtimeWithStatus(context.Background(), cfg)
+	assert.True(t, partialResult.DataUpdated, "fresh data from one sub-feed should still be applied")
+	assert.False(t, partialResult.PollSucceeded, "a sibling sub-feed failure must be recorded independently")
+	assert.True(t, partialResult.SubFeedFetches["trip_updates"])
+	assert.False(t, partialResult.SubFeedFetches["vehicle_positions"])
 
 	// 2. Test full failure: Both fail
 	cfgFail := RTFeedConfig{
@@ -2251,8 +2438,9 @@ func TestUpdateFeedRealtime_SubFeedSuccess_OrLogic(t *testing.T) {
 		VehiclePositionsURL: badServer.URL,
 	}
 
-	hasNewDataFail := manager.updateFeedRealtime(context.Background(), cfgFail)
-	assert.False(t, hasNewDataFail, "OR check should return false when ALL sub-feeds fail")
+	failedResult := manager.updateFeedRealtimeWithStatus(context.Background(), cfgFail)
+	assert.False(t, failedResult.DataUpdated, "no data should be applied when all sub-feeds fail")
+	assert.False(t, failedResult.PollSucceeded, "all failed sub-feeds must be reported as a failed poll")
 
 	// 3. Test full success: Both succeed
 	cfgSuccess := RTFeedConfig{
@@ -2261,8 +2449,9 @@ func TestUpdateFeedRealtime_SubFeedSuccess_OrLogic(t *testing.T) {
 		VehiclePositionsURL: goodServer.URL,
 	}
 
-	hasNewDataSuccess := manager.updateFeedRealtime(context.Background(), cfgSuccess)
-	assert.True(t, hasNewDataSuccess, "OR check should return true when ALL sub-feeds succeed")
+	successResult := manager.updateFeedRealtimeWithStatus(context.Background(), cfgSuccess)
+	assert.True(t, successResult.DataUpdated, "successful payloads should be applied")
+	assert.True(t, successResult.PollSucceeded, "all configured sub-feeds succeeded")
 }
 
 func TestGetDuplicatedVehiclesForRoute_MatchesWithRouteID(t *testing.T) {

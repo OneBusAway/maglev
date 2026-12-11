@@ -115,6 +115,11 @@ type Manager struct {
 	// sub-feeds keep resetting the feed-wide staleness timer.
 	feedTripLastSuccess map[string]time.Time
 
+	// Source-header watermarks used only for feed freshness metrics. They are
+	// separate from ingestion/expiry state and survive stale-data clearing.
+	feedTripSourceTime  map[string]time.Time
+	feedAlertSourceTime map[string]time.Time
+
 	// Tracks the last stored vehicle-positions payload per feed, so vehicles
 	// age out on their own clock while sibling sub-feeds keep succeeding.
 	feedVehicleLastSuccess map[string]time.Time
@@ -318,9 +323,14 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	// to "warm" the cache before marking the manager as ready.
 	for _, feedCfg := range enabledFeeds {
 		initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		success := manager.updateFeedRealtime(initCtx, feedCfg)
-		if !success {
-			logger.Warn("initial realtime fetch failed; feed starting in degraded state",
+		pollStartedAt := time.Now()
+		result := manager.updateFeedRealtimeWithStatus(initCtx, feedCfg)
+		pollCompletedAt := time.Now()
+
+		manager.recordFeedPollMetrics(feedCfg.ID, pollCompletedAt.Sub(pollStartedAt), pollCompletedAt, result)
+
+		if !result.DataUpdated {
+			logger.Warn("initial realtime poll failed; feed starting in degraded state",
 				slog.String("feed", feedCfg.ID))
 		}
 		cancel()
