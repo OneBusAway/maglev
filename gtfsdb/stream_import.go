@@ -12,6 +12,43 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 )
 
+// normalizeMissingAgencyIDs sets an agency's Id to its Name when go-gtfs left
+// it empty (agency_id cell blank) or synthesized "<name>_id" (column omitted).
+// That matches Java's GtfsReader and keeps Maglev's agency_code IDs resolvable
+// (#1607). An explicit agency_id that happens to equal name+"_id" is rewritten
+// too — go-gtfs does not distinguish that from a synthesized ID. Agency names
+// that contain "_" still break ExtractAgencyIDAndCodeID, same as in Java.
+//
+// Skip the rewrite when another agency already uses the target name as its Id:
+// CreateAgency is INSERT OR REPLACE, so a collision would silently overwrite
+// the explicit row and leave routes pointing at the wrong agency.
+func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
+	occupied := make(map[string]struct{}, len(agencies))
+	for i := range agencies {
+		if id := agencies[i].Id; id != "" {
+			occupied[id] = struct{}{}
+		}
+	}
+	for i := range agencies {
+		agency := &agencies[i]
+		if agency.Id != "" && agency.Id != agency.Name+"_id" {
+			continue
+		}
+		target := agency.Name
+		if target == "" {
+			continue
+		}
+		if _, taken := occupied[target]; taken && agency.Id != target {
+			continue
+		}
+		if agency.Id != "" {
+			delete(occupied, agency.Id)
+		}
+		agency.Id = target
+		occupied[target] = struct{}{}
+	}
+}
+
 // ParseGtfsStream parses the feed in r without its stop times and shape
 // points, and validates it. StoreGtfsData then reads those from r one trip or
 // shape at a time, so r must stay open, and unchanged, until it returns.
@@ -22,6 +59,10 @@ func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, e
 	if err != nil {
 		return nil, fmt.Errorf("error parsing GTFS data: %w", err)
 	}
+	// go-gtfs synthesizes agency IDs that break Maglev's agency_code split when
+	// agency_id is omitted or empty. Use the agency name, matching Java's
+	// GtfsReader (#1607). Routes hold pointers into Agencies, so they pick this up.
+	normalizeMissingAgencyIDs(stream.Static.Agencies)
 
 	stopTimesProblem, err := flexAwareStopTimesProblem(stream, logger)
 	if err != nil {
