@@ -99,6 +99,7 @@ SELECT
     s.wheelchair_boarding,
     s.direction,
     s.parent_station,
+    s.tts_stop_name,
     (
         SELECT MIN(sa.agency_id)
         FROM stop_agencies sa
@@ -148,6 +149,7 @@ type SearchStopsByNameRow struct {
 	WheelchairBoarding sql.NullInt64
 	Direction          sql.NullString
 	ParentStation      sql.NullString
+	TtsStopName        sql.NullString
 	// AgencyID is the lowest agency ID among the routes serving the stop, and is null
 	// when no route serves it.
 	AgencyID sql.NullString
@@ -173,6 +175,7 @@ func (q *Queries) SearchStopsByName(ctx context.Context, arg SearchStopsByNamePa
 			&i.WheelchairBoarding,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 			&i.AgencyID,
 		); err != nil {
 			return nil, err

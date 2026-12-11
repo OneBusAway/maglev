@@ -761,6 +761,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Do not overwrite hashes for existing versions.
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -771,4 +772,78 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 
 	require.Equal(t, expectedHash, actualHash,
 		"schema.sql changed: bump schemaVersion and add a new hash entry")
+}
+
+func TestDatabaseMigration_V1AddsTTSStopName(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+
+	db, err := sql.Open(DriverName, dbPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE stops (
+			id TEXT PRIMARY KEY,
+			code TEXT,
+			name TEXT,
+			desc TEXT,
+			lat REAL NOT NULL,
+			lon REAL NOT NULL,
+			zone_id TEXT,
+			url TEXT,
+			location_type INTEGER DEFAULT 0,
+			timezone TEXT,
+			wheelchair_boarding INTEGER DEFAULT 0,
+			platform_code TEXT,
+			direction TEXT,
+			parent_station TEXT
+		) STRICT;
+		PRAGMA user_version = 1;
+	`)
+	require.NoError(t, err)
+
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	var userVersion int
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+	assert.Equal(t, schemaVersion, userVersion)
+
+	var colCount int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+	).Scan(&colCount))
+	assert.Equal(t, 1, colCount)
+}
+
+func TestStopTTSStopNamePersistence(t *testing.T) {
+	ctx := context.Background()
+	client := newTestClient(t)
+
+	_, err := client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:          "s_tts",
+		Name:        nulls.String("MLK Jr Way"),
+		Lat:         47.6,
+		Lon:         -122.3,
+		TtsStopName: nulls.NonEmptyString("Martin Luther King Junior Way"),
+	})
+	require.NoError(t, err)
+
+	_, err = client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:          "s_no_tts",
+		Name:        nulls.String("Plain Stop"),
+		Lat:         47.61,
+		Lon:         -122.31,
+		TtsStopName: nulls.NonEmptyString(""),
+	})
+	require.NoError(t, err)
+
+	stopWithTTS, err := client.Queries.GetStop(ctx, "s_tts")
+	require.NoError(t, err)
+	assert.True(t, stopWithTTS.TtsStopName.Valid)
+	assert.Equal(t, "Martin Luther King Junior Way", stopWithTTS.TtsStopName.String)
+
+	stopWithoutTTS, err := client.Queries.GetStop(ctx, "s_no_tts")
+	require.NoError(t, err)
+	assert.False(t, stopWithoutTTS.TtsStopName.Valid)
 }

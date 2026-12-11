@@ -722,10 +722,11 @@ OR REPLACE INTO stops (
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 )
 VALUES
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name
 `
 
 type CreateStopParams struct {
@@ -743,6 +744,7 @@ type CreateStopParams struct {
 	PlatformCode       sql.NullString
 	Direction          sql.NullString
 	ParentStation      sql.NullString
+	TtsStopName        sql.NullString
 }
 
 func (q *Queries) CreateStop(ctx context.Context, arg CreateStopParams) (Stop, error) {
@@ -761,6 +763,7 @@ func (q *Queries) CreateStop(ctx context.Context, arg CreateStopParams) (Stop, e
 		arg.PlatformCode,
 		arg.Direction,
 		arg.ParentStation,
+		arg.TtsStopName,
 	)
 	var i Stop
 	err := row.Scan(
@@ -778,6 +781,7 @@ func (q *Queries) CreateStop(ctx context.Context, arg CreateStopParams) (Stop, e
 		&i.PlatformCode,
 		&i.Direction,
 		&i.ParentStation,
+		&i.TtsStopName,
 	)
 	return i, err
 }
@@ -1237,7 +1241,7 @@ func (q *Queries) GetActiveServiceIDsForDate(ctx context.Context, startDate stri
 
 const getActiveStops = `-- name: GetActiveStops :many
 SELECT DISTINCT
-    s.id, s.code, s.name, s."desc", s.lat, s.lon, s.zone_id, s.url, s.location_type, s.timezone, s.wheelchair_boarding, s.platform_code, s.direction, s.parent_station
+    s.id, s.code, s.name, s."desc", s.lat, s.lon, s.zone_id, s.url, s.location_type, s.timezone, s.wheelchair_boarding, s.platform_code, s.direction, s.parent_station, s.tts_stop_name
 FROM
     stops s
     INNER JOIN stop_times st ON s.id = st.stop_id
@@ -1267,6 +1271,7 @@ func (q *Queries) GetActiveStops(ctx context.Context) ([]Stop, error) {
 			&i.PlatformCode,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 		); err != nil {
 			return nil, err
 		}
@@ -3767,7 +3772,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -3794,6 +3800,7 @@ func (q *Queries) GetStop(ctx context.Context, id string) (Stop, error) {
 		&i.PlatformCode,
 		&i.Direction,
 		&i.ParentStation,
+		&i.TtsStopName,
 	)
 	return i, err
 }
@@ -3868,7 +3875,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stops
     JOIN stop_times ON stops.id = stop_times.stop_id
@@ -3898,6 +3906,7 @@ type GetStopForAgencyRow struct {
 	WheelchairBoarding sql.NullInt64
 	PlatformCode       sql.NullString
 	Direction          sql.NullString
+	TtsStopName        sql.NullString
 }
 
 // Return the stop only if it is served by any route that belongs to the specified agency.
@@ -3919,6 +3928,7 @@ func (q *Queries) GetStopForAgency(ctx context.Context, arg GetStopForAgencyPara
 		&i.WheelchairBoarding,
 		&i.PlatformCode,
 		&i.Direction,
+		&i.TtsStopName,
 	)
 	return i, err
 }
@@ -4334,7 +4344,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -4372,6 +4383,7 @@ func (q *Queries) GetStopsByCode(ctx context.Context, code sql.NullString) ([]St
 			&i.PlatformCode,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 		); err != nil {
 			return nil, err
 		}
@@ -4388,7 +4400,7 @@ func (q *Queries) GetStopsByCode(ctx context.Context, code sql.NullString) ([]St
 
 const getStopsByIDs = `-- name: GetStopsByIDs :many
 SELECT
-    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station
+    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name
 FROM
     stops
 WHERE
@@ -4431,6 +4443,7 @@ func (q *Queries) GetStopsByIDs(ctx context.Context, stopIds []string) ([]Stop, 
 			&i.PlatformCode,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 		); err != nil {
 			return nil, err
 		}
@@ -4459,7 +4472,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stop_times
     JOIN trips ON stop_times.trip_id = trips.id
@@ -4483,6 +4497,7 @@ type GetStopsForRouteRow struct {
 	WheelchairBoarding sql.NullInt64
 	PlatformCode       sql.NullString
 	Direction          sql.NullString
+	TtsStopName        sql.NullString
 }
 
 func (q *Queries) GetStopsForRoute(ctx context.Context, id string) ([]GetStopsForRouteRow, error) {
@@ -4508,6 +4523,7 @@ func (q *Queries) GetStopsForRoute(ctx context.Context, id string) ([]GetStopsFo
 			&i.WheelchairBoarding,
 			&i.PlatformCode,
 			&i.Direction,
+			&i.TtsStopName,
 		); err != nil {
 			return nil, err
 		}
@@ -5500,7 +5516,7 @@ func (q *Queries) ListRoutes(ctx context.Context) ([]Route, error) {
 
 const listStops = `-- name: ListStops :many
 SELECT
-    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station
+    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name
 FROM
     stops
 ORDER BY
@@ -5531,6 +5547,7 @@ func (q *Queries) ListStops(ctx context.Context) ([]Stop, error) {
 			&i.PlatformCode,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 		); err != nil {
 			return nil, err
 		}
