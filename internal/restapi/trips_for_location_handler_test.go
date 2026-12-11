@@ -1555,6 +1555,22 @@ func TestSelectBlockAnchors(t *testing.T) {
 		assert.Equal(t, "trip-b", anchors[0].tripID)
 	})
 
+	t.Run("trips tied on start time anchor on the later trip id", func(t *testing.T) {
+		// Two trips of one block starting at the same time is ordinary on a feed
+		// that reuses a block_id across a day. GetTripSpansForBlocks breaks the
+		// tie on trip id, so trip-b is the last row and wins; with no tiebreak
+		// either row could be last, and the anchor picks the shift that
+		// computeScheduledBlockSnapshot loads.
+		spans := []gtfsdb.GetTripSpansForBlocksRow{
+			tripSpanRow("block-1", "trip-a", hour, 2*hour),
+			tripSpanRow("block-1", "trip-b", hour, 3*hour),
+		}
+		anchors := selectBlockAnchors(spans, hour+30*int64(time.Minute), hour+40*int64(time.Minute))
+		require.Len(t, anchors, 1)
+		assert.Equal(t, "trip-b", anchors[0].tripID,
+			"the anchor must follow the trip id order the query sorts by, not the order the rows happen to arrive in")
+	})
+
 	t.Run("multiple blocks are grouped independently", func(t *testing.T) {
 		spans := []gtfsdb.GetTripSpansForBlocksRow{
 			tripSpanRow("block-1", "trip-a", 0, hour),

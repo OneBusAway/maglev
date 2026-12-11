@@ -54,6 +54,17 @@ func TestBlockTripQueriesTieBreakByTripID(t *testing.T) {
 		})
 	})
 
+	t.Run("GetTripSpansForBlocks", func(t *testing.T) {
+		spans, err := client.Queries.GetTripSpansForBlocks(ctx, GetTripSpansForBlocksParams{
+			BlockIds: []sql.NullString{blockID}, ServiceIds: serviceIDs,
+		})
+		require.NoError(t, err)
+		require.Len(t, spans, 3)
+		assert.Equal(t, []string{"trip-A", "trip-B", "trip-C"}, []string{
+			spans[0].ID, spans[1].ID, spans[2].ID,
+		})
+	})
+
 	t.Run("GetBlockTripSequence", func(t *testing.T) {
 		sequence, err := client.Queries.GetBlockTripSequence(ctx, GetBlockTripSequenceParams{
 			TripID: "trip-A", BlockID: blockID, ServiceIds: serviceIDs,
