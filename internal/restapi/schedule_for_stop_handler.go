@@ -352,7 +352,7 @@ func buildQueriedStopRef(agencyID string, stop gtfsdb.Stop, routeIDs []string) m
 		routeIDsWithAgency = append(routeIDsWithAgency, utils.FormCombinedID(agencyID, ri))
 	}
 
-	return models.NewStop(
+	s := models.NewStop(
 		nulls.StringOrNonEmpty(stop.Code, stop.ID),
 		nulls.StringOrEmpty(stop.Direction),
 		utils.FormCombinedID(agencyID, stop.ID),
@@ -365,6 +365,8 @@ func buildQueriedStopRef(agencyID string, stop gtfsdb.Stop, routeIDs []string) m
 		routeIDsWithAgency,
 		routeIDsWithAgency,
 	)
+	s.TTSStopName = nulls.StringOrEmpty(stop.TtsStopName)
+	return s
 }
 
 // scheduleRowContext holds the values that stay constant across every row while building

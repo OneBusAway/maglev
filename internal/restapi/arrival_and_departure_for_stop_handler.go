@@ -585,6 +585,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			RouteIDs:           combinedRouteIDs,
 			StaticRouteIDs:     combinedRouteIDs,
+			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
 		}
 		references.Stops = append(references.Stops, stopRef)
 	}

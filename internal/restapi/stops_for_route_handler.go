@@ -234,6 +234,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 			Parent:             parentStationID(agencyID, stop),
 			RouteIDs:           routeIdsString,
 			StaticRouteIDs:     routeIdsString,
+			TTSStopName:        nulls.StringOrEmpty(stop.TtsStopName),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
 		})
 	}

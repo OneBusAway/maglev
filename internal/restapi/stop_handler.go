@@ -91,6 +91,7 @@ func (api *RestAPI) stopHandler(w http.ResponseWriter, r *http.Request) {
 		WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
 		RouteIDs:           combinedRouteIDs,
 		StaticRouteIDs:     combinedRouteIDs,
+		TTSStopName:        nulls.StringOrEmpty(stop.TtsStopName),
 		Parent:             parentID,
 	}
 
