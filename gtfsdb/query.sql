@@ -1719,7 +1719,7 @@ SELECT stop_id, CAST(MIN(agency_id) AS TEXT) AS agency_id
 FROM stop_agencies
 WHERE stop_id IN (sqlc.slice('stop_ids'))
 GROUP BY stop_id
-ORDER BY stop_id;
+ORDER BY stop_id ASC;
 
 -- name: ListOnDemandStopServices :many
 SELECT stop_id, service_id FROM ondemand_stop_services ORDER BY stop_id ASC, service_id ASC;
@@ -1744,7 +1744,7 @@ AND NOT EXISTS (
     SELECT 1 FROM calendar_dates cd
     WHERE cd.service_id = r.gtfs_service_id AND cd.exception_type = 1
 )
-ORDER BY r.service_id, r.gtfs_service_id;
+ORDER BY r.service_id ASC, r.gtfs_service_id ASC;
 
 -- name: ListBookingRulesWithoutPriorNoticeCalendar :many
 -- Booking rules whose prior-notice service has no calendar row with a service
@@ -1758,7 +1758,7 @@ AND NOT EXISTS (
     WHERE c.id = b.prior_notice_service_id
       AND 1 IN (c.monday, c.tuesday, c.wednesday, c.thursday, c.friday, c.saturday, c.sunday)
 )
-ORDER BY b.id;
+ORDER BY b.id ASC;
 
 -- name: ListOnDemandServiceLocationIDs :many
 SELECT DISTINCT t.route_id AS service_id, fst.location_id

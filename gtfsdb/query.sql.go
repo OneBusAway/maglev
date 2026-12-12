@@ -6269,7 +6269,7 @@ SELECT stop_id, CAST(MIN(agency_id) AS TEXT) AS agency_id
 FROM stop_agencies
 WHERE stop_id IN (/*SLICE:stop_ids*/?)
 GROUP BY stop_id
-ORDER BY stop_id
+ORDER BY stop_id ASC
 `
 
 type GetWhereAgencyIDsForStopsRow struct {
@@ -6394,7 +6394,7 @@ AND NOT EXISTS (
     WHERE c.id = b.prior_notice_service_id
       AND 1 IN (c.monday, c.tuesday, c.wednesday, c.thursday, c.friday, c.saturday, c.sunday)
 )
-ORDER BY b.id
+ORDER BY b.id ASC
 `
 
 type ListBookingRulesWithoutPriorNoticeCalendarRow struct {
@@ -6440,7 +6440,7 @@ AND NOT EXISTS (
     SELECT 1 FROM calendar_dates cd
     WHERE cd.service_id = r.gtfs_service_id AND cd.exception_type = 1
 )
-ORDER BY r.service_id, r.gtfs_service_id
+ORDER BY r.service_id ASC, r.gtfs_service_id ASC
 `
 
 type ListInertOnDemandRuleCalendarsRow struct {
