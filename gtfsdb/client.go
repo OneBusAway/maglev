@@ -66,6 +66,11 @@ func NewClient(config Config) (*Client, error) {
 		return nil, fmt.Errorf("unable to backfill stop agency index: %w", err)
 	}
 
+	if err := client.backfillTripGeometry(context.Background()); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("unable to backfill trip geometry: %w", err)
+	}
+
 	return client, nil
 }
 
@@ -156,6 +161,34 @@ func (c *Client) backfillStopRouteIndex(ctx context.Context) error {
 	slog.Default().Info("rebuilding stop route index")
 	return c.withTransaction(ctx, nil, "backfill_stop_route_index", func(tx *sql.Tx) error {
 		return buildStopRouteIndex(ctx, c.Queries.WithTx(tx))
+	})
+}
+
+// backfillTripGeometry builds shape_derived_distances, trip_geometry, and
+// trip_stop_distances for a database imported before schemaVersion 2. An import
+// is skipped when the feed hash is unchanged, so upgraded databases would
+// otherwise keep empty geometry tables until the next feed change.
+func (c *Client) backfillTripGeometry(ctx context.Context) error {
+	var hasTripGeom, hasTrips, hasShapeDist, hasShapes int
+	err := c.DB.QueryRowContext(ctx, `
+		SELECT
+			(SELECT EXISTS (SELECT 1 FROM trip_geometry)),
+			(SELECT EXISTS (SELECT 1 FROM trips)),
+			(SELECT EXISTS (SELECT 1 FROM shape_derived_distances)),
+			(SELECT EXISTS (SELECT 1 FROM shapes))
+	`).Scan(&hasTripGeom, &hasTrips, &hasShapeDist, &hasShapes)
+	if err != nil {
+		return fmt.Errorf("failed to check trip geometry tables: %w", err)
+	}
+	needsTrips := hasTrips > 0 && hasTripGeom == 0
+	needsShapes := hasShapes > 0 && hasShapeDist == 0
+	if !needsTrips && !needsShapes {
+		return nil
+	}
+
+	slog.Default().Info("rebuilding derived trip geometry")
+	return c.withTransaction(ctx, nil, "backfill_trip_geometry", func(tx *sql.Tx) error {
+		return c.buildTripGeometry(ctx, tx)
 	})
 }
 

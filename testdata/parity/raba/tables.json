@@ -43,6 +43,10 @@
     "rows": 13,
     "sha256": "d2e177090c1fec89df4d408d3e9be15743d9029bcebb178e70600bce1fb883e7"
   },
+  "shape_derived_distances": {
+    "rows": 10597,
+    "sha256": "231796976cb70571673e3b180eed8803abbac870859bf20086a2386cfdf128f3"
+  },
   "shapes": {
     "rows": 10597,
     "sha256": "4e7c52c6b52220ef66835d64cf0e2234fc88fdfa87fb695576aa7199801d6c29"
@@ -62,6 +66,14 @@
   "stops": {
     "rows": 375,
     "sha256": "66f63ec1df18d9e8fe5419579cdac6c2ca4d42b8d366d4ebef7715b7322d7617"
+  },
+  "trip_geometry": {
+    "rows": 282,
+    "sha256": "e2380cf5714802947b9679f9189cac03a6a39a9b82835fdf63de83e1b3b3b1f9"
+  },
+  "trip_stop_distances": {
+    "rows": 7346,
+    "sha256": "0ed42e3d27ee888866deff42bb896c388a29c6e5485fc4034b4d890b29683cd0"
   },
   "trips": {
     "rows": 282,
