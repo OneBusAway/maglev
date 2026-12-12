@@ -37,10 +37,15 @@ var parityIgnoredColumns = map[string]bool{
 }
 
 // parityColumnReplacements compares a foreign key to a rowid key by the
-// referenced row's natural key, because the rowid depends on insertion order.
+// referenced row's natural key, because the rowid depends on insertion order,
+// and rounds derived floating-point distances to 1 micrometre so arm64/amd64
+// FMA/libm 1-ULP differences do not cause cross-architecture digest drift.
 var parityColumnReplacements = map[string]string{
 	"block_trip_entry.block_trip_index_id": `(SELECT index_key FROM block_trip_index
 		WHERE block_trip_index.id = block_trip_entry.block_trip_index_id)`,
+	"shape_derived_distances.cumulative_distance_m": `ROUND(cumulative_distance_m, 6)`,
+	"trip_geometry.total_distance_m":                `ROUND(total_distance_m, 6)`,
+	"trip_stop_distances.distance_along_trip_m":     `ROUND(distance_along_trip_m, 6)`,
 }
 
 type tableDigest struct {

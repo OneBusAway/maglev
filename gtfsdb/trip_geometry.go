@@ -12,45 +12,11 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 )
 
-const (
-	// Batch sizes kept well below SQLite's bind variable limit (32766 in modern
-	// SQLite, 999 in older builds).
-	geometryShapeDistBatchSize = 250 // 3 params/row = 750
-	geometryTripBatchSize      = 120 // 7 params/row = 840
-	geometryStopDistBatchSize  = 250 // 3 params/row = 750
-	geometryTripReadBatchSize  = 500
-)
-
-type shapeDerivedDistanceRow struct {
-	shapeID             string
-	shapePtSequence     int64
-	cumulativeDistanceM float64
-}
-
-type tripGeometryRow struct {
-	tripID         string
-	totalDistanceM float64
-	hasShape       int64
-	shapeStartLat  sql.NullFloat64
-	shapeStartLon  sql.NullFloat64
-	shapeEndLat    sql.NullFloat64
-	shapeEndLon    sql.NullFloat64
-}
-
-type tripStopDistanceRow struct {
-	tripID             string
-	stopSequence       int64
-	distanceAlongTripM float64
-}
+const geometryTripReadBatchSize = 500
 
 type shapePointWithSeq struct {
 	seq int64
 	pt  gtfs.ShapePoint
-}
-
-type tripStopRef struct {
-	stopSequence int64
-	stopID       string
 }
 
 type shapeEndpointCoords struct {
@@ -94,9 +60,26 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 		return fmt.Errorf("error loading distinct shape IDs: %w", err)
 	}
 
-	shapeDistBuf := make([]shapeDerivedDistanceRow, 0, geometryShapeDistBatchSize)
-	tripGeomBuf := make([]tripGeometryRow, 0, geometryTripBatchSize)
-	stopDistBuf := make([]tripStopDistanceRow, 0, geometryStopDistBatchSize)
+	shapeDistStmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m) VALUES (?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("error preparing shape_derived_distances insert: %w", err)
+	}
+	defer func() { _ = shapeDistStmt.Close() }()
+
+	tripGeomStmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO trip_geometry (trip_id, total_distance_m, has_shape, shape_start_lat, shape_start_lon, shape_end_lat, shape_end_lon) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("error preparing trip_geometry insert: %w", err)
+	}
+	defer func() { _ = tripGeomStmt.Close() }()
+
+	stopDistStmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO trip_stop_distances (trip_id, stop_sequence, distance_along_trip_m) VALUES (?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("error preparing trip_stop_distances insert: %w", err)
+	}
+	defer func() { _ = stopDistStmt.Close() }()
 
 	singlePointShapes := make(map[string]shapeEndpointCoords)
 	knownShapes := make(map[string]struct{}, len(shapeIDs))
@@ -119,16 +102,8 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 		cumDist := geometry.PreCalculateCumulativeDistances(points)
 
 		for i, sp := range seqPoints {
-			shapeDistBuf = append(shapeDistBuf, shapeDerivedDistanceRow{
-				shapeID:             shapeID,
-				shapePtSequence:     sp.seq,
-				cumulativeDistanceM: cumDist[i],
-			})
-			if len(shapeDistBuf) >= geometryShapeDistBatchSize {
-				if err := flushShapeDerivedDistances(ctx, tx, shapeDistBuf); err != nil {
-					return err
-				}
-				shapeDistBuf = shapeDistBuf[:0]
+			if _, err := shapeDistStmt.ExecContext(ctx, shapeID, sp.seq, cumDist[i]); err != nil {
+				return fmt.Errorf("error inserting shape_derived_distances: %w", err)
 			}
 		}
 
@@ -157,26 +132,20 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 
 		for start := 0; start < len(tripIDs); start += geometryTripReadBatchSize {
 			batchIDs := tripIDs[start:min(start+geometryTripReadBatchSize, len(tripIDs))]
-			stopTimesByTrip, err := loadTripStopRefsTx(ctx, tx, batchIDs)
+			stopTimesByTrip, err := loadTripStopRefsTx(ctx, q, batchIDs)
 			if err != nil {
 				return fmt.Errorf("error loading stop times for shape %q: %w", shapeID, err)
 			}
 
 			for _, tripID := range batchIDs {
-				tripGeomBuf = append(tripGeomBuf, tripGeometryRow{
-					tripID:         tripID,
-					totalDistanceM: totalDist,
-					hasShape:       1,
-					shapeStartLat:  sql.NullFloat64{Float64: endpoints.startLat, Valid: true},
-					shapeStartLon:  sql.NullFloat64{Float64: endpoints.startLon, Valid: true},
-					shapeEndLat:    sql.NullFloat64{Float64: endpoints.endLat, Valid: true},
-					shapeEndLon:    sql.NullFloat64{Float64: endpoints.endLon, Valid: true},
-				})
-				if len(tripGeomBuf) >= geometryTripBatchSize {
-					if err := flushTripGeometries(ctx, tx, tripGeomBuf); err != nil {
-						return err
-					}
-					tripGeomBuf = tripGeomBuf[:0]
+				if _, err := tripGeomStmt.ExecContext(ctx,
+					tripID, totalDist, 1,
+					sql.NullFloat64{Float64: endpoints.startLat, Valid: true},
+					sql.NullFloat64{Float64: endpoints.startLon, Valid: true},
+					sql.NullFloat64{Float64: endpoints.endLat, Valid: true},
+					sql.NullFloat64{Float64: endpoints.endLon, Valid: true},
+				); err != nil {
+					return fmt.Errorf("error inserting trip_geometry: %w", err)
 				}
 
 				refs := stopTimesByTrip[tripID]
@@ -185,7 +154,7 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 				}
 				stopIDs := make([]string, len(refs))
 				for i, r := range refs {
-					stopIDs[i] = r.stopID
+					stopIDs[i] = r.StopID
 				}
 				patternKey := strings.Join(stopIDs, "\x00")
 				distances, ok := patternCache[patternKey]
@@ -195,16 +164,8 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 				}
 
 				for i, r := range refs {
-					stopDistBuf = append(stopDistBuf, tripStopDistanceRow{
-						tripID:             tripID,
-						stopSequence:       r.stopSequence,
-						distanceAlongTripM: distances[i],
-					})
-					if len(stopDistBuf) >= geometryStopDistBatchSize {
-						if err := flushTripStopDistances(ctx, tx, stopDistBuf); err != nil {
-							return err
-						}
-						stopDistBuf = stopDistBuf[:0]
+					if _, err := stopDistStmt.ExecContext(ctx, tripID, r.StopSequence, distances[i]); err != nil {
+						return fmt.Errorf("error inserting trip_stop_distances: %w", err)
 					}
 				}
 			}
@@ -226,7 +187,7 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 
 	for start := 0; start < len(shapelessTrips); start += geometryTripReadBatchSize {
 		batchIDs := shapelessTrips[start:min(start+geometryTripReadBatchSize, len(shapelessTrips))]
-		stopTimesByTrip, err := loadTripStopRefsTx(ctx, tx, batchIDs)
+		stopTimesByTrip, err := loadTripStopRefsTx(ctx, q, batchIDs)
 		if err != nil {
 			return fmt.Errorf("error loading stop times for shapeless trips: %w", err)
 		}
@@ -238,57 +199,31 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 			if len(refs) > 0 {
 				stopIDs := make([]string, len(refs))
 				for i, r := range refs {
-					stopIDs[i] = r.stopID
+					stopIDs[i] = r.StopID
 				}
 				distances, totalDist = geometry.HaversineStopDistances(stopIDs, stopCoords)
 			}
 
-			row := tripGeometryRow{
-				tripID:         tripID,
-				totalDistanceM: totalDist,
-				hasShape:       0,
-			}
+			var startLat, startLon, endLat, endLon sql.NullFloat64
 			if shapeID, ok := tripShapeByID[tripID]; ok {
 				if ep, hasEP := singlePointShapes[shapeID]; hasEP {
-					row.shapeStartLat = sql.NullFloat64{Float64: ep.startLat, Valid: true}
-					row.shapeStartLon = sql.NullFloat64{Float64: ep.startLon, Valid: true}
-					row.shapeEndLat = sql.NullFloat64{Float64: ep.endLat, Valid: true}
-					row.shapeEndLon = sql.NullFloat64{Float64: ep.endLon, Valid: true}
+					startLat = sql.NullFloat64{Float64: ep.startLat, Valid: true}
+					startLon = sql.NullFloat64{Float64: ep.startLon, Valid: true}
+					endLat = sql.NullFloat64{Float64: ep.endLat, Valid: true}
+					endLon = sql.NullFloat64{Float64: ep.endLon, Valid: true}
 				}
 			}
 
-			tripGeomBuf = append(tripGeomBuf, row)
-			if len(tripGeomBuf) >= geometryTripBatchSize {
-				if err := flushTripGeometries(ctx, tx, tripGeomBuf); err != nil {
-					return err
-				}
-				tripGeomBuf = tripGeomBuf[:0]
+			if _, err := tripGeomStmt.ExecContext(ctx, tripID, totalDist, 0, startLat, startLon, endLat, endLon); err != nil {
+				return fmt.Errorf("error inserting trip_geometry: %w", err)
 			}
 
 			for i, r := range refs {
-				stopDistBuf = append(stopDistBuf, tripStopDistanceRow{
-					tripID:             tripID,
-					stopSequence:       r.stopSequence,
-					distanceAlongTripM: distances[i],
-				})
-				if len(stopDistBuf) >= geometryStopDistBatchSize {
-					if err := flushTripStopDistances(ctx, tx, stopDistBuf); err != nil {
-						return err
-					}
-					stopDistBuf = stopDistBuf[:0]
+				if _, err := stopDistStmt.ExecContext(ctx, tripID, r.StopSequence, distances[i]); err != nil {
+					return fmt.Errorf("error inserting trip_stop_distances: %w", err)
 				}
 			}
 		}
-	}
-
-	if err := flushShapeDerivedDistances(ctx, tx, shapeDistBuf); err != nil {
-		return err
-	}
-	if err := flushTripGeometries(ctx, tx, tripGeomBuf); err != nil {
-		return err
-	}
-	if err := flushTripStopDistances(ctx, tx, stopDistBuf); err != nil {
-		return err
 	}
 
 	logging.LogOperation(logger, "trip_geometry_built",
@@ -383,96 +318,17 @@ func loadShapePointsTx(ctx context.Context, tx *sql.Tx, shapeID string) ([]shape
 	return pts, rows.Err()
 }
 
-func loadTripStopRefsTx(ctx context.Context, tx *sql.Tx, tripIDs []string) (map[string][]tripStopRef, error) {
+func loadTripStopRefsTx(ctx context.Context, q *Queries, tripIDs []string) (map[string][]GetBlockStopTimesForTripIDsRow, error) {
 	if len(tripIDs) == 0 {
 		return nil, nil
 	}
-	var b strings.Builder
-	b.WriteString(`SELECT trip_id, stop_sequence, stop_id FROM stop_times WHERE trip_id IN (`)
-	args := make([]any, len(tripIDs))
-	for i, id := range tripIDs {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteByte('?')
-		args[i] = id
-	}
-	b.WriteString(`) ORDER BY trip_id ASC, stop_sequence ASC`)
-
-	rows, err := tx.QueryContext(ctx, b.String(), args...)
+	rows, err := q.GetBlockStopTimesForTripIDs(ctx, tripIDs)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	byTrip := make(map[string][]tripStopRef, len(tripIDs))
-	for rows.Next() {
-		var tripID, stopID string
-		var seq int64
-		if err := rows.Scan(&tripID, &seq, &stopID); err != nil {
-			return nil, err
-		}
-		byTrip[tripID] = append(byTrip[tripID], tripStopRef{stopSequence: seq, stopID: stopID})
+	byTrip := make(map[string][]GetBlockStopTimesForTripIDsRow, len(tripIDs))
+	for _, r := range rows {
+		byTrip[r.TripID] = append(byTrip[r.TripID], r)
 	}
-	return byTrip, rows.Err()
-}
-
-func flushShapeDerivedDistances(ctx context.Context, tx *sql.Tx, rows []shapeDerivedDistanceRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	var b strings.Builder
-	b.WriteString(`INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m) VALUES `)
-	args := make([]any, 0, len(rows)*3)
-	for i, r := range rows {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(`(?,?,?)`)
-		args = append(args, r.shapeID, r.shapePtSequence, r.cumulativeDistanceM)
-	}
-	if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
-		return fmt.Errorf("error inserting shape_derived_distances: %w", err)
-	}
-	return nil
-}
-
-func flushTripGeometries(ctx context.Context, tx *sql.Tx, rows []tripGeometryRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	var b strings.Builder
-	b.WriteString(`INSERT INTO trip_geometry (trip_id, total_distance_m, has_shape, shape_start_lat, shape_start_lon, shape_end_lat, shape_end_lon) VALUES `)
-	args := make([]any, 0, len(rows)*7)
-	for i, r := range rows {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(`(?,?,?,?,?,?,?)`)
-		args = append(args, r.tripID, r.totalDistanceM, r.hasShape, r.shapeStartLat, r.shapeStartLon, r.shapeEndLat, r.shapeEndLon)
-	}
-	if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
-		return fmt.Errorf("error inserting trip_geometry: %w", err)
-	}
-	return nil
-}
-
-func flushTripStopDistances(ctx context.Context, tx *sql.Tx, rows []tripStopDistanceRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	var b strings.Builder
-	b.WriteString(`INSERT INTO trip_stop_distances (trip_id, stop_sequence, distance_along_trip_m) VALUES `)
-	args := make([]any, 0, len(rows)*3)
-	for i, r := range rows {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(`(?,?,?)`)
-		args = append(args, r.tripID, r.stopSequence, r.distanceAlongTripM)
-	}
-	if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
-		return fmt.Errorf("error inserting trip_stop_distances: %w", err)
-	}
-	return nil
+	return byTrip, nil
 }

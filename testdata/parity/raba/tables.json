@@ -45,7 +45,7 @@
   },
   "shape_derived_distances": {
     "rows": 10597,
-    "sha256": "231796976cb70571673e3b180eed8803abbac870859bf20086a2386cfdf128f3"
+    "sha256": "43ea2b71153f9e1259c784a5782757773c6f4bc8cc6241d53b2ddde0ba2ff4dc"
   },
   "shapes": {
     "rows": 10597,
@@ -69,11 +69,11 @@
   },
   "trip_geometry": {
     "rows": 282,
-    "sha256": "e2380cf5714802947b9679f9189cac03a6a39a9b82835fdf63de83e1b3b3b1f9"
+    "sha256": "70e39e5c214b7265289912dfe3fef168f10f0d3ed4f2987b228098d49cc2225e"
   },
   "trip_stop_distances": {
     "rows": 7346,
-    "sha256": "0ed42e3d27ee888866deff42bb896c388a29c6e5485fc4034b4d890b29683cd0"
+    "sha256": "4547a5fa72a03d02cbcb758d13e7f76ac0773269e21cf5c727234bedc02cfb78"
   },
   "trips": {
     "rows": 282,
