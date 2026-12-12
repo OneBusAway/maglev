@@ -250,17 +250,32 @@ func TestReloadStatic_PublishesETagWithIndex(t *testing.T) {
 	assert.Equal(t, served, manager.GetSystemETag(), "the same feed reimported keeps its hash")
 }
 
-func TestReloadStatic_FailedIndexBuildPublishesNoETag(t *testing.T) {
+func TestReloadStatic_FailedIndexBuildPublishesItsOwnETag(t *testing.T) {
 	manager := newFlexTestManager(t, "charlevoix-flex.zip")
 	ctx := context.Background()
-	require.NotEmpty(t, manager.GetSystemETag())
+	feedETag := manager.GetSystemETag()
+	require.NotEmpty(t, feedETag)
 	manager.flexIndex = nil // forces a rebuild on the unchanged reload
-	_, err := manager.GtfsDB.DB.ExecContext(ctx, "DROP TABLE ondemand_stop_services")
+	_, err := manager.GtfsDB.DB.ExecContext(ctx, "ALTER TABLE ondemand_stop_services RENAME TO hidden_stop_services")
 	require.NoError(t, err)
 
 	changed, err := manager.ReloadStatic(ctx)
 	require.NoError(t, err)
 	require.False(t, changed)
+	degraded := manager.GetSystemETag()
+	assert.NotEmpty(t, degraded, "responses built without the index keep conditional requests")
+	assert.NotEqual(t, feedETag, degraded, "responses built without the index must not carry the feed's ETag")
 
-	assert.Empty(t, manager.GetSystemETag(), "an empty on-demand index must not carry the feed's ETag")
+	// The next reload of the same feed rebuilds the index and restores the
+	// feed's ETag, so clients holding the degraded tag get the full body.
+	_, err = manager.GtfsDB.DB.ExecContext(ctx, "ALTER TABLE hidden_stop_services RENAME TO ondemand_stop_services")
+	require.NoError(t, err)
+	_, err = manager.ReloadStatic(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, feedETag, manager.GetSystemETag())
+}
+
+func TestNoOnDemandIndexETag(t *testing.T) {
+	assert.Equal(t, `W/"abc-no-ondemand"`, noOnDemandIndexETag(`W/"abc"`))
+	assert.Empty(t, noOnDemandIndexETag(""), "no feed ETag stays untagged")
 }

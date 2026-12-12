@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -942,6 +943,19 @@ func readSystemETag(ctx context.Context, gtfsDB *gtfsdb.Client) string {
 	}
 
 	return `W/"` + metadata.FileHash + `"`
+}
+
+// noOnDemandIndexETag returns the ETag to publish while the on-demand index
+// build has failed: the feed's ETag with a suffix, or "" when there is none.
+// Responses built without the index (empty /ondemand payloads, /where without
+// on-demand pointers) keep conditional requests, and the tag changes back
+// once a build succeeds, so a revalidating client gets the full body instead
+// of a 304 for the same feed hash.
+func noOnDemandIndexETag(eTag string) string {
+	if eTag == "" {
+		return ""
+	}
+	return strings.TrimSuffix(eTag, `"`) + `-no-ondemand"`
 }
 
 // FeedExpiresAt reads the feed expiry time from the database.
