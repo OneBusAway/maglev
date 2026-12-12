@@ -1663,7 +1663,7 @@ SELECT DISTINCT
     fst.drop_off_booking_rule_id
 FROM flex_stop_times fst
 JOIN trips t ON t.id = fst.trip_id
-WHERE t.route_id IN (sqlc.slice('route_ids'))
+WHERE t.route_id IN (sqlc.slice(route_ids))
 ORDER BY t.route_id ASC, fst.location_id ASC, fst.location_group_id ASC;
 
 -- name: ListLocations :many
