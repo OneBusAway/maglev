@@ -812,10 +812,13 @@ WHERE
 -- name: GetShapePointsByTripID :many
 SELECT
     s.lat,
-    s.lon
+    s.lon,
+    sdd.cumulative_distance_m
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
+    LEFT JOIN shape_derived_distances sdd
+        ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
 WHERE
     t.id = ?
 ORDER BY
@@ -1357,6 +1360,76 @@ ORDER BY trip_id, stop_sequence;
 SELECT trip_id, stop_id, stop_sequence, arrival_time, departure_time FROM stop_times
 WHERE trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY trip_id ASC, stop_sequence ASC;
+
+-- name: GetBlockStopTimesWithDistanceForTripIDs :many
+SELECT
+    st.trip_id,
+    st.stop_id,
+    st.stop_sequence,
+    st.arrival_time,
+    st.departure_time,
+    tsd.distance_along_trip_m,
+    tg.total_distance_m,
+    tg.has_shape,
+    tg.shape_start_lat,
+    tg.shape_start_lon,
+    tg.shape_end_lat,
+    tg.shape_end_lon
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+LEFT JOIN trip_geometry tg
+    ON tg.trip_id = st.trip_id
+WHERE st.trip_id IN (sqlc.slice('trip_ids'))
+ORDER BY st.trip_id ASC, st.stop_sequence ASC;
+
+-- name: GetStopTimesWithDistanceForTrip :many
+SELECT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    tsd.distance_along_trip_m,
+    tg.has_shape
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+LEFT JOIN trip_geometry tg
+    ON tg.trip_id = st.trip_id
+WHERE st.trip_id = ?
+ORDER BY st.stop_sequence ASC;
+
+-- name: GetTripStopDistancesForTrip :many
+SELECT
+    stop_sequence,
+    distance_along_trip_m
+FROM trip_stop_distances
+WHERE trip_id = ?
+ORDER BY stop_sequence ASC;
+
+-- name: GetShapePointsWithDerivedDistanceByIDs :many
+SELECT
+    s.shape_id,
+    s.lat,
+    s.lon,
+    s.shape_pt_sequence,
+    sdd.cumulative_distance_m
+FROM shapes s
+LEFT JOIN shape_derived_distances sdd
+    ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
+WHERE s.shape_id IN (sqlc.slice('shape_ids'))
+ORDER BY s.shape_id ASC, s.shape_pt_sequence ASC;
+
+-- name: ClearShapeDerivedDistances :exec
+DELETE FROM shape_derived_distances WHERE TRUE;
+
+-- name: ClearTripGeometry :exec
+DELETE FROM trip_geometry WHERE TRUE;
+
+-- name: ClearTripStopDistances :exec
+DELETE FROM trip_stop_distances WHERE TRUE;
 
 -- name: GetStopIDsForTripIDs :many
 SELECT trip_id, stop_id FROM stop_times

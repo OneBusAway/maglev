@@ -142,6 +142,12 @@ type Shape struct {
 	ShapeDistTraveled sql.NullFloat64
 }
 
+type ShapeDerivedDistance struct {
+	ShapeID             string
+	ShapePtSequence     int64
+	CumulativeDistanceM float64
+}
+
 type Stop struct {
 	ID                 string
 	Code               sql.NullString
@@ -215,4 +221,20 @@ type Trip struct {
 	BikesAllowed         sql.NullInt64
 	MinArrivalTime       sql.NullInt64
 	MaxDepartureTime     sql.NullInt64
+}
+
+type TripGeometry struct {
+	TripID         string
+	TotalDistanceM float64
+	HasShape       int64
+	ShapeStartLat  sql.NullFloat64
+	ShapeStartLon  sql.NullFloat64
+	ShapeEndLat    sql.NullFloat64
+	ShapeEndLon    sql.NullFloat64
+}
+
+type TripStopDistance struct {
+	TripID             string
+	StopSequence       int64
+	DistanceAlongTripM float64
 }

@@ -334,6 +334,27 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
     	id TEXT PRIMARY KEY,
     	code TEXT
 	);
+	CREATE TABLE IF NOT EXISTS shapes (
+		shape_id TEXT NOT NULL,
+		shape_pt_sequence INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS shape_derived_distances (
+		shape_id TEXT NOT NULL,
+		shape_pt_sequence INTEGER NOT NULL,
+		cumulative_distance_m REAL NOT NULL,
+		PRIMARY KEY (shape_id, shape_pt_sequence)
+	);
+	CREATE TABLE IF NOT EXISTS trip_geometry (
+		trip_id TEXT PRIMARY KEY,
+		total_distance_m REAL NOT NULL,
+		has_shape INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS trip_stop_distances (
+		trip_id TEXT NOT NULL,
+		stop_sequence INTEGER NOT NULL,
+		distance_along_trip_m REAL NOT NULL,
+		PRIMARY KEY (trip_id, stop_sequence)
+	);
 `
 	t.Cleanup(func() {
 		ddl = originalDDL
@@ -761,6 +782,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Do not overwrite hashes for existing versions.
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+		2: "ad9584f7418bca8f9d4c77f47854cad429cdffd311424454d1ae3f574112e192",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

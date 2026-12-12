@@ -166,7 +166,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -614,6 +614,13 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	}
 	logging.LogOperation(logger, "block_layover_index_built")
 
+	logging.LogOperation(logger, "building_trip_geometry")
+	if err := c.buildTripGeometry(ctx, tx); err != nil {
+		logging.LogError(logger, "Unable to build trip geometry", err)
+		return false, fmt.Errorf("unable to build trip geometry: %w", err)
+	}
+	logging.LogOperation(logger, "trip_geometry_built")
+
 	// Persist feed_expires_at inside the same transaction so it's atomic with
 	// the calendar data it was derived from.
 	if err := updateFeedExpiresAtFromCalendar(ctx, qtx); err != nil {
@@ -788,6 +795,15 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
+	if err := q.ClearTripStopDistances(ctx); err != nil {
+		return fmt.Errorf("error clearing trip_stop_distances: %w", err)
+	}
+	if err := q.ClearTripGeometry(ctx); err != nil {
+		return fmt.Errorf("error clearing trip_geometry: %w", err)
+	}
+	if err := q.ClearShapeDerivedDistances(ctx); err != nil {
+		return fmt.Errorf("error clearing shape_derived_distances: %w", err)
+	}
 	if err := q.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing stop_agencies: %w", err)
 	}
