@@ -1,0 +1,127 @@
+name: Duplicate issues
+
+# Advisory only: ranks similar existing issues and posts or updates a sticky
+# comment. Never closes or labels the issue as a duplicate.
+on:
+  issues:
+    types:
+      - opened
+      - edited
+      - reopened
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: duplicate-issues-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    name: Detect duplicates
+    runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'OneBusAway/maglev' &&
+      github.event.issue.pull_request == null &&
+      github.event.issue.user.type != 'Bot'
+    steps:
+      # Pinned to commit SHAs because this job holds a write token.
+      # Dependabot updates the SHA and the version comment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          # The checker uses only the standard library.
+          cache: false
+
+      - name: Build the checker
+        run: go build -o "$RUNNER_TEMP/duplicateissues" ./cmd/duplicateissues
+
+      # Cap historical issue volume for API rate limits. Open and closed
+      # issues are both included; pull requests are dropped via jq.
+      - name: Collect candidate issues
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          jq -r '.issue.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.md"
+          jq -r '.issue.title // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/title.txt"
+
+          # Up to 3 pages × 100 = 300 most recently updated issues/PRs.
+          # PRs are filtered out; the current issue is kept so the checker
+          # can skip it by number without special-casing empty bodies.
+          # pipefail keeps a failed gh api from becoming an empty [] that
+          # would make ranking look like "no matches" and delete a sticky
+          # comment.
+          {
+            for page in 1 2 3; do
+              gh api "repos/$REPO/issues?state=all&per_page=100&page=$page&sort=updated&direction=desc" \
+                --jq '[.[] | select(.pull_request == null) | {number, title, body: (.body // ""), state}]'
+            done
+          } | jq -s 'add // []' > "$RUNNER_TEMP/candidates.json"
+
+          echo "candidates=$(jq 'length' "$RUNNER_TEMP/candidates.json")"
+
+      - name: Rank potential duplicates
+        id: rank
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          title=$(cat "$RUNNER_TEMP/title.txt")
+          set +e
+          "$RUNNER_TEMP/duplicateissues" \
+            -issue-number "$ISSUE_NUMBER" \
+            -issue-title "$title" \
+            -issue-body "$RUNNER_TEMP/body.md" \
+            -candidates "$RUNNER_TEMP/candidates.json" \
+            > "$RUNNER_TEMP/report.md"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          if [ -s "$RUNNER_TEMP/report.md" ]; then
+            echo "has_matches=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_matches=false" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$RUNNER_TEMP/report.md" || true
+
+      # One sticky comment per issue, found by its marker and edited in
+      # place. When matches disappear after an edit, delete the comment.
+      - name: Update the issue comment
+        if: steps.rank.outputs.exit_code == '0'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          HAS_MATCHES: ${{ steps.rank.outputs.has_matches }}
+        run: |
+          set -euo pipefail
+          # Fetch matching comment IDs fully before selecting one. A failed
+          # list request must not look like "no comment" and POST a duplicate.
+          gh api --paginate "repos/$REPO/issues/$ISSUE_NUMBER/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- maglev-duplicate-issue-detection -->"))) | .id' \
+            > "$RUNNER_TEMP/comment_ids.txt"
+          comment_id=$(head -n 1 "$RUNNER_TEMP/comment_ids.txt" || true)
+          if [ "$HAS_MATCHES" = "true" ]; then
+            if [ -n "$comment_id" ]; then
+              gh api -X PATCH "repos/$REPO/issues/comments/$comment_id" -F body=@"$RUNNER_TEMP/report.md" > /dev/null
+            else
+              gh api -X POST "repos/$REPO/issues/$ISSUE_NUMBER/comments" -F body=@"$RUNNER_TEMP/report.md" > /dev/null
+            fi
+          elif [ -n "$comment_id" ]; then
+            gh api -X DELETE "repos/$REPO/issues/comments/$comment_id" > /dev/null
+          fi
+
+      - name: Fail on checker errors
+        if: steps.rank.outputs.exit_code != '0'
+        run: |
+          echo "duplicateissues exited with ${{ steps.rank.outputs.exit_code }}"
+          exit 1
