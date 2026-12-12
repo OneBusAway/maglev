@@ -83,8 +83,20 @@ type preparedTripStatus struct {
 // queries use. A trip missing from the static data, such as a GTFS-RT ADDED
 // trip, is not flex-only.
 func (api *RestAPI) isFlexOnlyTrip(ctx context.Context, tripID string) bool {
-	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
 	return err == nil && !trip.MinArrivalTime.Valid
+}
+
+// withoutBlockMateVehicleForFlexOnlyTrip drops a vehicle that vehicleForTrip
+// found through the trip's block when the trip is flex-only. A flex-only trip
+// is in no block, so a block mate's bus is not serving it, and its status
+// would otherwise describe the block mate's trip.
+func (api *RestAPI) withoutBlockMateVehicleForFlexOnlyTrip(ctx context.Context, vehicle *gtfs.Vehicle, tripID string) *gtfs.Vehicle {
+	reportsTrip := vehicle != nil && vehicle.Trip != nil && vehicle.Trip.ID.ID == tripID
+	if vehicle == nil || reportsTrip || !api.isFlexOnlyTrip(ctx, tripID) {
+		return vehicle
+	}
+	return nil
 }
 
 // BuildTripStatus builds a TripStatus for the given trip.

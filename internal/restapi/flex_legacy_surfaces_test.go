@@ -226,3 +226,20 @@ func roundLocation(value any) map[string]any {
 	}
 	return rounded
 }
+
+// A flex-only trip shares her-block with her-trip, whose bus is live. That bus
+// is not serving the flex trip, so the flex trip must not report it: with no
+// vehicle of its own, it has no status.
+func TestFlexOnlyTripInTimedBlock_IgnoresBlockMateVehicle(t *testing.T) {
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(pointerFixtureClock), "flex-shared-block.zip", blockSharingFlexFiles())
+	lat, lon := float32(44.31), float32(-94.46)
+	api.GtfsManager.MockAddVehicleWithOptions("her-bus", flexfixtures.GDHerTripID, flexfixtures.GDHermannRouteID, gtfs.MockVehicleOptions{
+		Position:  &realtimegtfs.Position{Latitude: &lat, Longitude: &lon},
+		Timestamp: &pointerFixtureClock,
+	})
+
+	resp, body := callAPIHandler[map[string]any](t, api, "/api/where/trip-details/gd_her-flex.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	entry := body["data"].(map[string]any)["entry"].(map[string]any)
+	assert.NotContains(t, entry, "status", "her-bus serves her-trip, not the flex trip")
+}
