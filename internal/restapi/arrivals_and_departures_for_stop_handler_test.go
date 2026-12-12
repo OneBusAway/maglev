@@ -1157,6 +1157,8 @@ func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode
 	})
 	require.NoError(t, err)
 
+	cacheTripTimeBounds(t, api, tripID)
+
 	combinedStopID = utils.FormCombinedID(agencyID, stopCode)
 	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
 	scheduledArrivalMs = serviceMidnight.Add(arrivalOffset).UnixMilli()
@@ -1188,7 +1190,21 @@ func addDownstreamStop(t *testing.T, api *RestAPI, tripID string) string {
 		DepartureTime: int64(9*time.Hour + 5*time.Minute),
 	})
 	require.NoError(t, err)
+	cacheTripTimeBounds(t, api, tripID)
 	return downstreamStopID
+}
+
+// cacheTripTimeBounds sets a hand-built trip's cached first arrival and last
+// departure from its stop_times, as the importer does. The timed-trip queries
+// skip a trip whose min_arrival_time is NULL as flex-only.
+func cacheTripTimeBounds(t *testing.T, api *RestAPI, tripID string) {
+	t.Helper()
+	_, err := api.GtfsManager.GtfsDB.DB.Exec(`
+		UPDATE trips SET
+			min_arrival_time   = (SELECT MIN(arrival_time)   FROM stop_times WHERE trip_id = trips.id),
+			max_departure_time = (SELECT MAX(departure_time) FROM stop_times WHERE trip_id = trips.id)
+		WHERE id = ?`, tripID)
+	require.NoError(t, err)
 }
 
 // addDownstreamSTU adds a downstream stop and a TripUpdate targeting only that
@@ -1723,6 +1739,7 @@ func addEarlierBlockTrip(t *testing.T, api *RestAPI) string {
 		DepartureTime: int64(7 * time.Hour),
 	})
 	require.NoError(t, err)
+	cacheTripTimeBounds(t, api, earlierTripID)
 	return earlierTripID
 }
 

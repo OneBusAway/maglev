@@ -550,7 +550,7 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 		if !prepared.extras.deviationResolved {
 			continue
 		}
-		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+		if stopTimes, _ := api.statusStopTimes(ctx, prepared.input.dbTripID); len(stopTimes) > 0 {
 			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
 		}
 		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
