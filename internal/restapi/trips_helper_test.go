@@ -2252,7 +2252,7 @@ func TestSelectFrequency(t *testing.T) {
 }
 
 func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
-	api := createTestApi(t)
+	api := createTestApiWithFeed(t, "../../testdata/raba.zip")
 	defer api.Shutdown()
 
 	ctx := context.Background()

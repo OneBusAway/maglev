@@ -1045,6 +1045,8 @@ func TestProjectStopsInSequence_MonotonicAlongShape(t *testing.T) {
 	require.Len(t, data, 1)
 	td := data[0]
 	shape := api.loadBlockShapes(ctx, refs)[tripID]
+	require.GreaterOrEqual(t, len(shape.points), 2, "trip should have a usable shape")
+	require.Len(t, shape.cumDistances, len(shape.points))
 	require.GreaterOrEqual(t, len(td.stopTimes), 2)
 
 	stopByID, err := api.fetchStopCoords(ctx, td.stopIDs())

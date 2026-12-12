@@ -675,15 +675,34 @@ func averageTravelVelocity(tripStops []blockStopMetric) float64 {
 // straight-line distance from the end of one trip's shape to the start of
 // the next one's, or 0 when either trip has no shape.
 func shapeGapDistance(from, to blockTripData) float64 {
-	if from.shapeEnd != nil && to.shapeStart != nil {
-		return utils.Distance(from.shapeEnd.Lat, from.shapeEnd.Lon, to.shapeStart.Lat, to.shapeStart.Lon)
-	}
-	if len(from.shapePoints) == 0 || len(to.shapePoints) == 0 {
+	end, hasEnd := shapeEndPoint(from)
+	start, hasStart := shapeStartPoint(to)
+	if !hasEnd || !hasStart {
 		return 0
 	}
-	end := from.shapePoints[len(from.shapePoints)-1]
-	start := to.shapePoints[0]
-	return utils.Distance(end.Latitude, end.Longitude, start.Latitude, start.Longitude)
+	return utils.Distance(end.Lat, end.Lon, start.Lat, start.Lon)
+}
+
+func shapeStartPoint(t blockTripData) (models.Location, bool) {
+	if t.shapeStart != nil {
+		return *t.shapeStart, true
+	}
+	if len(t.shapePoints) > 0 {
+		p := t.shapePoints[0]
+		return models.Location{Lat: p.Latitude, Lon: p.Longitude}, true
+	}
+	return models.Location{}, false
+}
+
+func shapeEndPoint(t blockTripData) (models.Location, bool) {
+	if t.shapeEnd != nil {
+		return *t.shapeEnd, true
+	}
+	if len(t.shapePoints) > 0 {
+		p := t.shapePoints[len(t.shapePoints)-1]
+		return models.Location{Lat: p.Latitude, Lon: p.Longitude}, true
+	}
+	return models.Location{}, false
 }
 
 // metricsForStop is the Java applyBlockLocationToBean formula:

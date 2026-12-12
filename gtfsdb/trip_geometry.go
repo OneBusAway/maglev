@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -156,7 +157,7 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 				for i, r := range refs {
 					stopIDs[i] = r.StopID
 				}
-				patternKey := strings.Join(stopIDs, "\x00")
+				patternKey := encodeStopPatternKey(stopIDs)
 				distances, ok := patternCache[patternKey]
 				if !ok {
 					distances = geometry.ProjectStopsInSequence(stopIDs, stopCoords, points, cumDist)
@@ -331,4 +332,17 @@ func loadTripStopRefsTx(ctx context.Context, q *Queries, tripIDs []string) (map[
 		byTrip[r.TripID] = append(byTrip[r.TripID], r)
 	}
 	return byTrip, nil
+}
+
+// encodeStopPatternKey builds an injective, length-prefixed key for an ordered
+// slice of stop IDs so embedded delimiters or NUL bytes cannot cause collisions.
+func encodeStopPatternKey(stopIDs []string) string {
+	var b strings.Builder
+	for _, id := range stopIDs {
+		b.WriteString(strconv.Itoa(len(id)))
+		b.WriteByte(':')
+		b.WriteString(id)
+		b.WriteByte('|')
+	}
+	return b.String()
 }

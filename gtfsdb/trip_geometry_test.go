@@ -195,8 +195,13 @@ func TestBackfillTripGeometry_UpgradesUnchangedFeedOnStartup(t *testing.T) {
 	})
 	storeZip(t, client, gtfsZip, "v1.zip")
 
-	// Simulate a DB imported under schemaVersion 1 (derived tables empty, feed hash unchanged).
-	_, err = client.DB.ExecContext(ctx, `DELETE FROM trip_stop_distances; DELETE FROM trip_geometry; DELETE FROM shape_derived_distances; PRAGMA user_version = 1;`)
+	// Simulate a DB imported under schemaVersion 1 (v2 tables absent, feed hash unchanged).
+	_, err = client.DB.ExecContext(ctx, `
+		DROP TABLE trip_stop_distances;
+		DROP TABLE trip_geometry;
+		DROP TABLE shape_derived_distances;
+		PRAGMA user_version = 1;
+	`)
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 
@@ -275,17 +280,40 @@ func TestBuildTripGeometry_RollbackPreservesPriorData(t *testing.T) {
 	})
 	storeZip(t, client, feedV1, "feed.zip")
 
-	// Force a failure inside a transaction after buildTripGeometry runs and roll back.
-	tx, err := client.DB.BeginTx(ctx, nil)
+	// Force a failure during replacement import when inserting derived stop distances.
+	_, err = client.DB.ExecContext(ctx, `
+		CREATE TRIGGER fail_trip_stop_distances_insert
+		BEFORE INSERT ON trip_stop_distances
+		BEGIN
+			SELECT RAISE(ABORT, 'forced geometry build failure');
+		END;
+	`)
 	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `DELETE FROM trip_stop_distances; DELETE FROM trip_geometry; DELETE FROM shape_derived_distances;`)
-	require.NoError(t, err)
-	require.NoError(t, tx.Rollback())
 
-	var shapeCount, tripCount, stopDistCount int
+	feedV2 := writeGTFSZip(t, map[string]string{
+		"agency.txt":   "agency_id,agency_name,agency_url,agency_timezone\nA1,Agency,https://example.com,UTC\n",
+		"routes.txt":   "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,A1,1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nS1,1,1,1,1,1,1,1,20250101,20261231\n",
+		"stops.txt":    "stop_id,stop_name,stop_lat,stop_lon\nST1,One,40.0,-122.0\nST2,Two,40.02,-122.0\n",
+		"shapes.txt":   "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nSH2,40.0,-122.0,1\nSH2,40.02,-122.0,2\n",
+		"trips.txt":    "route_id,service_id,trip_id,shape_id\nR1,S1,T_FAIL,SH2\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"T_FAIL,09:00:00,09:00:00,ST1,1\nT_FAIL,09:15:00,09:15:00,ST2,2\n",
+	})
+	parsedV2, err := ParseGtfsData(feedV2, "feed.zip")
+	require.NoError(t, err)
+	_, err = client.StoreGtfsData(ctx, parsedV2)
+	require.Error(t, err, "replacement import must fail when derived geometry insert fails")
+
+	_, err = client.DB.ExecContext(ctx, `DROP TRIGGER fail_trip_stop_distances_insert`)
+	require.NoError(t, err)
+
+	var shapeCount, tripCount, stopDistCount, baseTripCount int
+	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trips WHERE id = 'T_KEEP'`).Scan(&baseTripCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM shape_derived_distances WHERE shape_id = 'SH1'`).Scan(&shapeCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_geometry WHERE trip_id = 'T_KEEP'`).Scan(&tripCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_stop_distances WHERE trip_id = 'T_KEEP'`).Scan(&stopDistCount))
+	assert.Equal(t, 1, baseTripCount)
 	assert.Equal(t, 2, shapeCount)
 	assert.Equal(t, 1, tripCount)
 	assert.Equal(t, 2, stopDistCount)
