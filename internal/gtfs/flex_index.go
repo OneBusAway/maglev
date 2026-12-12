@@ -96,6 +96,8 @@ func buildFlexIndex(ctx context.Context, gtfsDB *gtfsdb.Client, logger *slog.Log
 
 // warnInertRuleCalendars logs, once per reload rather than per request, each
 // rule calendar the /ondemand builder drops because it compiles to no calendar.
+// A rule is dropped only when all of its calendars are inert, so the message
+// names the calendar, not the rules.
 // It is diagnostic only, so a failed query is logged and never fails the build.
 func warnInertRuleCalendars(ctx context.Context, gtfsDB *gtfsdb.Client, logger *slog.Logger) {
 	rows, err := gtfsDB.Queries.ListInertOnDemandRuleCalendars(ctx)
@@ -104,7 +106,7 @@ func warnInertRuleCalendars(ctx context.Context, gtfsDB *gtfsdb.Client, logger *
 		return
 	}
 	for _, row := range rows {
-		logger.Warn("dropping on-demand rules whose calendar has no service days or added dates",
+		logger.Warn("on-demand rule calendar has no service days or added dates; rules relying only on it are dropped",
 			slog.String("service_id", row.ServiceID), slog.String("gtfs_service_id", row.GtfsServiceID))
 	}
 }
