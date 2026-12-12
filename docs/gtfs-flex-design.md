@@ -312,8 +312,11 @@ tables.
   so group-member stops that appear in no `stop_times` row still get an agency
   (search-stop reads this index with no fallback). `stops-for-location` keeps skipping
   route-less stops (no `/where` change in v1).
-- Block indexing (`buildBlockTripIndex`, `buildBlockLayoverIndex`) operates on trips'
-  timed records only; a trip with no timed records is skipped by both.
+- A trip's timed records go to `stop_times` only when it has at least two of them.
+  A trip with fewer, such as a deviated trip with one timed stop, is stored as
+  flex-only: one stop is not a fixed-route trip. Block indexing
+  (`buildBlockTripIndex`, `buildBlockLayoverIndex`) operates on the stored timed
+  records, so it skips every flex-only trip.
 - Individual `Static.Warnings` are logged at `warn` (kind + file + row), capped at 200
   lines per import with a "… and N more" summary, alongside the existing count.
 - `CompileOnDemand(static *gtfs.Static) CompiledOnDemand` is a pure function
@@ -475,7 +478,9 @@ stop_times. `trip-details/{id}` for a flex-only trip returns the entity with
 with none, the status carries only what a serving vehicle reports (identity, position,
 orientation, occupancy, freshness) and no stop or deviation fields, and with no vehicle
 it is nil and the key is omitted. Every caller, trip-details and trip-for-vehicle
-included, gets the same answer.
+included, gets the same answer. The vehicle must report the flex-only trip itself:
+`vehicleForTrip` does not fall back to a block mate's vehicle for it, since the trip
+is in no block.
 
 **OpenAPI:** the `/ondemand` paths are added to a **local** `testdata/openapi-ondemand.yml`
 consumed by a new conformance test; `testdata/openapi.yml` stays upstream-synced.
