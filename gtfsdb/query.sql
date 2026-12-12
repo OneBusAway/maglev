@@ -1739,13 +1739,12 @@ WHERE stop_id IN (sqlc.slice('stop_ids'))
 GROUP BY stop_id
 ORDER BY stop_id ASC;
 
--- name: ListOnDemandStopServices :many
-SELECT stop_id, service_id FROM ondemand_stop_services ORDER BY stop_id ASC, service_id ASC;
-
 -- name: ListOnDemandServiceStopPoints :many
+-- ListOnDemandServiceStopPoints lists every stop pointer, with the stop's
+-- coordinates when the stop is stored.
 SELECT oss.service_id, oss.stop_id, s.lat, s.lon
 FROM ondemand_stop_services oss
-JOIN stops s ON s.id = oss.stop_id
+LEFT JOIN stops s ON s.id = oss.stop_id
 ORDER BY oss.service_id ASC, oss.stop_id ASC;
 
 -- name: ListInertOnDemandRuleCalendars :many
