@@ -105,15 +105,27 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
-// publishStaticSnapshot swaps in the region bounds and first agency of a reload.
-// The static lock covers only the swap and the cache replacement, so readers are
-// not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string) {
+// staticSnapshot is the in-memory state a reload derives from the database.
+type staticSnapshot struct {
+	regionBounds  map[string]*RegionBounds
+	firstAgencyID string
+	flexIndex     *FlexIndex
+	systemETag    string
+}
+
+// publishStaticSnapshot swaps in the snapshot of a reload. The static lock
+// covers only the swap and the cache replacement, so readers are not held up
+// by the logging that follows the reload. The ETag and the on-demand index
+// change in the same swap, so an ETag always names the index it was served
+// with.
+func (manager *Manager) publishStaticSnapshot(changed bool, snapshot staticSnapshot) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
-	manager.regionBounds = regionBounds
-	manager.firstAgencyID = firstAgencyID
+	manager.regionBounds = snapshot.regionBounds
+	manager.firstAgencyID = snapshot.firstAgencyID
+	manager.flexIndex = snapshot.flexIndex
+	manager.systemETag = snapshot.systemETag
 
 	// Replace direction and trip-distance caches together for the new feed.
 	// In-flight calculations retain the retired cache generation.
@@ -138,6 +150,31 @@ func (manager *Manager) currentRegionBounds() map[string]*RegionBounds {
 	manager.staticMutex.RLock()
 	defer manager.staticMutex.RUnlock()
 	return manager.regionBounds
+}
+
+// nextFlexIndex never fails the reload: the database has already been
+// swapped, so the rest of the in-memory state must still follow it. Unchanged
+// data keeps the index already built from it, so a periodic refresh does not
+// re-read the on-demand tables and re-parse every zone. A failed build
+// publishes no index (FlexIndex serves an empty one), so on-demand lookups go
+// dark and the next reload tries again even when the data is unchanged.
+func (manager *Manager) nextFlexIndex(ctx context.Context, dataChanged bool, logger *slog.Logger) *FlexIndex {
+	if current := manager.builtFlexIndex(); current != nil && !dataChanged {
+		return current
+	}
+	flexIndex, err := buildFlexIndex(ctx, manager.GtfsDB, logger)
+	if err != nil {
+		logging.LogError(logger, "Error building on-demand index; serving none", err)
+		return nil
+	}
+	return flexIndex
+}
+
+// builtFlexIndex returns the published index, or nil when none has been built.
+func (manager *Manager) builtFlexIndex() *FlexIndex {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return manager.flexIndex
 }
 
 // ReloadStatic is the single code path for importing GTFS static data into
@@ -175,9 +212,19 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID)
 
-	if eTag := manager.GetSystemETag(ctx); eTag != "" {
+	snapshot := staticSnapshot{
+		regionBounds:  newRegionBounds,
+		firstAgencyID: newFirstAgencyID,
+		flexIndex:     manager.nextFlexIndex(ctx, changed, logger),
+		systemETag:    readSystemETag(ctx, manager.GtfsDB),
+	}
+	if snapshot.flexIndex == nil {
+		snapshot.systemETag = noOnDemandIndexETag(snapshot.systemETag)
+	}
+	manager.publishStaticSnapshot(changed, snapshot)
+
+	if eTag := snapshot.systemETag; eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
 	}
 

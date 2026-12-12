@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,6 +65,10 @@ type Manager struct {
 	// feed without agency-ids gets an unprefixed situation ID, and the prefix
 	// appears once the first reload completes.
 	firstAgencyID string
+	flexIndex     *FlexIndex // on-demand view of the static data; see flex_index.go
+	// systemETag is published together with flexIndex, so no response pairs
+	// the new feed's ETag with the previous feed's index.
+	systemETag string
 
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle
@@ -919,17 +924,38 @@ func (manager *Manager) IsServiceActiveOnDate(ctx context.Context, serviceID str
 	}
 }
 
-// GetSystemETag reads the system ETag from the database.
+// GetSystemETag returns the ETag of the static data currently being served.
+// ReloadStatic publishes it in the same swap as the on-demand index.
+func (manager *Manager) GetSystemETag() string {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return manager.systemETag
+}
+
+// readSystemETag reads the imported feed's hash and formats it as the ETag.
 // It returns a weak entity tag as required by RFC 9110 section 8.8.3,
 // because compression middleware serves the same validator for identity
 // and compressed representations.
-func (manager *Manager) GetSystemETag(ctx context.Context) string {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+func readSystemETag(ctx context.Context, gtfsDB *gtfsdb.Client) string {
+	metadata, err := gtfsDB.Queries.GetImportMetadata(ctx)
 	if err != nil || metadata.FileHash == "" {
 		return ""
 	}
 
 	return `W/"` + metadata.FileHash + `"`
+}
+
+// noOnDemandIndexETag returns the ETag to publish while the on-demand index
+// build has failed: the feed's ETag with a suffix, or "" when there is none.
+// Responses built without the index (empty /ondemand payloads, /where without
+// on-demand pointers) keep conditional requests, and the tag changes back
+// once a build succeeds, so a revalidating client gets the full body instead
+// of a 304 for the same feed hash.
+func noOnDemandIndexETag(eTag string) string {
+	if eTag == "" {
+		return ""
+	}
+	return strings.TrimSuffix(eTag, `"`) + `-no-ondemand"`
 }
 
 // FeedExpiresAt reads the feed expiry time from the database.
