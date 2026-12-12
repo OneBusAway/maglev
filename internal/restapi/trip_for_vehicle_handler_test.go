@@ -226,6 +226,78 @@ func TestTripForVehicleWithFrequency(t *testing.T) {
 	assert.Equal(t, time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli(), entry.Frequency.EndTime.UnixMilli())
 }
 
+// TestTripForVehicle_MultiWindowFrequency verifies that a trip with multiple
+// frequencies.txt windows selects the active window at currentTime across
+// entry.Frequency, entry.Status.Frequency, and entry.Schedule.Frequency.
+func TestTripForVehicle_MultiWindowFrequency(t *testing.T) {
+	files := frequencyFixtureFiles()
+	files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+		freqTripID + ",06:00:00,09:00:00,600,0\n" +
+		freqTripID + ",09:00:00,12:00:00,900,0\n"
+
+	secondWindowTime := time.Date(2025, 6, 12, 10, 0, 0, 0, time.UTC)
+	wantStart := time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli()
+	wantEnd := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC).UnixMilli()
+	combinedRouteID := utils.FormCombinedID(freqAgencyID, freqRouteID)
+	const mockVehicleID = "FREQ_MULTI_WINDOW_VEHICLE"
+	vehicleID := utils.FormCombinedID(freqAgencyID, mockVehicleID)
+
+	tests := []struct {
+		name      string
+		clockTime time.Time
+		queryTime *time.Time
+	}{
+		{
+			name:      "time omitted uses clock in second window",
+			clockTime: secondWindowTime,
+		},
+		{
+			name:      "explicit time selects second window",
+			clockTime: frequencyFixtureClock,
+			queryTime: &secondWindowTime,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tc.clockTime), "multi-window-freq-vehicle.zip", files)
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			api.GtfsManager.MockAddAgency(freqAgencyID, "frequency-agency")
+			api.GtfsManager.MockAddRoute(combinedRouteID, freqAgencyID, combinedRouteID)
+			api.GtfsManager.MockAddTrip(freqTripID, freqAgencyID, combinedRouteID)
+			api.GtfsManager.MockAddVehicle(mockVehicleID, freqTripID, combinedRouteID)
+
+			params := url.Values{"includeSchedule": {"true"}}
+			if tc.queryTime != nil {
+				params.Set("time", fmt.Sprintf("%d", tc.queryTime.UnixMilli()))
+			}
+
+			resp, model := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(vehicleID, params))
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, http.StatusOK, model.Code)
+
+			entry := model.Data.Entry
+			require.NotNil(t, entry.Frequency, "entry.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Frequency.EndTime.UnixMilli())
+
+			require.NotNil(t, entry.Status, "entry.Status should be populated")
+			require.NotNil(t, entry.Status.Frequency, "entry.Status.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Status.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Status.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Status.Frequency.EndTime.UnixMilli())
+
+			require.NotNil(t, entry.Schedule, "entry.Schedule should be populated")
+			require.NotNil(t, entry.Schedule.Frequency, "entry.Schedule.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Schedule.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Schedule.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Schedule.Frequency.EndTime.UnixMilli())
+		})
+	}
+}
+
 // TestTripForVehicle_NonFrequencyTripNoFrequency verifies a vehicle whose trip
 // has no frequency entry still yields a nil frequency field (no regression).
 func TestTripForVehicle_NonFrequencyTripNoFrequency(t *testing.T) {
