@@ -25,7 +25,7 @@ func RenderComment(matches []Match) string {
 	for _, m := range matches {
 		pct := int(m.Score*100 + 0.5)
 		title := sanitizeTitle(m.Issue.Title)
-		fmt.Fprintf(&b, "- #%d %s (%d%% similar)\n", m.Issue.Number, title, pct)
+		fmt.Fprintf(&b, "- #%d %s (%s, %d%% similar)\n", m.Issue.Number, title, formatState(m.Issue.State), pct)
 	}
 	b.WriteString("\nIf none of these match, you can ignore this comment. ")
 	b.WriteString("This comment updates when the issue title or body changes.\n")
@@ -44,14 +44,27 @@ func sanitizeTitle(title string) string {
 	return escapeMarkdown(title)
 }
 
-// escapeMarkdown backslash-escapes GFM punctuation so issue titles render as
-// literal text instead of links, emphasis, or other markup.
+// formatState normalizes the GitHub issue state for the advisory line so
+// reporters can tell whether a match is still open or already closed.
+func formatState(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "open":
+		return "open"
+	case "closed":
+		return "closed"
+	default:
+		return "unknown"
+	}
+}
+
+// escapeMarkdown backslash-escapes GFM punctuation, @mentions, and HTML
+// delimiters so issue titles render as literal text.
 func escapeMarkdown(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
 		switch r {
-		case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!':
+		case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '@', '<', '>':
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
