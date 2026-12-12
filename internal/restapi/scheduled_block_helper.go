@@ -10,6 +10,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -89,13 +90,19 @@ type scheduledStopKey struct {
 // blockTripData bundles everything we need from one block trip so we only hit
 // the DB once per trip during snapshot construction.
 type blockTripData struct {
-	id           string
-	stopTimes    []gtfsdb.GetBlockStopTimesForTripIDsRow
-	shapePoints  []gtfs.ShapePoint
-	cumDistances []float64
-	totalDist    float64
-	firstSeconds int64
-	lastSeconds  int64
+	id                     string
+	shapeID                string
+	stopTimes              []gtfsdb.GetBlockStopTimesForTripIDsRow
+	persistedStopDistances []float64
+	hasPersistedGeometry   bool
+	hasShape               bool
+	shapeStart             *models.Location
+	shapeEnd               *models.Location
+	shapePoints            []gtfs.ShapePoint
+	cumDistances           []float64
+	totalDist              float64
+	firstSeconds           int64
+	lastSeconds            int64
 }
 
 // stopIDs returns the trip's stop IDs in stop_sequence order.
@@ -223,7 +230,7 @@ func (api *RestAPI) computeScheduledBlockSnapshot(
 	accumulateBlockSlack(stops, trips, tripOffsets)
 
 	snap := buildSnapshotFromStops(stops, trips, currentTime, serviceDate)
-	assignActiveTrip(snap, trips, tripOffsets)
+	api.assignActiveTrip(ctx, snap, trips, tripOffsets)
 	populateSnapshotCache(cache, snap, trips, currentTime, serviceDate)
 	return snap
 }
@@ -444,7 +451,7 @@ func absInt(n int) int {
 // the vehicle is running late or early (the deviation shift moves
 // DistanceAlongBlock across the boundary before clock time crosses the next
 // trip's firstSeconds).
-func assignActiveTrip(snap *scheduledBlockSnapshot, trips []blockTripData, tripOffsets []float64) {
+func (api *RestAPI) assignActiveTrip(ctx context.Context, snap *scheduledBlockSnapshot, trips []blockTripData, tripOffsets []float64) {
 	activeIdx := -1
 	for i, offset := range tripOffsets {
 		if snap.DistanceAlongBlock >= offset {
@@ -456,10 +463,21 @@ func assignActiveTrip(snap *scheduledBlockSnapshot, trips []blockTripData, tripO
 	}
 	active := trips[activeIdx]
 	snap.ActiveTripID = active.id
-	snap.ActiveTripShape = active.shapePoints
-	snap.ActiveTripCumulativeDistances = active.cumDistances
 	snap.ActiveTripTotalDistance = active.totalDist
 	snap.ActiveTripScheduledDistance = math.Max(0, snap.DistanceAlongBlock-tripOffsets[activeIdx])
+
+	if len(active.shapePoints) > 0 {
+		snap.ActiveTripShape = active.shapePoints
+		snap.ActiveTripCumulativeDistances = active.cumDistances
+		return
+	}
+	if active.hasPersistedGeometry && active.hasShape {
+		pts, cumDist := api.loadTripShapeWithDerivedDistances(ctx, active.id)
+		if len(pts) >= 2 {
+			snap.ActiveTripShape = pts
+			snap.ActiveTripCumulativeDistances = cumDist
+		}
+	}
 }
 
 // populateSnapshotCache indexes snap under every trip in the shift so later
@@ -506,14 +524,20 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 	// snapshot; the helper logs the cause.
 	stopByID, _ := api.fetchStopCoords(ctx, unionStopIDs)
 
-	projections := newBlockProjectionCache(stopByID)
+	var projections *blockProjectionCache
 	var cumulativeBlockDist float64
 	var blockSeq int
 	for i, t := range trips {
 		tripOffsets[i] = cumulativeBlockDist
 		var tripStopDistances []float64
 		var tripLength float64
-		if len(t.shapePoints) >= 2 {
+		if t.hasPersistedGeometry && len(t.persistedStopDistances) == len(t.stopTimes) {
+			tripStopDistances = t.persistedStopDistances
+			tripLength = t.totalDist
+		} else if len(t.shapePoints) >= 2 {
+			if projections == nil {
+				projections = newBlockProjectionCache(stopByID)
+			}
 			tripStopDistances = projections.distances(t, stopIDsByTrip[i])
 			tripLength = t.totalDist
 		} else {
@@ -651,6 +675,9 @@ func averageTravelVelocity(tripStops []blockStopMetric) float64 {
 // straight-line distance from the end of one trip's shape to the start of
 // the next one's, or 0 when either trip has no shape.
 func shapeGapDistance(from, to blockTripData) float64 {
+	if from.shapeEnd != nil && to.shapeStart != nil {
+		return utils.Distance(from.shapeEnd.Lat, from.shapeEnd.Lon, to.shapeStart.Lat, to.shapeStart.Lon)
+	}
 	if len(from.shapePoints) == 0 || len(to.shapePoints) == 0 {
 		return 0
 	}
@@ -711,11 +738,19 @@ func (api *RestAPI) applyScheduledTripPositionToStatus(
 	if len(stopTimes) == 0 || len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
 		return
 	}
-	// Block metrics degrade to zero distances rather than failing the
-	// snapshot; the helper logs the cause.
-	stopByID, _ := api.fetchStopCoords(ctx, stopIDsOf(stopTimes))
-	pos, orient, dist := scheduledTripPosition(
-		stopTimes, stopByID, shapePoints, cumulativeDistances, currentTime, serviceDate)
+	var pos *models.Location
+	var orient, dist float64
+	if stopDistances, ok := api.persistedStopDistancesForStopTimes(ctx, stopTimes); ok {
+		currentSeconds := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate)
+		dist = interpolateDistanceAtScheduledTime(currentSeconds, stopTimes, stopDistances)
+		pos, orient = positionAndOrientationAtDistance(shapePoints, cumulativeDistances, dist)
+	} else {
+		// Block metrics degrade to zero distances rather than failing the
+		// snapshot; the helper logs the cause.
+		stopByID, _ := api.fetchStopCoords(ctx, stopIDsOf(stopTimes))
+		pos, orient, dist = scheduledTripPosition(
+			stopTimes, stopByID, shapePoints, cumulativeDistances, currentTime, serviceDate)
+	}
 	status.ScheduledDistanceAlongTrip = dist
 
 	if pos != nil {
@@ -724,6 +759,73 @@ func (api *RestAPI) applyScheduledTripPositionToStatus(
 			status.Orientation = orient
 		}
 	}
+}
+
+// persistedStopDistancesForStopTimes loads persisted trip_stop_distances for
+// stopTimes when available and aligned on every stop_sequence.
+func (api *RestAPI) persistedStopDistancesForStopTimes(ctx context.Context, stopTimes []gtfsdb.StopTime) ([]float64, bool) {
+	if len(stopTimes) == 0 || api == nil || api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil {
+		return nil, false
+	}
+	rows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTripStopDistancesForTrip(ctx, stopTimes[0].TripID)
+	if err != nil || len(rows) < len(stopTimes) {
+		return nil, false
+	}
+	bySeq := make(map[int64]float64, len(rows))
+	for _, r := range rows {
+		bySeq[r.StopSequence] = r.DistanceAlongTripM
+	}
+	out := make([]float64, len(stopTimes))
+	for i, st := range stopTimes {
+		d, ok := bySeq[st.StopSequence]
+		if !ok {
+			return nil, false
+		}
+		out[i] = d
+	}
+	return out, true
+}
+
+// persistedTripScheduleStopTimes loads stop times and derived distances for
+// tripID in a single query when persisted. Shapeless trips (has_shape == 0)
+// emit DistanceAlongTrip = 0 to match calculateBatchStopDistances.
+func (api *RestAPI) persistedTripScheduleStopTimes(
+	ctx context.Context,
+	tripID string,
+	agencyID string,
+) ([]models.StopTime, bool, error) {
+	if api == nil || api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil {
+		return nil, false, nil
+	}
+	rows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesWithDistanceForTrip(ctx, tripID)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rows) == 0 {
+		return []models.StopTime{}, true, nil
+	}
+	out := make([]models.StopTime, 0, len(rows))
+	for _, r := range rows {
+		if !r.HasShape.Valid {
+			return nil, false, nil
+		}
+		var dist float64
+		if r.HasShape.Int64 == 1 {
+			if !r.DistanceAlongTripM.Valid {
+				return nil, false, nil
+			}
+			dist = r.DistanceAlongTripM.Float64
+		}
+		out = append(out, models.StopTime{
+			StopID:              utils.FormCombinedID(agencyID, r.StopID),
+			ArrivalTime:         models.NewModelDuration(time.Duration(r.ArrivalTime)),
+			DepartureTime:       models.NewModelDuration(time.Duration(r.DepartureTime)),
+			StopHeadsign:        nulls.StringOrEmpty(r.StopHeadsign),
+			DistanceAlongTrip:   dist,
+			HistoricalOccupancy: "",
+		})
+	}
+	return out, true, nil
 }
 
 // scheduledTripPosition projects a trip's schedule onto its shape at
@@ -887,36 +989,98 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 		tripIDs[i] = blockTrip.id
 	}
 
-	stopTimeRows, err := q.GetBlockStopTimesForTripIDs(ctx, tripIDs)
+	stopTimeRows, err := utils.QueryInBatches(ctx, tripIDs, q.GetBlockStopTimesWithDistanceForTripIDs)
 	if err != nil {
 		return nil
 	}
+	type persistedTripMeta struct {
+		totalDist  float64
+		hasShape   bool
+		shapeStart *models.Location
+		shapeEnd   *models.Location
+	}
 	stopTimesByTrip := make(map[string][]gtfsdb.GetBlockStopTimesForTripIDsRow, len(tripIDs))
+	persistedDistsByTrip := make(map[string][]float64, len(tripIDs))
+	persistedDistsValid := make(map[string]bool, len(tripIDs))
+	geomByTrip := make(map[string]persistedTripMeta, len(tripIDs))
 	for _, st := range stopTimeRows {
-		stopTimesByTrip[st.TripID] = append(stopTimesByTrip[st.TripID], st)
+		if _, seen := persistedDistsValid[st.TripID]; !seen {
+			persistedDistsValid[st.TripID] = true
+		}
+		stopTimesByTrip[st.TripID] = append(stopTimesByTrip[st.TripID], gtfsdb.GetBlockStopTimesForTripIDsRow{
+			TripID:        st.TripID,
+			StopID:        st.StopID,
+			StopSequence:  st.StopSequence,
+			ArrivalTime:   st.ArrivalTime,
+			DepartureTime: st.DepartureTime,
+		})
+		if st.DistanceAlongTripM.Valid {
+			persistedDistsByTrip[st.TripID] = append(persistedDistsByTrip[st.TripID], st.DistanceAlongTripM.Float64)
+		} else {
+			persistedDistsValid[st.TripID] = false
+		}
+		if _, hasMeta := geomByTrip[st.TripID]; !hasMeta && st.TotalDistanceM.Valid && st.HasShape.Valid {
+			meta := persistedTripMeta{
+				totalDist: st.TotalDistanceM.Float64,
+				hasShape:  st.HasShape.Int64 == 1,
+			}
+			if st.ShapeStartLat.Valid && st.ShapeStartLon.Valid {
+				meta.shapeStart = &models.Location{Lat: st.ShapeStartLat.Float64, Lon: st.ShapeStartLon.Float64}
+			}
+			if st.ShapeEndLat.Valid && st.ShapeEndLon.Valid {
+				meta.shapeEnd = &models.Location{Lat: st.ShapeEndLat.Float64, Lon: st.ShapeEndLon.Float64}
+			}
+			geomByTrip[st.TripID] = meta
+		}
 	}
 
-	shapesByTrip := api.loadBlockShapes(ctx, blockTrips)
+	var fallbackRefs []blockTripRef
+	for _, ref := range blockTrips {
+		if len(stopTimesByTrip[ref.id]) == 0 {
+			continue
+		}
+		_, hasGeom := geomByTrip[ref.id]
+		if !hasGeom || !persistedDistsValid[ref.id] {
+			fallbackRefs = append(fallbackRefs, ref)
+		}
+	}
+
+	var shapesByTrip map[string]blockShape
+	if len(fallbackRefs) > 0 {
+		shapesByTrip = api.loadBlockShapes(ctx, fallbackRefs)
+	}
 
 	out := make([]blockTripData, 0, len(tripIDs))
-	for _, id := range tripIDs {
+	for _, ref := range blockTrips {
+		id := ref.id
 		stopTimes := stopTimesByTrip[id]
 		if len(stopTimes) == 0 {
 			continue
 		}
-		shape := shapesByTrip[id]
-		out = append(out, blockTripData{
+		td := blockTripData{
 			id:           id,
+			shapeID:      ref.shapeID,
 			stopTimes:    stopTimes,
-			shapePoints:  shape.points,
-			cumDistances: shape.cumDistances,
-			totalDist:    shape.totalDist,
 			firstSeconds: utils.EffectiveStopTimeSeconds(stopTimes[0].ArrivalTime, stopTimes[0].DepartureTime),
 			lastSeconds: utils.EffectiveStopTimeSeconds(
 				stopTimes[len(stopTimes)-1].ArrivalTime,
 				stopTimes[len(stopTimes)-1].DepartureTime,
 			),
-		})
+		}
+		if g, hasGeom := geomByTrip[id]; hasGeom && persistedDistsValid[id] {
+			td.hasPersistedGeometry = true
+			td.hasShape = g.hasShape
+			td.totalDist = g.totalDist
+			td.persistedStopDistances = persistedDistsByTrip[id]
+			td.shapeStart = g.shapeStart
+			td.shapeEnd = g.shapeEnd
+		} else {
+			shape := shapesByTrip[id]
+			td.shapePoints = shape.points
+			td.cumDistances = shape.cumDistances
+			td.totalDist = shape.totalDist
+		}
+		out = append(out, td)
 	}
 	return out
 }
@@ -937,6 +1101,21 @@ type blockShape struct {
 // Shape errors are non-fatal: emitBlockStops falls back to haversine, still
 // correct just less precise. Real DB errors are logged so an operator sees
 // the degradation instead of silently losing shape-based precision.
+// loadTripShapeWithDerivedDistances fetches a single trip's shape points
+// along with persisted cumulative distances from shape_derived_distances.
+func (api *RestAPI) loadTripShapeWithDerivedDistances(ctx context.Context, tripID string) ([]gtfs.ShapePoint, []float64) {
+	rows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, tripID)
+	if err != nil {
+		warnIfRealDBError(err, "loadTripShapeWithDerivedDistances: shape lookup failed",
+			slog.String("trip_id", tripID))
+		return nil, nil
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return shapeDerivedRowsToPointsAndDistances(rows)
+}
+
 func (api *RestAPI) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef) map[string]blockShape {
 	shapeIDs := make([]string, 0, len(blockTrips))
 	for _, blockTrip := range blockTrips {
@@ -944,18 +1123,45 @@ func (api *RestAPI) loadBlockShapes(ctx context.Context, blockTrips []blockTripR
 			shapeIDs = append(shapeIDs, blockTrip.shapeID)
 		}
 	}
-	pointsByShapeID, err := api.shapePointsByShapeIDs(ctx, shapeIDs)
+	if len(shapeIDs) == 0 {
+		return map[string]blockShape{}
+	}
+	rows, err := utils.QueryInBatches(ctx, shapeIDs, api.GtfsManager.GtfsDB.Queries.GetShapePointsWithDerivedDistanceByIDs)
 	if err != nil {
 		warnIfRealDBError(err, "loadBlockShapes: shape lookup failed, degrading every trip to haversine fallback",
 			slog.Int("trip_count", len(blockTrips)))
 		return nil
 	}
 
-	shapesByID := make(map[string]blockShape, len(pointsByShapeID))
-	for shapeID, points := range pointsByShapeID {
-		shape := blockShape{points: points}
-		if len(points) >= 2 {
-			shape.cumDistances = preCalculateCumulativeDistances(points)
+	type accShape struct {
+		points   []gtfs.ShapePoint
+		cumDist  []float64
+		allValid bool
+	}
+	accByID := make(map[string]*accShape, len(shapeIDs))
+	for _, row := range rows {
+		acc := accByID[row.ShapeID]
+		if acc == nil {
+			acc = &accShape{allValid: true}
+			accByID[row.ShapeID] = acc
+		}
+		acc.points = append(acc.points, gtfs.ShapePoint{Latitude: row.Lat, Longitude: row.Lon})
+		if row.CumulativeDistanceM.Valid {
+			acc.cumDist = append(acc.cumDist, row.CumulativeDistanceM.Float64)
+		} else {
+			acc.allValid = false
+		}
+	}
+
+	shapesByID := make(map[string]blockShape, len(accByID))
+	for shapeID, acc := range accByID {
+		shape := blockShape{points: acc.points}
+		if len(acc.points) >= 2 {
+			if acc.allValid && len(acc.cumDist) == len(acc.points) {
+				shape.cumDistances = acc.cumDist
+			} else {
+				shape.cumDistances = preCalculateCumulativeDistances(acc.points)
+			}
 			shape.totalDist = shape.cumDistances[len(shape.cumDistances)-1]
 		}
 		shapesByID[shapeID] = shape
@@ -1031,22 +1237,7 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 // coordinates cannot be resolved (unknown stop_id in stopByID); at that
 // point we can't do any better than the pre-fix behaviour.
 func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
-	distances := make([]float64, len(stopIDs))
-	if len(stopIDs) == 0 {
-		return distances, 0
-	}
-	var cumulative float64
-	prev, prevOK := stopByID[stopIDs[0]]
-	distances[0] = 0
-	for i := 1; i < len(stopIDs); i++ {
-		curr, currOK := stopByID[stopIDs[i]]
-		if prevOK && currOK {
-			cumulative += utils.Distance(prev.Lat, prev.Lon, curr.Lat, curr.Lon)
-		}
-		distances[i] = cumulative
-		prev, prevOK = curr, currOK
-	}
-	return distances, cumulative
+	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopByID))
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
