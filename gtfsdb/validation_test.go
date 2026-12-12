@@ -1,6 +1,7 @@
 package gtfsdb
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,38 @@ func TestValidateAndFilterGTFSData_ForeignKeys_Filtering(t *testing.T) {
 			expectError:   false,
 		},
 		{
+			name: "stop time with NaN coordinates - filters invalid",
+			mutate: func(d *gtfs.Static) {
+				d.Trips = append(d.Trips, d.Trips[0])
+				valid := d.Trips[1].StopTimes[0]
+				nanLat, lon := math.NaN(), -122.3
+				nanStop := gtfs.Stop{Id: "nanstop", Latitude: &nanLat, Longitude: &lon}
+				d.Stops = append(d.Stops, nanStop)
+				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
+					valid,
+					{Stop: &nanStop, StopSequence: 2},
+				}
+			},
+			expectedTrips: 1,
+			expectError:   false,
+		},
+		{
+			name: "stop time with Inf coordinates - filters invalid",
+			mutate: func(d *gtfs.Static) {
+				d.Trips = append(d.Trips, d.Trips[0])
+				valid := d.Trips[1].StopTimes[0]
+				lat, infLon := 47.6, math.Inf(1)
+				infStop := gtfs.Stop{Id: "infstop", Latitude: &lat, Longitude: &infLon}
+				d.Stops = append(d.Stops, infStop)
+				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
+					valid,
+					{Stop: &infStop, StopSequence: 2},
+				}
+			},
+			expectedTrips: 1,
+			expectError:   false,
+		},
+		{
 			name: "all trips invalid returns error",
 			mutate: func(d *gtfs.Static) {
 				d.Trips[0].StopTimes = nil
@@ -298,12 +331,31 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 		Parent:    &noCoordParent,
 	})
 
+	// Add stops whose parent_station has NaN or Inf coordinates; they should be cleared.
+	nanLat, infLon := math.NaN(), math.Inf(1)
+	nanParent := gtfs.Stop{Id: "nan-parent", Latitude: &nanLat, Longitude: &lon}
+	infParent := gtfs.Stop{Id: "inf-parent", Latitude: &lat, Longitude: &infLon}
+	data.Stops = append(data.Stops, nanParent, infParent,
+		gtfs.Stop{
+			Id:        "stop5",
+			Latitude:  &lat,
+			Longitude: &lon,
+			Parent:    &nanParent,
+		},
+		gtfs.Stop{
+			Id:        "stop6",
+			Latitude:  &lat,
+			Longitude: &lon,
+			Parent:    &infParent,
+		},
+	)
+
 	if err := ValidateAndFilterGTFSData(data, nil); err != nil {
 		t.Fatalf("expected validation to succeed, got error: %v", err)
 	}
 
-	// stop2's orphan parent and stop4's coordinateless parent should be cleared.
-	var stop2, stop3, stop4 *gtfs.Stop
+	// stop2's orphan parent and stop4/stop5/stop6's unstored parents should be cleared.
+	var stop2, stop3, stop4, stop5, stop6 *gtfs.Stop
 	for i := range data.Stops {
 		switch data.Stops[i].Id {
 		case "stop2":
@@ -312,6 +364,10 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 			stop3 = &data.Stops[i]
 		case "stop4":
 			stop4 = &data.Stops[i]
+		case "stop5":
+			stop5 = &data.Stops[i]
+		case "stop6":
+			stop6 = &data.Stops[i]
 		}
 	}
 	if stop2 == nil {
@@ -334,5 +390,17 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 	}
 	if stop4.Parent != nil {
 		t.Errorf("expected stop4.Parent to be cleared, got %+v", stop4.Parent)
+	}
+	if stop5 == nil {
+		t.Fatal("stop5 was unexpectedly removed")
+	}
+	if stop5.Parent != nil {
+		t.Errorf("expected stop5.Parent to be cleared, got %+v", stop5.Parent)
+	}
+	if stop6 == nil {
+		t.Fatal("stop6 was unexpectedly removed")
+	}
+	if stop6.Parent != nil {
+		t.Errorf("expected stop6.Parent to be cleared, got %+v", stop6.Parent)
 	}
 }

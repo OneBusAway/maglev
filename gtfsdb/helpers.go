@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -1296,11 +1297,13 @@ const tooFewStopTimesProblem = "trip has fewer than two stop times"
 // minStopTimesPerTrip.
 const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
 
-// stopHasCoordinates reports whether s is non-nil and has both Latitude and
-// Longitude set. StoreGtfsData skips stops without coordinates, so references
-// to them cannot satisfy database foreign keys.
+// stopHasCoordinates reports whether s is non-nil and has finite Latitude and
+// Longitude values. StoreGtfsData skips stops without valid coordinates, so
+// references to them cannot satisfy database foreign keys.
 func stopHasCoordinates(s *gtfs.Stop) bool {
-	return s != nil && s.Latitude != nil && s.Longitude != nil
+	return s != nil &&
+		s.Latitude != nil && !math.IsNaN(*s.Latitude) && !math.IsInf(*s.Latitude, 0) &&
+		s.Longitude != nil && !math.IsNaN(*s.Longitude) && !math.IsInf(*s.Longitude, 0)
 }
 
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,

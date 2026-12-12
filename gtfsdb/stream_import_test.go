@@ -438,3 +438,62 @@ func TestStreamedImportSkipsStopTimesForCoordinatelessStops(t *testing.T) {
 		require.ErrorContains(t, err, "every trip was filtered out")
 	})
 }
+
+// TestStreamedImportSkipsStopsWithNonFiniteCoordinates checks that stops with
+// NaN or Inf coordinates are omitted from stops, parent_station references to
+// them are cleared, and stop_times referencing them are skipped without
+// failing import.
+func TestStreamedImportSkipsStopsWithNonFiniteCoordinates(t *testing.T) {
+	t.Run("unused NaN and Inf stops and parent_station references", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+				"nan_lat,NaN Lat,NaN,-122.3,1,\n" +
+				"nan_lon,NaN Lon,47.6,NaN,1,\n" +
+				"inf_lat,Inf Lat,Inf,-122.3,1,\n" +
+				"neg_inf_lon,Neg Inf Lon,47.6,-Inf,1,\n" +
+				"st1,One,47.6,-122.3,0,nan_lat\n" +
+				"st2,Two,47.7,-122.4,0,inf_lat\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:10:00,08:10:00,st2,2\n",
+		})
+
+		data, err := ParseGtfsData(feed, "source")
+		require.NoError(t, err)
+		client := newTestClient(t)
+		_, err = client.StoreGtfsData(t.Context(), data)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+		for _, id := range []string{"st1", "st2"} {
+			stop, err := client.Queries.GetStop(t.Context(), id)
+			require.NoError(t, err)
+			assert.False(t, stop.ParentStation.Valid)
+		}
+	})
+
+	t.Run("drops stop_times referencing NaN and Inf stops and skips short trips", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"nan_stop,NaN Stop,NaN,-122.3,0\n" +
+				"inf_stop,Inf Stop,47.6,+Inf,0\n" +
+				"st2,Two,47.7,-122.4,0\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\nr,s,short\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,nan_stop,2\n" +
+				"t1,08:10:00,08:10:00,st2,3\n" +
+				"short,09:00:00,09:00:00,st1,1\n" +
+				"short,09:05:00,09:05:00,inf_stop,2\n",
+		})
+
+		client := importStreamedFeed(t, feed)
+
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+	})
+}
