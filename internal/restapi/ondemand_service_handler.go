@@ -1,8 +1,6 @@
 package restapi
 
 import (
-	"database/sql"
-	"errors"
 	"net/http"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -27,11 +25,7 @@ func (api *RestAPI) onDemandServiceHandler(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	service, err := api.GtfsManager.GtfsDB.Queries.GetOnDemandService(ctx, serviceID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			api.sendNotFound(w, r)
-			return
-		}
-		api.serverErrorResponse(w, r, err)
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 	if service.AgencyID != agencyID {
