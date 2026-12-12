@@ -190,7 +190,8 @@ func firstSituationTranslation(texts []gtfs.AlertText) *models.TranslatedString 
 	return &models.TranslatedString{Value: texts[0].Text, Lang: texts[0].Language}
 }
 
-// situationActiveWindows preserves input order and zero bounds for open ends.
+// situationActiveWindows preserves input order. An open end stays zero, which
+// ActiveWindow omits from the JSON.
 func situationActiveWindows(alert gtfs.Alert) []models.ActiveWindow {
 	windows := make([]models.ActiveWindow, 0, len(alert.ActivePeriods))
 	for _, period := range alert.ActivePeriods {

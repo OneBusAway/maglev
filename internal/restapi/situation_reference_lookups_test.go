@@ -185,6 +185,11 @@ func TestSituationReferencesWindowsAndTranslations(t *testing.T) {
 	}}))
 	require.Len(t, got, 1)
 	require.Equal(t, []models.ActiveWindow{{}, {}, {To: 3000}, {From: 2000, To: 3000}}, got[0].ActiveWindows)
+	// Java leaves a missing bound out of the JSON, so an open end must not
+	// be serialized as 0 (1 January 1970).
+	windowsJSON, err := json.Marshal(got[0].ActiveWindows)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{}, {}, {"to": 3000}, {"from": 2000, "to": 3000}]`, string(windowsJSON))
 	require.Equal(t, &models.TranslatedString{Value: "First", Lang: "en"}, got[0].Summary)
 	require.Nil(t, got[0].Description)
 	require.Equal(t, &models.TranslatedString{Value: "https://example.com", Lang: "en"}, got[0].URL)

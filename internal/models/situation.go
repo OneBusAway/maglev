@@ -25,9 +25,11 @@ type SituationConditionDetails struct {
 	DiversionStopIDs []string `json:"diversionStopIds"`
 }
 
+// ActiveWindow bounds are epoch milliseconds. A zero bound means the window is
+// open at that end and is omitted from the JSON, as Java does.
 type ActiveWindow struct {
-	From int64 `json:"from"`
-	To   int64 `json:"to"`
+	From int64 `json:"from,omitempty"`
+	To   int64 `json:"to,omitempty"`
 }
 
 type AffectedEntity struct {
