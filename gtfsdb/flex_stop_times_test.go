@@ -112,9 +112,10 @@ func TestStreamedImportKeepsStopsOfDeviatedTrip(t *testing.T) {
 	assert.Equal(t, []string{"S1", "S3"}, stopIDs["T1"])
 }
 
-// A deviated trip with one stop time at a stop still has two records, so it
-// is stored with that one stop time in stop_times.
-func TestStreamedImportKeepsDeviatedTripWithOneStop(t *testing.T) {
+// A deviated trip with one timed record has no fixed-route schedule, since
+// one stop is not a trip, so it is stored as flex-only with no stop_times
+// rows. Its flex records still make it an on-demand trip.
+func TestStreamedImportStoresDeviatedTripWithOneTimedStopAsFlexOnly(t *testing.T) {
 	files := flexFeedFiles()
 	files["trips.txt"] = "route_id,service_id,trip_id\nR1,WK,T1\nR1,WK,SHORT\n"
 	files["stop_times.txt"] = flexStopTimesHeader +
@@ -126,7 +127,8 @@ func TestStreamedImportKeepsDeviatedTripWithOneStop(t *testing.T) {
 	tripIDs, stopIDs := importFlexFeed(t, files)
 
 	assert.Equal(t, []string{"SHORT", "T1"}, tripIDs)
-	assert.Equal(t, []string{"S1"}, stopIDs["SHORT"])
+	assert.Empty(t, stopIDs["SHORT"])
+	assert.Equal(t, []string{"S1", "S3"}, stopIDs["T1"])
 }
 
 // A trip that serves only a GeoJSON location (locations.geojson, not

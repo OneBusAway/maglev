@@ -151,8 +151,11 @@ func (data *GtfsData) rows() *feedRows {
 var errStopped = errors.New("stopped reading")
 
 // stopTimes yields the timed stop times of the stored trips, one trip at a
-// time, and records each trip's ends. A trip with only windowed (flex)
-// records has no ends, so the block indexes skip it.
+// time, and records each trip's ends. A trip with fewer than
+// minStopTimesPerTrip timed records, such as a flex trip with only windowed
+// records or a deviated trip with one timed stop, has no fixed-route
+// schedule: it is stored as flex-only, with no stop_times and no ends, so the
+// block indexes skip it.
 func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 	return func(yield func(CreateStopTimeParams) bool) {
 		err := r.stream.EachTripStopTimes(func(tripIndex int, stopTimes []gtfs.ScheduledStopTime) error {
@@ -163,7 +166,7 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 			stopTimes = storedStopTimes(stopTimes)
 			r.keepFlexTrip(trip, stopTimes)
 			timed := timedStopTimes(stopTimes)
-			if len(timed) == 0 {
+			if len(timed) < minStopTimesPerTrip {
 				return nil
 			}
 			r.tripEnds = append(r.tripEnds, newTripEnds(trip, timed[0], timed[len(timed)-1]))
