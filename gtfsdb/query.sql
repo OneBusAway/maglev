@@ -189,7 +189,17 @@ SELECT DISTINCT
     routes.agency_id
 FROM
     stop_routes
-    JOIN routes ON stop_routes.route_id = routes.id;
+    JOIN routes ON stop_routes.route_id = routes.id
+UNION
+SELECT DISTINCT
+    ondemand_stop_services.stop_id,
+    ondemand_services.agency_id
+FROM
+    ondemand_stop_services
+    JOIN ondemand_services ON ondemand_services.id = ondemand_stop_services.service_id
+    -- Pointers may name stops that were never stored (no coordinates);
+    -- stop_agencies has a foreign key to stops.
+    JOIN stops ON stops.id = ondemand_stop_services.stop_id;
 
 -- name: ClearStopRoutes :exec
 DELETE FROM stop_routes
@@ -987,6 +997,8 @@ WHERE
 -- Every trip's scheduled span in the given blocks, ordered so the caller can
 -- walk one block's trips at a time to test the block's whole span against a
 -- window and pick an anchor trip within it -- see inServiceTripIDs.
+-- Trips with only flex records have no stop_times and so no span; they would
+-- sort first and stop the caller from anchoring their block.
 SELECT
     t.block_id,
     t.id,
@@ -997,6 +1009,7 @@ FROM
 WHERE
     t.block_id IN (sqlc.slice('block_ids'))
     AND t.service_id IN (sqlc.slice('service_ids'))
+    AND t.min_arrival_time IS NOT NULL
 ORDER BY
     t.block_id ASC,
     t.min_arrival_time ASC;
@@ -1508,23 +1521,198 @@ ORDER BY st.stop_sequence ASC
 LIMIT 1;
 
 -- name: GetStopBoundsPerAgency :many
+-- GetStopBoundsPerAgency covers the stops each agency's timed trips serve and
+-- everything its flex records reference: stops, zones and location group
+-- members. A zone-only feed has no stop_times at all.
+WITH agency_flex_records AS (
+    SELECT r.agency_id, f.stop_id, f.location_id, f.location_group_id
+    FROM routes r
+        JOIN trips t ON t.route_id = r.id
+        JOIN flex_stop_times f ON f.trip_id = t.id
+),
+agency_places AS (
+    SELECT r.agency_id, s.lat AS min_lat, s.lat AS max_lat, s.lon AS min_lon, s.lon AS max_lon
+    FROM routes r
+        JOIN trips t ON t.route_id = r.id
+        JOIN stop_times st ON st.trip_id = t.id
+        JOIN stops s ON s.id = st.stop_id
+    UNION ALL
+    SELECT afr.agency_id, s.lat, s.lat, s.lon, s.lon
+    FROM agency_flex_records afr
+        JOIN stops s ON s.id = afr.stop_id
+    UNION ALL
+    SELECT afr.agency_id, l.min_lat, l.max_lat, l.min_lon, l.max_lon
+    FROM agency_flex_records afr
+        JOIN locations l ON l.id = afr.location_id
+    UNION ALL
+    SELECT afr.agency_id, s.lat, s.lat, s.lon, s.lon
+    FROM agency_flex_records afr
+        JOIN location_group_stops lgs ON lgs.location_group_id = afr.location_group_id
+        JOIN stops s ON s.id = lgs.stop_id
+)
 SELECT
-    r.agency_id,
+    agency_id,
     COUNT(*) AS cnt,
-    CAST(MIN(s.lat) AS REAL) AS min_lat,
-    CAST(MAX(s.lat) AS REAL) AS max_lat,
-    CAST(MIN(s.lon) AS REAL) AS min_lon,
-    CAST(MAX(s.lon) AS REAL) AS max_lon
+    CAST(MIN(min_lat) AS REAL) AS min_lat,
+    CAST(MAX(max_lat) AS REAL) AS max_lat,
+    CAST(MIN(min_lon) AS REAL) AS min_lon,
+    CAST(MAX(max_lon) AS REAL) AS max_lon
 FROM
-    routes r
-    JOIN trips t ON t.route_id = r.id
-    JOIN stop_times st ON st.trip_id = t.id
-    JOIN stops s ON s.id = st.stop_id
+    agency_places
 GROUP BY
-    r.agency_id;
+    agency_id;
 
 -- name: BackfillTripsBlockID :exec
 UPDATE trips SET block_id = NULL WHERE block_id = '';
 
 -- name: BackfillBlockTripEntryBlockID :exec
 UPDATE block_trip_entry SET block_id = NULL WHERE block_id = '';
+-- ---------------------------------------------------------------------------
+-- GTFS-Flex
+-- ---------------------------------------------------------------------------
+
+-- name: CreateBookingRule :exec
+INSERT INTO booking_rules (
+    id, booking_type, prior_notice_duration_min, prior_notice_duration_max,
+    prior_notice_last_day, prior_notice_last_time, prior_notice_start_day,
+    prior_notice_start_time, prior_notice_service_id, message, pickup_message,
+    drop_off_message, phone_number, info_url, booking_url
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateLocation :exec
+INSERT INTO locations (
+    id, name, description, geometry, geometry_simplified, min_lat, max_lat, min_lon, max_lon
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateLocationGroup :exec
+INSERT INTO location_groups (id, name) VALUES (?, ?);
+
+-- name: CreateLocationGroupStop :exec
+INSERT INTO location_group_stops (location_group_id, stop_id) VALUES (?, ?);
+
+-- name: CreateFlexStopTime :exec
+INSERT INTO flex_stop_times (
+    trip_id, stop_sequence, stop_id, location_id, location_group_id,
+    start_pickup_drop_off_window, end_pickup_drop_off_window, pickup_type, drop_off_type,
+    pickup_booking_rule_id, drop_off_booking_rule_id, safe_duration_factor, safe_duration_offset
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateOnDemandService :exec
+INSERT INTO ondemand_services (id, agency_id, route_id, service_kind) VALUES (?, ?, ?, ?);
+
+-- name: CreateOnDemandRule :exec
+INSERT INTO ondemand_rules (
+    service_id, trip_id, from_id, from_kind, to_id, to_kind,
+    start_pickup_time, end_pickup_time, end_drop_off_time, gtfs_service_id,
+    pickup_type, drop_off_type, pickup_booking_rule_id, drop_off_booking_rule_id,
+    safe_duration_factor, safe_duration_offset
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateOnDemandStopService :exec
+INSERT OR IGNORE INTO ondemand_stop_services (stop_id, service_id) VALUES (?, ?);
+
+-- name: ClearOnDemandStopServices :exec
+DELETE FROM ondemand_stop_services WHERE TRUE;
+
+-- name: ClearOnDemandRules :exec
+DELETE FROM ondemand_rules WHERE TRUE;
+
+-- name: ClearOnDemandServices :exec
+DELETE FROM ondemand_services WHERE TRUE;
+
+-- name: ClearFlexStopTimes :exec
+DELETE FROM flex_stop_times WHERE TRUE;
+
+-- name: ClearLocationGroupStops :exec
+DELETE FROM location_group_stops WHERE TRUE;
+
+-- name: ClearLocationGroups :exec
+DELETE FROM location_groups WHERE TRUE;
+
+-- name: ClearLocations :exec
+DELETE FROM locations WHERE TRUE;
+
+-- name: ClearBookingRules :exec
+DELETE FROM booking_rules WHERE TRUE;
+
+-- name: GetOnDemandService :one
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE id = ?;
+
+-- name: ListOnDemandServices :many
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services ORDER BY id ASC;
+
+-- name: GetOnDemandServicesForAgency :many
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE agency_id = ? ORDER BY id ASC;
+
+-- name: GetOnDemandServicesByIDs :many
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE id IN (sqlc.slice('service_ids')) ORDER BY id ASC;
+
+-- name: GetOnDemandRulesForServices :many
+SELECT
+    id, service_id, trip_id, from_id, from_kind, to_id, to_kind, start_pickup_time, end_pickup_time, end_drop_off_time, gtfs_service_id, pickup_type, drop_off_type, pickup_booking_rule_id, drop_off_booking_rule_id, safe_duration_factor, safe_duration_offset
+FROM ondemand_rules
+WHERE service_id IN (sqlc.slice('service_ids'))
+ORDER BY service_id ASC, id ASC;
+
+-- name: GetFlexRecordReferencesForRoutes :many
+SELECT DISTINCT
+    t.route_id,
+    fst.location_id,
+    fst.location_group_id,
+    fst.pickup_booking_rule_id,
+    fst.drop_off_booking_rule_id
+FROM flex_stop_times fst
+JOIN trips t ON t.id = fst.trip_id
+WHERE t.route_id IN (sqlc.slice(route_ids))
+ORDER BY t.route_id ASC, fst.location_id ASC, fst.location_group_id ASC;
+
+-- name: ListLocations :many
+SELECT id, name, description, min_lat, max_lat, min_lon, max_lon, geometry FROM locations ORDER BY id ASC;
+
+-- name: GetLocationsByIDs :many
+SELECT
+    id, name, description, geometry, geometry_simplified, min_lat, max_lat, min_lon, max_lon
+FROM locations
+WHERE id IN (sqlc.slice('location_ids'))
+ORDER BY id ASC;
+
+-- name: GetLocationGroupsByIDs :many
+SELECT id, name FROM location_groups WHERE id IN (sqlc.slice('group_ids')) ORDER BY id ASC;
+
+-- name: GetLocationGroupStopsForGroups :many
+SELECT location_group_id, stop_id FROM location_group_stops
+WHERE location_group_id IN (sqlc.slice('group_ids'))
+ORDER BY location_group_id ASC, stop_id ASC;
+
+-- name: GetBookingRulesByIDs :many
+SELECT
+    id, booking_type, prior_notice_duration_min, prior_notice_duration_max, prior_notice_last_day, prior_notice_last_time, prior_notice_start_day, prior_notice_start_time, prior_notice_service_id, message, pickup_message, drop_off_message, phone_number, info_url, booking_url
+FROM booking_rules
+WHERE id IN (sqlc.slice('booking_rule_ids'))
+ORDER BY id ASC;
+
+-- name: GetCalendarsByIDs :many
+SELECT
+    id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date
+FROM calendar
+WHERE id IN (sqlc.slice('service_ids'))
+ORDER BY id ASC;
+
+-- name: GetCalendarDatesForServiceIDs :many
+SELECT service_id, date, exception_type FROM calendar_dates WHERE service_id IN (sqlc.slice('service_ids')) ORDER BY service_id ASC, date ASC;
+
+-- name: ListOnDemandStopServices :many
+SELECT stop_id, service_id FROM ondemand_stop_services ORDER BY stop_id ASC, service_id ASC;
+
+-- name: ListOnDemandServiceStopPoints :many
+SELECT oss.service_id, oss.stop_id, s.lat, s.lon
+FROM ondemand_stop_services oss
+JOIN stops s ON s.id = oss.stop_id
+ORDER BY oss.service_id ASC, oss.stop_id ASC;
+
+-- name: ListOnDemandServiceLocationIDs :many
+SELECT DISTINCT t.route_id AS service_id, fst.location_id
+FROM flex_stop_times fst
+JOIN trips t ON t.id = fst.trip_id
+WHERE fst.location_id IS NOT NULL
+ORDER BY t.route_id ASC, fst.location_id ASC;
