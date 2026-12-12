@@ -21,6 +21,14 @@ const (
 	stopTimesFile = "stop_times.txt"
 )
 
+// Header rows of the core files whose columns every fixture shares.
+const (
+	agencyHeader   = "agency_id,agency_name,agency_url,agency_timezone\n"
+	routesHeader   = "route_id,agency_id,route_short_name,route_long_name,route_type\n"
+	calendarHeader = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+	stopsHeader    = "stop_id,stop_name,stop_lat,stop_lon\n"
+)
+
 // Identifiers used by GroupDeviatedFiles.
 const (
 	GDAgencyID       = "gd"
@@ -82,15 +90,15 @@ func ZipBytes(t testing.TB, files map[string]string) []byte {
 //   - winstop: a windowed stop-id record next to a MultiPolygon zone (spec §9.1)
 func GroupDeviatedFiles() map[string]string {
 	return map[string]string{
-		agencyFile: "agency_id,agency_name,agency_url,agency_timezone\n" +
+		agencyFile: agencyHeader +
 			"gd,Group Deviated Transit,http://example.com,UTC\n",
-		routesFile: "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+		routesFile: routesHeader +
 			"rufbus,gd,476,RufBus 476,3\n" +
 			"hermann,gd,HX,Hermann Express,3\n" +
 			"winstop,gd,WS,Window Stop Shuttle,3\n",
-		calendarFile: "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+		calendarFile: calendarHeader +
 			"svc,1,1,1,1,1,1,1,20240101,20991231\n",
-		stopsFile: "stop_id,stop_name,stop_lat,stop_lon\n" +
+		stopsFile: stopsHeader +
 			"s1,Angermuende Bahnhof,53.0100,14.0000\n" +
 			"s2,Angermuende Markt,53.0150,14.0050\n" +
 			"s3,Gartz Kirche,53.2000,14.3800\n" +
@@ -136,17 +144,17 @@ func GroupDeviatedFiles() map[string]string {
 // location.geojson that must be ignored, and one polygon with a hole.
 func ZeroStopsFiles() map[string]string {
 	return map[string]string{
-		agencyFile: "agency_id,agency_name,agency_url,agency_timezone\n" +
+		agencyFile: agencyHeader +
 			"AP,Arenac Public Transit Authority,https://arenactransit.com/,America/Detroit\n",
-		routesFile: "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+		routesFile: routesHeader +
 			"AP1,AP,Aren_ST1,Arenac Dial-A-Ride,3\n" +
 			"AP2_med,AP,Aren_ST2,Arenac Out of County Medical Transportation,3\n",
-		calendarFile: "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+		calendarFile: calendarHeader +
 			"sat,0,0,0,0,0,1,0,20240101,20271231\n" +
 			"mon-tues-wed-thurs-fri,1,1,1,1,1,0,0,20240101,20271231\n",
 		"calendar_dates.txt": "service_id,date,exception_type\n" +
 			"mon-tues-wed-thurs-fri,20260101,2\n",
-		stopsFile: "stop_id,stop_name,stop_lat,stop_lon\n",
+		stopsFile: stopsHeader,
 		"booking_rules.txt": "booking_rule_id,booking_type,prior_notice_duration_min,prior_notice_duration_max,prior_notice_last_day,prior_notice_last_time,message,phone_number\n" +
 			"booking_rule_AP1,1,,,,,Arenac dial-a-ride,(989) 846-7500\n" +
 			"booking_rule_AP1_bay_trans,1,,,,,Arenac to Bay County,(989) 846-7500\n" +
@@ -235,15 +243,15 @@ func zeroStopsStopTimes() string {
 // pickup and as a location-group member) and the flex-only stop Y.
 func TwoAgencyFiles() map[string]string {
 	return map[string]string{
-		agencyFile: "agency_id,agency_name,agency_url,agency_timezone\n" +
+		agencyFile: agencyHeader +
 			"aa,Alpha Transit,http://example.com/aa,UTC\n" +
 			"bb,Beta Dial-A-Ride,http://example.com/bb,UTC\n",
-		routesFile: "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+		routesFile: routesHeader +
 			"fixed,aa,1,Alpha Line,3\n" +
 			"flexbb,bb,B,Beta Flex,3\n",
-		calendarFile: "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+		calendarFile: calendarHeader +
 			"svc,1,1,1,1,1,1,1,20240101,20991231\n",
-		stopsFile: "stop_id,stop_name,stop_lat,stop_lon\n" +
+		stopsFile: stopsHeader +
 			"X,Shared Plaza,47.6000,-122.3300\n" +
 			"Y,Beta Corner,47.6100,-122.3200\n" +
 			"Z,Alpha Terminal,47.6200,-122.3100\n",
