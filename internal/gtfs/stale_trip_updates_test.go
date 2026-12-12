@@ -143,3 +143,58 @@ func TestTripUpdatesSuccessStampsLastSuccess(t *testing.T) {
 	require.False(t, manager.clearStaleTripUpdates(feed.ID), "a successful trip fetch must refresh feedTripLastSuccess")
 	assert.NotEmpty(t, manager.feedTrips[feed.ID], "fresh trips must survive")
 }
+
+// TestClearStaleTripUpdates_ClearsTripUpdateSeen guards #2417: clearing stale
+// trip updates must also drop feedTripUpdateSeen so stale first-seen
+// timestamps do not linger in the merged snapshot or overwrite an active
+// feed's fresher timestamp.
+func TestClearStaleTripUpdates_ClearsTripUpdateSeen(t *testing.T) {
+	stale := time.Now().Add(-staleFeedThreshold - time.Minute)
+	staleAt := time.Unix(1_700_000_000, 0).UTC()
+	freshAt := time.Unix(1_700_003_600, 0).UTC()
+
+	t.Run("drops first-seen timestamp for cleared stale feed", func(t *testing.T) {
+		manager := &Manager{
+			feedTrips: map[string][]gtfs.Trip{
+				"feed": {{ID: gtfs.TripID{ID: "t1"}}},
+			},
+			feedTripLastSuccess: map[string]time.Time{"feed": stale},
+			feedTripUpdateSeen: map[string]map[string]tripUpdateSeen{
+				"feed": {"t1": {timestamp: staleAt, at: staleAt}},
+			},
+		}
+		manager.rebuildMergedRealtimeLocked()
+
+		_, ok := manager.TripUpdateFirstSeen("t1")
+		require.True(t, ok)
+
+		require.True(t, manager.clearStaleTripUpdates("feed"))
+		assert.NotContains(t, manager.feedTripUpdateSeen, "feed")
+		_, ok = manager.TripUpdateFirstSeen("t1")
+		assert.False(t, ok, "stale trip's first-seen timestamp must be cleared")
+	})
+
+	t.Run("cleared stale feed does not overwrite active feed first-seen timestamp", func(t *testing.T) {
+		manager := &Manager{
+			feedTrips: map[string][]gtfs.Trip{
+				"feed-a": {{ID: gtfs.TripID{ID: "t1"}}},
+				"feed-z": {{ID: gtfs.TripID{ID: "t1"}}},
+			},
+			feedTripLastSuccess: map[string]time.Time{
+				"feed-a": time.Now(),
+				"feed-z": stale,
+			},
+			feedTripUpdateSeen: map[string]map[string]tripUpdateSeen{
+				"feed-a": {"t1": {timestamp: freshAt, at: freshAt}},
+				"feed-z": {"t1": {timestamp: staleAt, at: staleAt}},
+			},
+		}
+		manager.rebuildMergedRealtimeLocked()
+
+		require.True(t, manager.clearStaleTripUpdates("feed-z"))
+
+		seenAt, ok := manager.TripUpdateFirstSeen("t1")
+		require.True(t, ok)
+		assert.Equal(t, freshAt, seenAt, "active feed's first-seen timestamp must not be overwritten by cleared stale feed")
+	})
+}
