@@ -394,7 +394,10 @@ LocationGroupReference, BookingRule, OnDemandCalendar, OnDemandReferences embedd
 `ondemand_services_for_location_handler.go`, `ondemand_params.go` (`geometryDetail`).
 
 Routes (all `CacheControlMiddleware(CacheDurationLong)` + `rateLimitAndValidateAPIKey` +
-`etagStatic`):
+`etagStatic`). While the on-demand index build has failed, the system ETag carries a
+`-no-ondemand` suffix: responses built without the index (empty `/ondemand` payloads,
+`/where` without pointers) keep conditional requests, and the tag changes back once a
+build succeeds, so clients never keep them through a 304:
 
 ```
 GET /api/ondemand/service/{id}
