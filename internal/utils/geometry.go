@@ -1,19 +1,18 @@
 package utils
 
-import "math"
+import (
+	"math"
+
+	"maglev.onebusaway.org/internal/geometry"
+)
 
 const (
 	// RadiusOfEarthInMeters is RADIUS_OF_EARTH_IN_KM * 1000
-	RadiusOfEarthInMeters = 6371010.0
+	RadiusOfEarthInMeters = geometry.RadiusOfEarthInMeters
 )
 
 // CoordinateBounds represents a bounding box with min/max latitude and longitude
-type CoordinateBounds struct {
-	MinLat float64
-	MaxLat float64
-	MinLon float64
-	MaxLon float64
-}
+type CoordinateBounds = geometry.CoordinateBounds
 
 // BoundsContain reports whether (lat, lon) falls within bounds, inclusive.
 func BoundsContain(bounds CoordinateBounds, lat, lon float64) bool {
@@ -22,36 +21,8 @@ func BoundsContain(bounds CoordinateBounds, lat, lon float64) bool {
 }
 
 // Distance calculates the distance between two points on the Earth.
-// For short distances (under ~22km), it uses a highly optimized Equirectangular
-// approximation to save CPU cycles. For longer distances, it falls back to the exact formula.
 func Distance(lat1, lon1, lat2, lon2 float64) float64 {
-	// Fast-path for short distances: coordinate differences less than 0.2 degrees (~22km)
-	// Bypasses expensive Atan2, Pow, and multiple Sin/Cos calls for 99% of transit queries.
-	if math.Abs(lat2-lat1) < 0.2 && math.Abs(lon2-lon1) < 0.2 {
-		lat1Rad := lat1 * (math.Pi / 180)
-		lat2Rad := lat2 * (math.Pi / 180)
-		dLatRad := (lat2 - lat1) * (math.Pi / 180)
-		dLonRad := (lon2 - lon1) * (math.Pi / 180)
-
-		// Equirectangular approximation
-		x := dLonRad * math.Cos((lat1Rad+lat2Rad)/2)
-		y := dLatRad
-		return RadiusOfEarthInMeters * math.Sqrt(x*x+y*y)
-	}
-
-	// Exact calculation fallback for longer distances
-	lat1Rad := lat1 * (math.Pi / 180)
-	lon1Rad := lon1 * (math.Pi / 180)
-	lat2Rad := lat2 * (math.Pi / 180)
-	lon2Rad := lon2 * (math.Pi / 180)
-
-	deltaLon := lon2Rad - lon1Rad
-
-	y := math.Sqrt(math.Pow(math.Cos(lat2Rad)*math.Sin(deltaLon), 2) +
-		math.Pow(math.Cos(lat1Rad)*math.Sin(lat2Rad)-math.Sin(lat1Rad)*math.Cos(lat2Rad)*math.Cos(deltaLon), 2))
-	x := math.Sin(lat1Rad)*math.Sin(lat2Rad) + math.Cos(lat1Rad)*math.Cos(lat2Rad)*math.Cos(deltaLon)
-
-	return RadiusOfEarthInMeters * math.Atan2(y, x)
+	return geometry.Distance(lat1, lon1, lat2, lon2)
 }
 
 func CalculateBounds(lat, lon, distance float64) CoordinateBounds {
@@ -89,19 +60,11 @@ func CalculateBounds(lat, lon, distance float64) CoordinateBounds {
 
 // CalculateBoundsFromSpan calculates a bounding box from lat/lon offsets.
 func CalculateBoundsFromSpan(lat, lon, latOffset, lonOffset float64) CoordinateBounds {
-	return CoordinateBounds{
-		MinLat: lat - latOffset,
-		MaxLat: lat + latOffset,
-		MinLon: lon - lonOffset,
-		MaxLon: lon + lonOffset,
-	}
+	return geometry.CalculateBoundsFromSpan(lat, lon, latOffset, lonOffset)
 }
 
 // IsOutOfBounds returns true only if the inner bounds have no overlap
 // with the outer bounds.
 func IsOutOfBounds(inner, outer CoordinateBounds) bool {
-	return inner.MaxLat < outer.MinLat ||
-		inner.MinLat > outer.MaxLat ||
-		inner.MaxLon < outer.MinLon ||
-		inner.MinLon > outer.MaxLon
+	return geometry.IsOutOfBounds(inner, outer)
 }
