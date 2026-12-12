@@ -2593,7 +2593,11 @@ func (q *Queries) GetBlocksForBlockTripIndexIDs(ctx context.Context, arg GetBloc
 }
 
 const getBookingRulesByIDs = `-- name: GetBookingRulesByIDs :many
-SELECT id, booking_type, prior_notice_duration_min, prior_notice_duration_max, prior_notice_last_day, prior_notice_last_time, prior_notice_start_day, prior_notice_start_time, prior_notice_service_id, message, pickup_message, drop_off_message, phone_number, info_url, booking_url FROM booking_rules WHERE id IN (/*SLICE:booking_rule_ids*/?) ORDER BY id
+SELECT
+    id, booking_type, prior_notice_duration_min, prior_notice_duration_max, prior_notice_last_day, prior_notice_last_time, prior_notice_start_day, prior_notice_start_time, prior_notice_service_id, message, pickup_message, drop_off_message, phone_number, info_url, booking_url
+FROM booking_rules
+WHERE id IN (/*SLICE:booking_rule_ids*/?)
+ORDER BY id ASC
 `
 
 func (q *Queries) GetBookingRulesByIDs(ctx context.Context, bookingRuleIds []string) ([]BookingRule, error) {
@@ -2705,7 +2709,7 @@ func (q *Queries) GetCalendarDateExceptionsForServiceID(ctx context.Context, ser
 }
 
 const getCalendarDatesForServiceIDs = `-- name: GetCalendarDatesForServiceIDs :many
-SELECT service_id, date, exception_type FROM calendar_dates WHERE service_id IN (/*SLICE:service_ids*/?) ORDER BY service_id, date
+SELECT service_id, date, exception_type FROM calendar_dates WHERE service_id IN (/*SLICE:service_ids*/?) ORDER BY service_id ASC, date ASC
 `
 
 func (q *Queries) GetCalendarDatesForServiceIDs(ctx context.Context, serviceIds []string) ([]CalendarDate, error) {
@@ -2742,7 +2746,11 @@ func (q *Queries) GetCalendarDatesForServiceIDs(ctx context.Context, serviceIds 
 }
 
 const getCalendarsByIDs = `-- name: GetCalendarsByIDs :many
-SELECT id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date FROM calendar WHERE id IN (/*SLICE:service_ids*/?) ORDER BY id
+SELECT
+    id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date
+FROM calendar
+WHERE id IN (/*SLICE:service_ids*/?)
+ORDER BY id ASC
 `
 
 func (q *Queries) GetCalendarsByIDs(ctx context.Context, serviceIds []string) ([]Calendar, error) {
@@ -2916,7 +2924,7 @@ SELECT DISTINCT
 FROM flex_stop_times fst
 JOIN trips t ON t.id = fst.trip_id
 WHERE t.route_id IN (/*SLICE:route_ids*/?)
-ORDER BY t.route_id, fst.location_id, fst.location_group_id
+ORDER BY t.route_id ASC, fst.location_id ASC, fst.location_group_id ASC
 `
 
 type GetFlexRecordReferencesForRoutesRow struct {
@@ -3173,7 +3181,7 @@ func (q *Queries) GetInServiceTripIDsForStops(ctx context.Context, arg GetInServ
 const getLocationGroupStopsForGroups = `-- name: GetLocationGroupStopsForGroups :many
 SELECT location_group_id, stop_id FROM location_group_stops
 WHERE location_group_id IN (/*SLICE:group_ids*/?)
-ORDER BY location_group_id, stop_id
+ORDER BY location_group_id ASC, stop_id ASC
 `
 
 func (q *Queries) GetLocationGroupStopsForGroups(ctx context.Context, groupIds []string) ([]LocationGroupStop, error) {
@@ -3210,7 +3218,7 @@ func (q *Queries) GetLocationGroupStopsForGroups(ctx context.Context, groupIds [
 }
 
 const getLocationGroupsByIDs = `-- name: GetLocationGroupsByIDs :many
-SELECT id, name FROM location_groups WHERE id IN (/*SLICE:group_ids*/?) ORDER BY id
+SELECT id, name FROM location_groups WHERE id IN (/*SLICE:group_ids*/?) ORDER BY id ASC
 `
 
 func (q *Queries) GetLocationGroupsByIDs(ctx context.Context, groupIds []string) ([]LocationGroup, error) {
@@ -3247,7 +3255,11 @@ func (q *Queries) GetLocationGroupsByIDs(ctx context.Context, groupIds []string)
 }
 
 const getLocationsByIDs = `-- name: GetLocationsByIDs :many
-SELECT id, name, description, geometry, geometry_simplified, min_lat, max_lat, min_lon, max_lon FROM locations WHERE id IN (/*SLICE:location_ids*/?) ORDER BY id
+SELECT
+    id, name, description, geometry, geometry_simplified, min_lat, max_lat, min_lon, max_lon
+FROM locations
+WHERE id IN (/*SLICE:location_ids*/?)
+ORDER BY id ASC
 `
 
 func (q *Queries) GetLocationsByIDs(ctx context.Context, locationIds []string) ([]Location, error) {
@@ -3368,7 +3380,11 @@ func (q *Queries) GetNextStopInTrip(ctx context.Context, arg GetNextStopInTripPa
 }
 
 const getOnDemandRulesForServices = `-- name: GetOnDemandRulesForServices :many
-SELECT id, service_id, trip_id, from_id, from_kind, to_id, to_kind, start_pickup_time, end_pickup_time, end_drop_off_time, gtfs_service_id, pickup_type, drop_off_type, pickup_booking_rule_id, drop_off_booking_rule_id, safe_duration_factor, safe_duration_offset FROM ondemand_rules WHERE service_id IN (/*SLICE:service_ids*/?) ORDER BY service_id, id
+SELECT
+    id, service_id, trip_id, from_id, from_kind, to_id, to_kind, start_pickup_time, end_pickup_time, end_drop_off_time, gtfs_service_id, pickup_type, drop_off_type, pickup_booking_rule_id, drop_off_booking_rule_id, safe_duration_factor, safe_duration_offset
+FROM ondemand_rules
+WHERE service_id IN (/*SLICE:service_ids*/?)
+ORDER BY service_id ASC, id ASC
 `
 
 func (q *Queries) GetOnDemandRulesForServices(ctx context.Context, serviceIds []string) ([]OndemandRule, error) {
@@ -3439,7 +3455,7 @@ func (q *Queries) GetOnDemandService(ctx context.Context, id string) (OndemandSe
 }
 
 const getOnDemandServicesByIDs = `-- name: GetOnDemandServicesByIDs :many
-SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE id IN (/*SLICE:service_ids*/?) ORDER BY id
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE id IN (/*SLICE:service_ids*/?) ORDER BY id ASC
 `
 
 func (q *Queries) GetOnDemandServicesByIDs(ctx context.Context, serviceIds []string) ([]OndemandService, error) {
@@ -3481,7 +3497,7 @@ func (q *Queries) GetOnDemandServicesByIDs(ctx context.Context, serviceIds []str
 }
 
 const getOnDemandServicesForAgency = `-- name: GetOnDemandServicesForAgency :many
-SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE agency_id = ? ORDER BY id
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services WHERE agency_id = ? ORDER BY id ASC
 `
 
 func (q *Queries) GetOnDemandServicesForAgency(ctx context.Context, agencyID string) ([]OndemandService, error) {
@@ -4637,30 +4653,30 @@ func (q *Queries) GetStop(ctx context.Context, id string) (Stop, error) {
 }
 
 const getStopBoundsPerAgency = `-- name: GetStopBoundsPerAgency :many
-WITH agency_places AS (
+WITH agency_flex_records AS (
+    SELECT r.agency_id, f.stop_id, f.location_id, f.location_group_id
+    FROM routes r
+        JOIN trips t ON t.route_id = r.id
+        JOIN flex_stop_times f ON f.trip_id = t.id
+),
+agency_places AS (
     SELECT r.agency_id, s.lat AS min_lat, s.lat AS max_lat, s.lon AS min_lon, s.lon AS max_lon
     FROM routes r
         JOIN trips t ON t.route_id = r.id
         JOIN stop_times st ON st.trip_id = t.id
         JOIN stops s ON s.id = st.stop_id
     UNION ALL
-    SELECT r.agency_id, s.lat, s.lat, s.lon, s.lon
-    FROM routes r
-        JOIN trips t ON t.route_id = r.id
-        JOIN flex_stop_times f ON f.trip_id = t.id
-        JOIN stops s ON s.id = f.stop_id
+    SELECT afr.agency_id, s.lat, s.lat, s.lon, s.lon
+    FROM agency_flex_records afr
+        JOIN stops s ON s.id = afr.stop_id
     UNION ALL
-    SELECT r.agency_id, l.min_lat, l.max_lat, l.min_lon, l.max_lon
-    FROM routes r
-        JOIN trips t ON t.route_id = r.id
-        JOIN flex_stop_times f ON f.trip_id = t.id
-        JOIN locations l ON l.id = f.location_id
+    SELECT afr.agency_id, l.min_lat, l.max_lat, l.min_lon, l.max_lon
+    FROM agency_flex_records afr
+        JOIN locations l ON l.id = afr.location_id
     UNION ALL
-    SELECT r.agency_id, s.lat, s.lat, s.lon, s.lon
-    FROM routes r
-        JOIN trips t ON t.route_id = r.id
-        JOIN flex_stop_times f ON f.trip_id = t.id
-        JOIN location_group_stops lgs ON lgs.location_group_id = f.location_group_id
+    SELECT afr.agency_id, s.lat, s.lat, s.lon, s.lon
+    FROM agency_flex_records afr
+        JOIN location_group_stops lgs ON lgs.location_group_id = afr.location_group_id
         JOIN stops s ON s.id = lgs.stop_id
 )
 SELECT
@@ -6311,7 +6327,7 @@ func (q *Queries) ListAgencyIds(ctx context.Context) ([]string, error) {
 }
 
 const listLocations = `-- name: ListLocations :many
-SELECT id, name, description, min_lat, max_lat, min_lon, max_lon, geometry FROM locations ORDER BY id
+SELECT id, name, description, min_lat, max_lat, min_lon, max_lon, geometry FROM locations ORDER BY id ASC
 `
 
 type ListLocationsRow struct {
@@ -6362,7 +6378,7 @@ SELECT DISTINCT t.route_id AS service_id, fst.location_id
 FROM flex_stop_times fst
 JOIN trips t ON t.id = fst.trip_id
 WHERE fst.location_id IS NOT NULL
-ORDER BY t.route_id, fst.location_id
+ORDER BY t.route_id ASC, fst.location_id ASC
 `
 
 type ListOnDemandServiceLocationIDsRow struct {
@@ -6397,7 +6413,7 @@ const listOnDemandServiceStopPoints = `-- name: ListOnDemandServiceStopPoints :m
 SELECT oss.service_id, oss.stop_id, s.lat, s.lon
 FROM ondemand_stop_services oss
 JOIN stops s ON s.id = oss.stop_id
-ORDER BY oss.service_id, oss.stop_id
+ORDER BY oss.service_id ASC, oss.stop_id ASC
 `
 
 type ListOnDemandServiceStopPointsRow struct {
@@ -6436,7 +6452,7 @@ func (q *Queries) ListOnDemandServiceStopPoints(ctx context.Context) ([]ListOnDe
 }
 
 const listOnDemandServices = `-- name: ListOnDemandServices :many
-SELECT id, agency_id, route_id, service_kind FROM ondemand_services ORDER BY id
+SELECT id, agency_id, route_id, service_kind FROM ondemand_services ORDER BY id ASC
 `
 
 func (q *Queries) ListOnDemandServices(ctx context.Context) ([]OndemandService, error) {
@@ -6468,7 +6484,7 @@ func (q *Queries) ListOnDemandServices(ctx context.Context) ([]OndemandService, 
 }
 
 const listOnDemandStopServices = `-- name: ListOnDemandStopServices :many
-SELECT stop_id, service_id FROM ondemand_stop_services ORDER BY stop_id, service_id
+SELECT stop_id, service_id FROM ondemand_stop_services ORDER BY stop_id ASC, service_id ASC
 `
 
 func (q *Queries) ListOnDemandStopServices(ctx context.Context) ([]OndemandStopService, error) {
