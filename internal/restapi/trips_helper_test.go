@@ -1289,7 +1289,7 @@ func BenchmarkBuildTripSchedule(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, &tripRow, loc)
+		_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, &tripRow, loc, serviceDate)
 	}
 }
 
@@ -1357,7 +1357,7 @@ func BenchmarkBuildTripSchedule_VaryingShapeSize(b *testing.B) {
 		b.Run(fmt.Sprintf("ShapePoints_%d", ti.shapePoints), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, ti.trip, loc)
+				_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, ti.trip, loc, serviceDate)
 			}
 		})
 	}
@@ -2289,12 +2289,14 @@ func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
 		slog.SetDefault(previousLogger)
 	})
 
+	now := time.Now().In(loc)
 	schedule, err := api.BuildTripSchedule(
 		ctx,
 		agency.ID,
-		time.Now().In(loc),
+		now,
 		&tripRow,
 		loc,
+		now,
 	)
 
 	require.NoError(t, err)
