@@ -105,6 +105,21 @@ func closestPointOnSegment(lon, lat float64, a, b [2]float64, scaleX, scaleY flo
 // box: any exterior vertex inside the box, any box corner inside the geometry,
 // or any ring edge crossing a box edge.
 func PolygonIntersectsBounds(polygons [][][][2]float64, bounds CoordinateBounds) bool {
+	corners := boundsCorners(bounds)
+	return anyExteriorVertexInBounds(polygons, bounds) ||
+		anyCornerInPolygon(corners, polygons) ||
+		anyRingEdgeCrossesBox(polygons, corners)
+}
+
+// boundsCorners lists the box's corners as [lon, lat] in ring order.
+func boundsCorners(bounds CoordinateBounds) [4][2]float64 {
+	return [4][2]float64{
+		{bounds.MinLon, bounds.MinLat}, {bounds.MaxLon, bounds.MinLat},
+		{bounds.MaxLon, bounds.MaxLat}, {bounds.MinLon, bounds.MaxLat},
+	}
+}
+
+func anyExteriorVertexInBounds(polygons [][][][2]float64, bounds CoordinateBounds) bool {
 	for _, polygon := range polygons {
 		if len(polygon) == 0 {
 			continue
@@ -115,26 +130,35 @@ func PolygonIntersectsBounds(polygons [][][][2]float64, bounds CoordinateBounds)
 			}
 		}
 	}
+	return false
+}
 
-	corners := [][2]float64{
-		{bounds.MinLon, bounds.MinLat}, {bounds.MaxLon, bounds.MinLat},
-		{bounds.MaxLon, bounds.MaxLat}, {bounds.MinLon, bounds.MaxLat},
-	}
+func anyCornerInPolygon(corners [4][2]float64, polygons [][][][2]float64) bool {
 	for _, corner := range corners {
 		if PointInPolygon(corner[1], corner[0], polygons) {
 			return true
 		}
 	}
+	return false
+}
 
+func anyRingEdgeCrossesBox(polygons [][][][2]float64, corners [4][2]float64) bool {
 	for _, polygon := range polygons {
 		for _, ring := range polygon {
 			for i := range ring {
-				for j := range corners {
-					if segmentsIntersect(ring[i], nextRingVertex(ring, i), corners[j], corners[(j+1)%4]) {
-						return true
-					}
+				if edgeCrossesBox(ring[i], nextRingVertex(ring, i), corners) {
+					return true
 				}
 			}
+		}
+	}
+	return false
+}
+
+func edgeCrossesBox(from, to [2]float64, corners [4][2]float64) bool {
+	for j := range corners {
+		if segmentsIntersect(from, to, corners[j], corners[(j+1)%len(corners)]) {
+			return true
 		}
 	}
 	return false
