@@ -80,6 +80,12 @@ cause is the missing tags, not missing fixtures.
   `gtfsdb/helpers_test.go`. Do not change the entries for earlier versions.
 - **Locks**: in `internal/gtfs`, lock `staticMutex` before `realTimeMutex`,
   never the other way round.
+- **Flex-only trips**: a trip whose GTFS-Flex records all have pickup and
+  drop-off windows has no `stop_times` rows, and its `trips.min_arrival_time`
+  is NULL. Its windowed records live in `flex_stop_times`. Any query whose
+  results depend on timed stop times must filter
+  `min_arrival_time IS NOT NULL`. `docs/gtfs-flex-design.md` describes the
+  rest of the on-demand design.
 - **Real-time snapshot**: readers get real-time data from a snapshot, without
   a lock. Never change the snapshot or any value it points to. Build a new
   value instead.
