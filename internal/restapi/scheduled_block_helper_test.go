@@ -1943,6 +1943,49 @@ func TestProjectionOrdersShuttleStops(t *testing.T) {
 
 }
 
+// A loop trip that ends by revisiting its first stops took over 20 seconds to
+// project, because the solver started from a bound that forced every stop to
+// the end of the shape.
+func TestProjectionBoundsLoopRevisitingFirstStops(t *testing.T) {
+	const stopCount, revisits = 180, 4
+	shape, ids, stops := loopProjectionFixture(stopCount, revisits)
+	cumulative := preCalculateCumulativeDistances(shape)
+	done := make(chan []float64, 1)
+	go func() { done <- projectStopsInSequence(ids, stops, shape, cumulative) }()
+	var positions []float64
+	select {
+	case positions = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("projecting a loop trip did not finish within 2 seconds")
+	}
+	require.True(t, slices.IsSorted(positions))
+	for i, position := range positions[:stopCount] {
+		// The first time round, each stop projects onto its own vertex.
+		require.InDelta(t, cumulative[loopShapePointsPerStop*i], position, 5, "stop visit %d", i)
+	}
+}
+
+const loopShapePointsPerStop = 8
+
+// loopProjectionFixture is a closed loop with each stop just inside one of its
+// vertices. The trip goes once around and then revisits its first stops.
+func loopProjectionFixture(stopCount, revisits int) ([]gtfs.ShapePoint, []string, map[string]gtfsdb.Stop) {
+	const lat, lon, radius, inset = 28.6, 77.2, .15, .0002
+	shape := make([]gtfs.ShapePoint, loopShapePointsPerStop*stopCount+1)
+	for i := range shape {
+		angle := 2 * math.Pi * float64(i) / float64(len(shape)-1)
+		shape[i] = gtfs.ShapePoint{Latitude: lat + radius*math.Sin(angle), Longitude: lon + radius*math.Cos(angle)}
+	}
+	stops := make(map[string]gtfsdb.Stop, stopCount)
+	ids := make([]string, stopCount, stopCount+revisits)
+	for i := range ids {
+		angle := 2 * math.Pi * float64(i) / float64(stopCount)
+		ids[i] = fmt.Sprint(i)
+		stops[ids[i]] = gtfsdb.Stop{Lat: lat + (radius-inset)*math.Sin(angle), Lon: lon + (radius-inset)*math.Cos(angle)}
+	}
+	return shape, append(ids, ids[:revisits]...), stops
+}
+
 func shuttleProjectionFixture(shapePoints, stopCount int) ([]gtfs.ShapePoint, []string, map[string]gtfsdb.Stop) {
 	const terminalLongitude = .002
 	shape := make([]gtfs.ShapePoint, shapePoints)
