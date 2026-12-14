@@ -199,6 +199,15 @@ func (q *Queries) ClearStops(ctx context.Context) error {
 	return err
 }
 
+const clearTranslations = `-- name: ClearTranslations :exec
+DELETE FROM translations
+`
+
+func (q *Queries) ClearTranslations(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearTranslationsStmt, clearTranslations)
+	return err
+}
+
 const clearTrips = `-- name: ClearTrips :exec
 DELETE FROM trips
 `
@@ -844,6 +853,41 @@ func (q *Queries) CreateStopTime(ctx context.Context, arg CreateStopTimeParams) 
 		&i.Timepoint,
 	)
 	return i, err
+}
+
+const createTranslation = `-- name: CreateTranslation :exec
+INSERT INTO translations (
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+) VALUES (?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateTranslationParams struct {
+	TableName   string
+	FieldName   string
+	Language    string
+	Translation string
+	RecordID    sql.NullString
+	RecordSubID sql.NullString
+	FieldValue  sql.NullString
+}
+
+func (q *Queries) CreateTranslation(ctx context.Context, arg CreateTranslationParams) error {
+	_, err := q.exec(ctx, q.createTranslationStmt, createTranslation,
+		arg.TableName,
+		arg.FieldName,
+		arg.Language,
+		arg.Translation,
+		arg.RecordID,
+		arg.RecordSubID,
+		arg.FieldValue,
+	)
+	return err
 }
 
 const createTrip = `-- name: CreateTrip :one
@@ -1635,6 +1679,51 @@ func (q *Queries) GetAllStopIDs(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAllTranslations = `-- name: GetAllTranslations :many
+SELECT
+    id,
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+FROM translations
+`
+
+func (q *Queries) GetAllTranslations(ctx context.Context) ([]Translation, error) {
+	rows, err := q.query(ctx, q.getAllTranslationsStmt, getAllTranslations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Translation
+	for rows.Next() {
+		var i Translation
+		if err := rows.Scan(
+			&i.ID,
+			&i.TableName,
+			&i.FieldName,
+			&i.Language,
+			&i.Translation,
+			&i.RecordID,
+			&i.RecordSubID,
+			&i.FieldValue,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

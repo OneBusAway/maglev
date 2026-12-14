@@ -479,6 +479,24 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to create stops: %w", err)
 	}
 
+	var allTranslationParams []CreateTranslationParams
+	for _, t := range data.Static.Translations {
+		params := CreateTranslationParams{
+			TableName:   t.TableName,
+			FieldName:   t.FieldName,
+			Language:    t.Language,
+			Translation: t.Translation,
+			RecordID:    nulls.String(t.RecordId),
+			RecordSubID: nulls.String(t.RecordSubId),
+			FieldValue:  nulls.String(t.FieldValue),
+		}
+
+		allTranslationParams = append(allTranslationParams, params)
+	}
+	if err := c.bulkInsertTranslations(ctx, slices.Values(allTranslationParams), tx); err != nil {
+		return false, fmt.Errorf("unable to create translations: %w", err)
+	}
+
 	logging.LogOperation(logger, "agencies_and_routes_inserted",
 		slog.Int("agencies", len(data.Static.Agencies)),
 		slog.Int("routes", len(data.Static.Routes)))
@@ -859,6 +877,9 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 	if err := q.ClearAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing agencies: %w", err)
 	}
+	if err := q.ClearTranslations(ctx); err != nil {
+		return fmt.Errorf("error clearing translations: %w", err)
+	}
 	return nil
 }
 
@@ -935,6 +956,25 @@ var stopInsert = batchInsert[CreateStopParams]{
 // nil it starts its own and commits.
 func (c *Client) bulkInsertStops(ctx context.Context, stops iter.Seq[CreateStopParams], tx *sql.Tx) error {
 	return bulkInsertRows(ctx, c, tx, stopInsert, stops)
+}
+
+// translationInsert inserts translations rows for insertInBatches.
+var translationInsert = batchInsert[CreateTranslationParams]{
+	table: "translations",
+	columns: []string{"table_name", "field_name", "language", "translation",
+		"record_id", "record_sub_id", "field_value"},
+	appendArgs: func(args []any, t CreateTranslationParams) []any {
+		return append(args, t.TableName, t.FieldName, t.Language, t.Translation,
+			t.RecordID, t.RecordSubID, t.FieldValue)
+	},
+	progressInterval: 10_000,
+}
+
+// bulkInsertTranslations inserts translations in the order they arrive, holding one batch at
+// a time. If tx is non-nil it uses that transaction and does not commit; if
+// nil it starts its own and commits.
+func (c *Client) bulkInsertTranslations(ctx context.Context, translations iter.Seq[CreateTranslationParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, translationInsert, translations)
 }
 
 // tripInsert inserts trips rows for insertInBatches.
