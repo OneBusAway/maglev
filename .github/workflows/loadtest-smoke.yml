@@ -2,6 +2,20 @@ name: Performance Smoke Test
 
 on:
   pull_request:
+    # Keep the template in CI: cmd/prtemplatecheck tests read it.
+    paths:
+      - '**'
+      - '!**.md'
+      - '!README.markdown'
+      - '!LICENSE'
+      - '!docs/**'
+      - '!.claude/**'
+      - '!.agents/**'
+      - '!.codex/**'
+      - '!.cursor/**'
+      - '!.pi/**'
+      - '!.gemini/**'
+      - '.github/pull_request_template.md'
 
 permissions:
   contents: read

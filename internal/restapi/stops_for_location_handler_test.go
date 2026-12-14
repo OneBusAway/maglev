@@ -852,6 +852,8 @@ func TestStopsForLocationAcceptsDocumentedTimeFormats(t *testing.T) {
 
 			if !tt.expectStops {
 				assert.Empty(t, stopIDs, "no service is active at the clock's date")
+				assert.False(t, model.Data.LimitExceeded,
+					"spec Extension 5a: an empty result because no stop has active service is not a limit")
 				return
 			}
 
@@ -863,6 +865,27 @@ func TestStopsForLocationAcceptsDocumentedTimeFormats(t *testing.T) {
 			assert.Equal(t, epochStopIDs, stopIDs, "every accepted form of the same date selects the same stops")
 		})
 	}
+}
+
+// Spec Extension 5a: when no stop in the search area has any active route for the
+// requested time, the response is an empty list with limitExceeded and outOfRange
+// both false. The geospatial query's cap is computed before the active-service
+// filter, so it must not leak through as limitExceeded on an empty result.
+func TestStopsForLocationDoesNotReportLimitExceededWhenNoStopHasActiveService(t *testing.T) {
+	// A clock outside the fixture's service dates, so every stop is filtered out.
+	futureClock := clock.NewMockClock(time.Date(2031, 1, 1, 12, 0, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, futureClock)
+
+	// maxCount=1 trips the geospatial cap, which is what used to surface as
+	// limitExceeded on a result the active-service filter had emptied.
+	endpoint := "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=2500&maxCount=1"
+
+	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, model.Data.List, "no service is active at the clock's date")
+	assert.False(t, model.Data.LimitExceeded, "an empty result is not a truncated result")
+	assert.False(t, model.Data.OutOfRange)
 }
 
 // A service date is a local calendar date, so the date is taken in the agency's

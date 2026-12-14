@@ -70,7 +70,11 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		if vehicle.Position == nil || vehicle.Position.Latitude == nil || vehicle.Position.Longitude == nil {
+		// A stale fix says nothing about where the trip is at CurrentTime, so
+		// the trip is left to the scheduled pass below, as BuildTripStatus does.
+		isLivePosition := vehicleHasCoordinates(&vehicle) &&
+			!defaultStaleDetector.Check(&vehicle, parsedReq.CurrentTime)
+		if !isLivePosition {
 			continue
 		}
 		positionedTripIDs[vehicle.Trip.ID.ID] = struct{}{}
@@ -269,7 +273,7 @@ func mergeFieldErrors(dst, src map[string][]string) map[string][]string {
 //
 // A live vehicle's reported position is the better signal when one exists, so
 // a trip in positionedTripIDs is skipped here rather than being placed twice.
-// A trip with a live vehicle but no reported position is not in
+// A trip whose vehicle reported no position, or a stale one, is not in
 // positionedTripIDs and still runs through the schedule below.
 func (api *RestAPI) scheduledTripIDsInBounds(
 	ctx context.Context,
