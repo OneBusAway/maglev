@@ -204,7 +204,7 @@ func TestReportProblemWithTripValidatesServiceDateBeforeDatabaseAccess(t *testin
 func TestReportProblemWithTripServiceDateValidation(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
-	api.rateLimiter = NewRateLimitMiddleware(10000, time.Second, nil)
+	api.rateLimiter = NewRateLimitMiddleware(10000, time.Second, nil, clock.RealClock{})
 
 	tests := []struct {
 		name            string
