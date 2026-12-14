@@ -208,6 +208,12 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			}
 		}
 
+		if currentVersion > 0 {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM import_metadata"); err != nil {
+				return fmt.Errorf("failed to clear metadata table: %w", err)
+			}
+		}
+
 		_, err = tx.ExecContext(
 			ctx,
 			fmt.Sprintf("PRAGMA user_version = %d", schemaVersion),
