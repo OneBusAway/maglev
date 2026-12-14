@@ -209,7 +209,7 @@ func TestTripHandler_WheelchairAccessible(t *testing.T) {
 	require.NoError(t, err)
 	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
 		ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
-		StartDate: "20250101", EndDate: "20251231",
+		StartDate: "20250101", EndDate: "20991231",
 	})
 	require.NoError(t, err)
 
@@ -224,7 +224,12 @@ func TestTripHandler_WheelchairAccessible(t *testing.T) {
 		{name: "unknown omitted", tripID: "trip_unk", dbVal: sql.NullInt64{}, expected: ""},
 	}
 
-	for _, tc := range cases {
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: "wa_stop", Name: nulls.String("WA Stop"), Lat: 40.5865, Lon: -122.3917,
+	})
+	require.NoError(t, err)
+
+	for i, tc := range cases {
 		_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{
 			ID:                   tc.tripID,
 			RouteID:              routeID,
@@ -232,7 +237,17 @@ func TestTripHandler_WheelchairAccessible(t *testing.T) {
 			WheelchairAccessible: tc.dbVal,
 		})
 		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID:        tc.tripID,
+			StopID:        "wa_stop",
+			StopSequence:  1,
+			ArrivalTime:   int64(28800 + i*600),
+			DepartureTime: int64(28800 + i*600),
+		})
+		require.NoError(t, err)
 	}
+
+	rebuildStopIndexes(t, api)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,4 +257,25 @@ func TestTripHandler_WheelchairAccessible(t *testing.T) {
 			assert.Equal(t, tc.expected, model.Data.Entry.WheelchairAccessible)
 		})
 	}
+
+	t.Run("arrivals-and-departures-for-stop trip references include wheelchairAccessible", func(t *testing.T) {
+		type arrivalsRefEnvelope struct {
+			Data struct {
+				References struct {
+					Trips []models.Trip `json:"trips"`
+				} `json:"references"`
+			} `json:"data"`
+		}
+		resp, model := callAPIHandler[arrivalsRefEnvelope](t, api,
+			"/api/where/arrivals-and-departures-for-stop/"+utils.FormCombinedID(agencyID, "wa_stop")+".json?key=TEST&minutesBefore=1440&minutesAfter=1440")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		byID := make(map[string]models.Trip)
+		for _, tr := range model.Data.References.Trips {
+			byID[tr.ID] = tr
+		}
+		for _, tc := range cases {
+			assert.Equal(t, tc.expected, byID[utils.FormCombinedID(agencyID, tc.tripID)].WheelchairAccessible)
+		}
+	})
 }
