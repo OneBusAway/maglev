@@ -1528,3 +1528,29 @@ UPDATE trips SET block_id = NULL WHERE block_id = '';
 
 -- name: BackfillBlockTripEntryBlockID :exec
 UPDATE block_trip_entry SET block_id = NULL WHERE block_id = '';
+
+-- name: CreateTranslation :exec
+INSERT INTO translations (
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetAllTranslations :many
+SELECT
+    id,
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+FROM translations;
+
+-- name: ClearTranslations :exec
+DELETE FROM translations;
