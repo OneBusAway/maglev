@@ -32,16 +32,18 @@ func RenderComment(matches []Match) string {
 	return b.String()
 }
 
-// sanitizeTitle keeps comment markup from carrying raw issue titles that
-// could confuse Markdown (e.g. leading list markers or GFM links).
+// sanitizeTitle returns a GFM code span for the issue title so mentions,
+// links, HTML, and other markup stay literal. The generated #N reference
+// stays outside this span. Backticks are stripped so the span stays closed.
 func sanitizeTitle(title string) string {
 	title = strings.ReplaceAll(title, "\n", " ")
 	title = strings.ReplaceAll(title, "\r", " ")
+	title = strings.ReplaceAll(title, "`", "")
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return "(no title)"
+		title = "(no title)"
 	}
-	return escapeMarkdown(title)
+	return "`" + title + "`"
 }
 
 // formatState normalizes the GitHub issue state for the advisory line so
@@ -55,19 +57,4 @@ func formatState(state string) string {
 	default:
 		return "unknown"
 	}
-}
-
-// escapeMarkdown backslash-escapes GFM punctuation, @mentions, and HTML
-// delimiters so issue titles render as literal text.
-func escapeMarkdown(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch r {
-		case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '@', '<', '>':
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
 }
