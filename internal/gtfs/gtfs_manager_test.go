@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 )
 
@@ -545,6 +547,58 @@ func TestInitGTFSManager_RetryLogic(t *testing.T) {
 	// Verify the entire process was fast (proving it used our 1ms, 2ms, 3ms backoffs)
 	duration := time.Since(start)
 	assert.Less(t, duration, 2*time.Second, "Retry logic should respect the configured backoff schedule")
+}
+
+type cancelOnNowClock struct {
+	now    time.Time
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+var _ clock.Clock = (*cancelOnNowClock)(nil)
+
+func (c *cancelOnNowClock) Now() time.Time {
+	c.once.Do(c.cancel)
+	return c.now
+}
+
+func TestInitGTFSManager_ClosesDBOnListAgencyIdsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "gtfs.db")
+	resolvedDir, err := filepath.EvalSymlinks(tempDir)
+	require.NoError(t, err)
+	resolvedDBPath := filepath.Join(resolvedDir, "gtfs.db")
+
+	manager, err := InitGTFSManager(ctx, Config{
+		GtfsURL:      models.GetFixturePath(t, "raba.zip"),
+		GTFSDataPath: dbPath,
+		Env:          appconf.Development,
+		Clock: &cancelOnNowClock{
+			now:    time.Date(2025, time.June, 15, 0, 0, 0, 0, time.UTC),
+			cancel: cancel,
+		},
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, manager)
+
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err == nil {
+		var leaked []string
+		for _, entry := range entries {
+			target, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+			if linkErr != nil {
+				continue
+			}
+			if strings.HasPrefix(target, resolvedDBPath) {
+				leaked = append(leaked, fmt.Sprintf("fd %s -> %s", entry.Name(), target))
+			}
+		}
+		assert.Empty(t, leaked, "gtfs.db file descriptors leaked after InitGTFSManager failure")
+	}
 }
 
 func TestManager_DataFreshnessTracking(t *testing.T) {

@@ -13,11 +13,16 @@ func roundTo7(v float64) float64 {
 	return math.Round(v*1e7) / 1e7
 }
 
-// computeRegionBounds calculates the geographic boundaries per agency.
-func computeRegionBounds(ctx context.Context, gtfsDB *gtfsdb.Client) map[string]*RegionBounds {
+// computeRegionBounds calculates the geographic boundaries per agency. An empty
+// result gives (nil, nil); a failed query gives an error, so the caller can tell
+// the two apart.
+func computeRegionBounds(ctx context.Context, gtfsDB *gtfsdb.Client) (map[string]*RegionBounds, error) {
 	rows, err := gtfsDB.Queries.GetStopBoundsPerAgency(ctx)
-	if err != nil || len(rows) == 0 {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
 	}
 
 	result := make(map[string]*RegionBounds, len(rows))
@@ -30,7 +35,7 @@ func computeRegionBounds(ctx context.Context, gtfsDB *gtfsdb.Client) map[string]
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 func (manager *Manager) GetRegionBounds() map[string]RegionBounds {

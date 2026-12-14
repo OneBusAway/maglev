@@ -343,3 +343,98 @@ func TestStreamedImportClearsMissingParentStation(t *testing.T) {
 	assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
 		`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
 }
+
+// TestStreamedImportClearsCoordinatelessParentStation checks that a stop whose
+// parent_station lacks coordinates (and is therefore omitted from stops) has
+// its parent_station cleared instead of failing foreign key validation on commit.
+func TestStreamedImportClearsCoordinatelessParentStation(t *testing.T) {
+	feed := smallFeed(t, map[string]string{
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+			"station1,Station One,,,1,\n" +
+			"st1,One,47.6,-122.3,0,station1\n" +
+			"st2,Two,47.7,-122.4,0,\n",
+		"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,st1,1\n" +
+			"t1,08:10:00,08:10:00,st2,2\n",
+	})
+	data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+	require.NoError(t, err)
+
+	client := newTestClient(t)
+	_, err = client.StoreGtfsData(t.Context(), data)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+	stop, err := client.Queries.GetStop(t.Context(), "st1")
+	require.NoError(t, err)
+	assert.False(t, stop.ParentStation.Valid)
+}
+
+// TestStreamedImportSkipsStopTimesForCoordinatelessStops checks that stop_times
+// referencing stops without coordinates are skipped (preventing FK failures)
+// and trips left with fewer than two valid stop times are omitted.
+func TestStreamedImportSkipsStopTimesForCoordinatelessStops(t *testing.T) {
+	t.Run("drops coordinateless stop time from trip with enough valid stops", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"node1,Node One,,,3\n" +
+				"st2,Two,47.7,-122.4,0\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,node1,2\n" +
+				"t1,08:10:00,08:10:00,st2,3\n",
+		})
+		data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+		require.NoError(t, err)
+
+		client := newTestClient(t)
+		_, err = client.StoreGtfsData(t.Context(), data)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+	})
+
+	t.Run("skips trip left with fewer than two valid stop times", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"node1,Node One,,,3\n" +
+				"st2,Two,47.7,-122.4,0\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\nr,s,short\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:10:00,08:10:00,st2,2\n" +
+				"short,09:00:00,09:00:00,st1,1\n" +
+				"short,09:05:00,09:05:00,node1,2\n",
+		})
+		data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+		require.NoError(t, err)
+
+		client := newTestClient(t)
+		_, err = client.StoreGtfsData(t.Context(), data)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+	})
+
+	t.Run("fails validation when all trips lack two coordinateless-free stop times", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"node1,Node One,,,3\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,node1,2\n",
+		})
+		_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+		require.ErrorContains(t, err, "every trip was filtered out")
+	})
+}

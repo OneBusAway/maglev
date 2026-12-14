@@ -1114,7 +1114,10 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 		return 0, false
 	}
 
-	formattedDate := serviceDate.Format("20060102")
+	// Map local-midnight/Start instants back to the intended service date on
+	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
+	// of the previous calendar day).
+	formattedDate := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
 	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, formattedDate)
 	if err != nil {
 		slog.Warn("blockTripSequence: failed to get active service IDs",

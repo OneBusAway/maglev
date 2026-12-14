@@ -742,6 +742,7 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 		for k, v := range feed.Headers {
 			headers[k] = v
 		}
+		// Validate rejects a half-set legacy pair, so it is complete or empty.
 		if feed.RealTimeAuthHeaderName != "" && feed.RealTimeAuthHeaderValue != "" {
 			if _, exists := headers[feed.RealTimeAuthHeaderName]; !exists {
 				headers[feed.RealTimeAuthHeaderName] = feed.RealTimeAuthHeaderValue
@@ -751,10 +752,6 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 					slog.String("header", feed.RealTimeAuthHeaderName),
 				)
 			}
-		} else if feed.RealTimeAuthHeaderName != "" || feed.RealTimeAuthHeaderValue != "" {
-			slog.Warn("Legacy realtime-auth-header-name and realtime-auth-header-value must both be set; ignoring incomplete pair",
-				slog.String("feed", feedID),
-			)
 		}
 
 		// Default refresh interval is 30 seconds

@@ -114,11 +114,14 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating GTFS request: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
+	var originScopedHeaders []string
 	if config.StaticAuthHeaderKey != "" && config.StaticAuthHeaderValue != "" {
 		req.Header.Set(config.StaticAuthHeaderKey, config.StaticAuthHeaderValue)
+		originScopedHeaders = append(originScopedHeaders, config.StaticAuthHeaderKey)
 	}
 
-	resp, err := staticHTTPClient.Do(req)
+	client := clientWithOriginScopedHeaders(staticHTTPClient, originScopedHeaders)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("error downloading GTFS data: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
@@ -235,7 +238,10 @@ func databaseFile(dataPath string) (string, bool) {
 	}
 	path := uri.Path
 	if path == "" {
-		path = uri.Opaque
+		path, err = url.PathUnescape(uri.Opaque)
+		if err != nil {
+			return "", false
+		}
 	}
 	inMemory := path == "" || path == sqliteMemoryDatabase || uri.Query().Get("mode") == "memory"
 	return path, !inMemory
@@ -332,6 +338,9 @@ func (f *feedFile) parseTidied(ctx context.Context, config Config) (*gtfsdb.Gtfs
 	logging.LogOperation(logger, "gtfstidy_enabled_processing_gtfs_data")
 	tidiedData, err := tidyGTFSFile(ctx, f.path, logger)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		logging.LogError(logger, "Failed to tidy GTFS data, using original data", err)
 		return f.parseFile(config)
 	}
