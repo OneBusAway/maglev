@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -1297,20 +1296,20 @@ const tooFewStopTimesProblem = "trip has fewer than two stop times"
 // minStopTimesPerTrip.
 const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
 
-// stopHasCoordinates reports whether s is non-nil and has both Latitude and
-// Longitude set. StoreGtfsData skips stops without coordinates, so references
-// to them cannot satisfy database foreign keys.
+// stopHasCoordinates reports whether s is non-nil and carries coordinates the stops table can
+// store. StoreGtfsData skips stops without them, so references to them cannot satisfy database
+// foreign keys.
 func stopHasCoordinates(s *gtfs.Stop) bool {
-	return s != nil && s.Latitude != nil && s.Longitude != nil
+	return s != nil && s.Latitude != nil && s.Longitude != nil &&
+		coordinatesStorable(*s.Latitude, *s.Longitude)
 }
 
-// shapePointHasCoordinates reports whether a shape point carries coordinates the shapes table
-// accepts. A NaN, infinite or out-of-range point would otherwise abort the whole static import
-// inside the batch insert, because the table constrains both columns (schema.sql).
-func shapePointHasCoordinates(pt gtfs.ShapePoint) bool {
-	lat, lon := pt.Latitude, pt.Longitude
-	return !math.IsNaN(lat) && !math.IsInf(lat, 0) && lat >= -90 && lat <= 90 &&
-		!math.IsNaN(lon) && !math.IsInf(lon, 0) && lon >= -180 && lon <= 180
+// coordinatesStorable reports whether a latitude and longitude pair satisfies the constraints both
+// the stops and shapes tables place on their columns. The tests are written as ranges because NaN
+// compares false against every bound and an infinity falls outside the range, so neither needs a
+// check of its own.
+func coordinatesStorable(lat, lon float64) bool {
+	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
 }
 
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,

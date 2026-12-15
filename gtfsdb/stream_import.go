@@ -175,12 +175,16 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 	}
 }
 
-// shapes yields the points of every shape, one shape at a time.
+// shapes yields the points of every shape, one shape at a time. A point the shapes table cannot
+// store is skipped and counted, so a feed whose shape columns are broken shows up in the logs
+// instead of importing with every shape empty.
 func (r *feedRows) shapes() iter.Seq[CreateShapeParams] {
 	return func(yield func(CreateShapeParams) bool) {
+		skipped := 0
 		err := r.stream.EachShape(func(shape gtfs.Shape) error {
 			for idx, point := range shape.Points {
-				if !shapePointHasCoordinates(point) {
+				if !coordinatesStorable(point.Latitude, point.Longitude) {
+					skipped++
 					continue
 				}
 				if !yield(shapePointParams(shape.ID, idx, point)) {
@@ -189,6 +193,11 @@ func (r *feedRows) shapes() iter.Seq[CreateShapeParams] {
 			}
 			return nil
 		})
+		if skipped > 0 {
+			logger := slog.Default().With(slog.String("component", "gtfs_parser"))
+			logger.Warn("skipping shape points with unusable coordinates",
+				slog.Int("shape_points", skipped))
+		}
 		r.recordError(err)
 	}
 }
