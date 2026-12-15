@@ -1461,15 +1461,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 		}
 		for _, agencyID := range agencyIDs {
 			stop.ID = utils.FormCombinedID(agencyID, stopID)
-			stop.RouteIDs = staticRouteIDs
-			if eligibleRoutes, filtered := in.stopRouteIDs[stop.ID]; filtered {
-				stop.RouteIDs = make([]string, 0, len(eligibleRoutes))
-				for _, routeID := range staticRouteIDs {
-					if eligibleRoutes[routeID] {
-						stop.RouteIDs = append(stop.RouteIDs, routeID)
-					}
-				}
-			}
+			stop.RouteIDs = filterStopRouteIDs(staticRouteIDs, in.stopRouteIDs, stop.ID)
 			stop.Parent = parentStationID(agencyID, stopData)
 			if stop.Parent != "" {
 				agenciesByReferenceID[stop.ID] = agencyID
@@ -1487,6 +1479,21 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 	collectStopRoutes(parentRoutes, acc)
 
 	return nil
+}
+
+func filterStopRouteIDs(staticRouteIDs []string, stopRouteIDs stopRouteSets, stopID string) []string {
+	eligibleRoutes, filtered := stopRouteIDs[stopID]
+	if !filtered {
+		return staticRouteIDs
+	}
+
+	routeIDs := make([]string, 0, len(eligibleRoutes))
+	for _, routeID := range staticRouteIDs {
+		if eligibleRoutes[routeID] {
+			routeIDs = append(routeIDs, routeID)
+		}
+	}
+	return routeIDs
 }
 
 // loadStopReferenceData batch-fetches the stops and their routes in one shot
