@@ -844,11 +844,13 @@ func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
 
 	_, err = db.ExecContext(ctx, `
 		CREATE TABLE import_metadata (
-			id INTEGER PRIMARY KEY,
-			feed_hash TEXT NOT NULL,
-			source TEXT NOT NULL
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			file_hash TEXT NOT NULL,
+			import_time INTEGER NOT NULL,
+			file_source TEXT NOT NULL,
+			feed_expires_at INTEGER
 		);
-		INSERT INTO import_metadata (feed_hash, source) VALUES ('old-hash', 'old-source');
+		INSERT INTO import_metadata (id, file_hash, import_time, file_source) VALUES (1, 'old-hash', 0, 'old-source');
 		PRAGMA user_version = 1;
 	`)
 	require.NoError(t, err)
@@ -856,8 +858,8 @@ func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
 	err = performDatabaseMigration(ctx, db)
 	require.NoError(t, err)
 
-	var count int
-	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM import_metadata`).Scan(&count)
+	var fileHash string
+	err = db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
 	require.NoError(t, err)
-	assert.Equal(t, 0, count)
+	assert.Equal(t, "", fileHash)
 }
