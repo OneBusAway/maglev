@@ -313,6 +313,16 @@ func Run(ctx context.Context, srv *http.Server, coreApp *app.Application, api *r
 	// Wait for either shutdown signal/context cancellation or server error
 	select {
 	case err := <-serverErrors:
+		// The application may already own background workers when
+		// ListenAndServe returns an error. Drain active handlers before closing
+		// application dependencies.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			logger.Error("server shutdown after serve failure did not complete", "error", shutdownErr)
+		} else {
+			shutdownApplicationResources(coreApp, api, logger)
+		}
+		cancel()
 		return fmt.Errorf("server failed to start: %w", err)
 	case <-ctx.Done():
 		logger.Info("shutting down server...")
@@ -328,27 +338,35 @@ func Run(ctx context.Context, srv *http.Server, coreApp *app.Application, api *r
 		return fmt.Errorf("server forced to shutdown: %w", err)
 	}
 
-	// Shutdown API rate limiter first (stops background goroutines for request handling)
+	shutdownApplicationResources(coreApp, api, logger)
+
+	logger.Info("server exited")
+	return nil
+}
+
+// shutdownApplicationResources stops application-owned background workers in
+// dependency order. Callers must stop HTTP serving before invoking this helper
+// so active handlers cannot access dependencies after they are closed.
+func shutdownApplicationResources(coreApp *app.Application, api *restapi.RestAPI, logger *slog.Logger) {
+	// Stop API-owned resources before shutting down their dependencies.
 	if api != nil {
 		api.Shutdown()
 	}
 
-	// Shutdown metrics collector (blocks until goroutine exits)
+	// Stop the DB stats collector before the GTFS manager closes the database
+	// that supplies its connection-pool statistics.
 	if coreApp.Metrics != nil {
 		coreApp.Metrics.Shutdown()
 	}
 
-	// Then shutdown GTFS manager (stops data fetching - the lowest-level dependency)
+	// Stop GTFS polling and static-update workers, then close the database.
 	if coreApp.GtfsManager != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), gtfsShutdownTimeout)
+		defer cancel()
 		if err := coreApp.GtfsManager.Shutdown(shutdownCtx); err != nil {
 			logger.Error("GTFS manager shutdown did not complete cleanly", "error", err)
 		}
-		cancel()
 	}
-
-	logger.Info("server exited")
-	return nil
 }
 
 // dumpConfigJSON converts current configuration to JSON and prints it to stdout
