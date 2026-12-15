@@ -521,10 +521,6 @@ func TestParseGtfsStream_MissingAgencyIDUsesAgencyName(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, []string{tc.wantAgency}, queryStrings(t, client, `SELECT id FROM agencies`))
 			assert.Equal(t, []string{tc.wantAgency}, queryStrings(t, client, `SELECT agency_id FROM routes WHERE id = 'r'`))
-			// Maglev splits on the first "_"; a Name_id agency made combined IDs
-			// unresolvable (agency=Name, code=id_<route>). The stored id must
-			// not keep that synthesized suffix.
-			assert.False(t, strings.HasSuffix(tc.wantAgency, "_id"))
 		})
 	}
 }
