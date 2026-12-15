@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -772,4 +773,90 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 
 	require.Equal(t, expectedHash, actualHash,
 		"schema.sql changed: bump schemaVersion and add a new hash entry")
+}
+func TestStoreGtfsDataTranslationsImportAndReimport(t *testing.T) {
+	client, err := NewClient(Config{DBPath: ":memory:", Env: appconf.Test})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	baseFiles := map[string]string{
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"stop_1,Central Station,47.6062,-122.3321\n" +
+			"stop_2,North Station,47.6162,-122.3321\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign\n" +
+			"r,s,t1,Downtown\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,stop_1,1\n" +
+			"t1,08:10:00,08:10:00,stop_2,2\n",
+	}
+
+	initialFiles := maps.Clone(baseFiles)
+	initialFiles["translations.txt"] = "table_name,field_name,language,translation,record_id,record_sub_id,field_value\n" +
+		"stops,stop_name,es,Estacion Central,stop_1,,\n" +
+		"trips,trip_headsign,es,Centro,,,Downtown\n"
+
+	parsed, err := ParseGtfsData(smallFeed(t, initialFiles), "test-source")
+	require.NoError(t, err)
+	_, err = client.StoreGtfsData(t.Context(), parsed)
+	require.NoError(t, err)
+
+	got, err := client.Queries.GetAllTranslations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	assert.True(t, got[0].RecordID.Valid)
+	assert.Equal(t, "stop_1", got[0].RecordID.String)
+	assert.False(t, got[0].RecordSubID.Valid)
+	assert.False(t, got[0].FieldValue.Valid)
+
+	assert.False(t, got[1].RecordID.Valid)
+	assert.False(t, got[1].RecordSubID.Valid)
+	assert.True(t, got[1].FieldValue.Valid)
+	assert.Equal(t, "Downtown", got[1].FieldValue.String)
+
+	reimportFiles := maps.Clone(baseFiles)
+	reimportFiles["translations.txt"] = "table_name,field_name,language,translation,record_id,record_sub_id,field_value\n" +
+		"stops,stop_name,fr,Gare Centrale,stop_1,,\n"
+
+	parsedReimport, err := ParseGtfsData(smallFeed(t, reimportFiles), "test-source-v2")
+	require.NoError(t, err)
+	_, err = client.StoreGtfsData(t.Context(), parsedReimport)
+	require.NoError(t, err)
+
+	gotAfter, err := client.Queries.GetAllTranslations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, gotAfter, 1)
+	assert.True(t, gotAfter[0].RecordID.Valid)
+	assert.False(t, gotAfter[0].RecordSubID.Valid)
+	assert.False(t, gotAfter[0].FieldValue.Valid)
+	assert.Equal(t, "fr", gotAfter[0].Language)
+	assert.Equal(t, "Gare Centrale", gotAfter[0].Translation)
+	assert.Equal(t, "stop_1", gotAfter[0].RecordID.String)
+}
+
+func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
+	ctx := t.Context()
+
+	db, err := sql.Open(DriverName, DSN(":memory:"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE import_metadata (
+			id INTEGER PRIMARY KEY,
+			feed_hash TEXT NOT NULL,
+			source TEXT NOT NULL
+		);
+		INSERT INTO import_metadata (feed_hash, source) VALUES ('old-hash', 'old-source');
+		PRAGMA user_version = 1;
+	`)
+	require.NoError(t, err)
+
+	err = performDatabaseMigration(ctx, db)
+	require.NoError(t, err)
+
+	var count int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM import_metadata`).Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count)
 }
