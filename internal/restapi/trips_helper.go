@@ -1530,6 +1530,10 @@ func interpolateDistanceAtScheduledTime(
 		fromTime := utils.NanosToSeconds(fromStop.DepartureTime)
 		toTime := utils.NanosToSeconds(toStop.ArrivalTime)
 
+		if scheduledTime < fromTime && scheduledTime >= utils.NanosToSeconds(fromStop.ArrivalTime) {
+			return cumulativeDistances[i]
+		}
+
 		if scheduledTime >= fromTime && scheduledTime <= toTime {
 			if toTime == fromTime {
 				return cumulativeDistances[i]

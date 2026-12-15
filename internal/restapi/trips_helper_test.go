@@ -1647,6 +1647,35 @@ func TestInterpolateDistanceAtScheduledTime_AtStopBoundaries(t *testing.T) {
 	assert.InDelta(t, 500.0, d, 0.01, "at second stop should be distance 500")
 }
 
+func TestInterpolateDistanceAtScheduledTime_Dwell(t *testing.T) {
+	stopTimes := []gtfsdb.StopTime{
+		{ArrivalTime: secondsToNanos(100), DepartureTime: secondsToNanos(120)},
+		{ArrivalTime: secondsToNanos(200), DepartureTime: secondsToNanos(220)},
+		{ArrivalTime: secondsToNanos(300), DepartureTime: secondsToNanos(300)},
+	}
+	distances := []float64{50, 450, 1250}
+
+	for _, tt := range []struct {
+		name string
+		time int64
+		want float64
+	}{
+		{"before first arrival", 99, 0},
+		{"first arrival", 100, 50},
+		{"first dwell", 110, 50},
+		{"first departure", 120, 50},
+		{"approaching middle stop", 160, 250},
+		{"middle arrival", 200, 450},
+		{"middle dwell", 210, 450},
+		{"middle departure", 220, 450},
+		{"leaving middle stop", 260, 850},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, interpolateDistanceAtScheduledTime(tt.time, stopTimes, distances))
+		})
+	}
+}
+
 func TestInterpolateDistanceAtScheduledTime_BeforeFirstStop(t *testing.T) {
 	stopTimes := []gtfsdb.StopTime{
 		{DepartureTime: secondsToNanos(100), ArrivalTime: secondsToNanos(100)},
