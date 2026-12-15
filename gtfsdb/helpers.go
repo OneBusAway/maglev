@@ -795,14 +795,8 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
-	if err := q.ClearTripStopDistances(ctx); err != nil {
-		return fmt.Errorf("error clearing trip_stop_distances: %w", err)
-	}
-	if err := q.ClearTripGeometry(ctx); err != nil {
-		return fmt.Errorf("error clearing trip_geometry: %w", err)
-	}
-	if err := q.ClearShapeDerivedDistances(ctx); err != nil {
-		return fmt.Errorf("error clearing shape_derived_distances: %w", err)
+	if err := clearTripGeometryTables(ctx, q); err != nil {
+		return err
 	}
 	if err := q.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing stop_agencies: %w", err)

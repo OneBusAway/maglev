@@ -372,6 +372,9 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, client.Close())
 	})
+	// NewClient's startup checks also run through Queries. Only the query
+	// below is under test.
+	recorder.calls = nil
 
 	agencies, err := client.Queries.ListAgencies(context.Background())
 	require.NoError(t, err)

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,29 +15,120 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 )
 
+// geometryTripReadBatchSize is how many trips' stop times the builder reads
+// in one query.
 const geometryTripReadBatchSize = 500
 
-type shapePointWithSeq struct {
-	seq int64
-	pt  gtfs.ShapePoint
+// shapeDerivedDistanceInsert inserts shape_derived_distances rows for the
+// trip geometry builder.
+var shapeDerivedDistanceInsert = batchInsert[CreateShapeDerivedDistanceParams]{
+	table:   "shape_derived_distances",
+	columns: []string{"shape_id", "shape_pt_sequence", "cumulative_distance_m"},
+	appendArgs: func(args []any, r CreateShapeDerivedDistanceParams) []any {
+		return append(args, r.ShapeID, r.ShapePtSequence, r.CumulativeDistanceM)
+	},
+	progressInterval: 100_000,
 }
 
-type shapeEndpointCoords struct {
-	startLat float64
-	startLon float64
-	endLat   float64
-	endLon   float64
+// tripGeometryInsert inserts trip_geometry rows for the trip geometry builder.
+var tripGeometryInsert = batchInsert[CreateTripGeometryParams]{
+	table: "trip_geometry",
+	columns: []string{"trip_id", "total_distance_m", "has_shape",
+		"shape_start_lat", "shape_start_lon", "shape_end_lat", "shape_end_lon"},
+	appendArgs: func(args []any, r CreateTripGeometryParams) []any {
+		return append(args, r.TripID, r.TotalDistanceM, r.HasShape,
+			r.ShapeStartLat, r.ShapeStartLon, r.ShapeEndLat, r.ShapeEndLon)
+	},
+	progressInterval: 25_000,
 }
 
-// buildTripGeometry derives and persists shape_derived_distances, trip_geometry,
-// and trip_stop_distances inside tx using the shared geometry algorithms.
-// Shapes are processed one shape_id at a time and stop projections are
-// deduplicated per (shape_id, ordered stop pattern) to keep import time and
-// peak memory bounded on large feeds.
+// tripStopDistanceInsert inserts trip_stop_distances rows for the trip
+// geometry builder.
+var tripStopDistanceInsert = batchInsert[CreateTripStopDistanceParams]{
+	table:   "trip_stop_distances",
+	columns: []string{"trip_id", "stop_sequence", "distance_along_trip_m"},
+	appendArgs: func(args []any, r CreateTripStopDistanceParams) []any {
+		return append(args, r.TripID, r.StopSequence, r.DistanceAlongTripM)
+	},
+	progressInterval: 100_000,
+}
+
+// shapeEndpoints holds the first and last point of a shape, which the block
+// snapshot uses to measure the gap between consecutive trips.
+type shapeEndpoints struct {
+	startLat, startLon, endLat, endLon sql.NullFloat64
+}
+
+func endpointsOf(points []gtfs.ShapePoint) shapeEndpoints {
+	first, last := points[0], points[len(points)-1]
+	return shapeEndpoints{
+		startLat: sql.NullFloat64{Float64: first.Latitude, Valid: true},
+		startLon: sql.NullFloat64{Float64: first.Longitude, Valid: true},
+		endLat:   sql.NullFloat64{Float64: last.Latitude, Valid: true},
+		endLon:   sql.NullFloat64{Float64: last.Longitude, Valid: true},
+	}
+}
+
+// tripGeometryBuilder derives shape_derived_distances, trip_geometry and
+// trip_stop_distances from the static tables in one transaction. It writes
+// each table through its own batchWriter, so it holds one batch per table plus
+// the shape and stop times it is working on.
+type tripGeometryBuilder struct {
+	q          *Queries
+	stopCoords map[string]geometry.StopCoord
+
+	shapeDistances *batchWriter[CreateShapeDerivedDistanceParams]
+	tripGeometries *batchWriter[CreateTripGeometryParams]
+	stopDistances  *batchWriter[CreateTripStopDistanceParams]
+
+	// shapelessTrips collects trips that get haversine distances between
+	// stops: no shape_id, a shape_id missing from shapes, or a 1-point shape.
+	shapelessTrips []string
+	// shapelessEndpoints holds the endpoints of the 1-point shapes, by trip.
+	shapelessEndpoints map[string]shapeEndpoints
+}
+
+// buildTripGeometry derives and persists shape_derived_distances, trip_geometry
+// and trip_stop_distances inside tx using the shared geometry algorithms. It
+// processes one shape at a time and projects each distinct stop pattern on a
+// shape once, to bound import time and peak memory on large feeds.
 func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
-	logger := slog.Default().With(slog.String("component", "trip_geometry_builder"))
-
 	q := c.Queries.WithTx(tx)
+	if err := clearTripGeometryTables(ctx, q); err != nil {
+		return err
+	}
+	b, err := c.newTripGeometryBuilder(ctx, tx, q)
+	if err != nil {
+		return err
+	}
+	defer b.close()
+
+	tripsByShape, err := b.groupTripsByShape(ctx)
+	if err != nil {
+		return err
+	}
+	shapeIDs, err := q.ListShapeIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("error loading distinct shape IDs: %w", err)
+	}
+	for _, shapeID := range shapeIDs {
+		if err := b.addShape(ctx, shapeID, tripsByShape[shapeID]); err != nil {
+			return err
+		}
+		delete(tripsByShape, shapeID)
+	}
+	// The trips left reference a shape_id that has no points.
+	for _, shapeID := range slices.Sorted(maps.Keys(tripsByShape)) {
+		b.shapelessTrips = append(b.shapelessTrips, tripsByShape[shapeID]...)
+	}
+	if err := b.addShapelessTrips(ctx); err != nil {
+		return err
+	}
+	return b.finish(ctx, len(shapeIDs))
+}
+
+// clearTripGeometryTables deletes every row the trip geometry builder derives.
+func clearTripGeometryTables(ctx context.Context, q *Queries) error {
 	if err := q.ClearTripStopDistances(ctx); err != nil {
 		return fmt.Errorf("error clearing trip_stop_distances: %w", err)
 	}
@@ -45,293 +138,213 @@ func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 	if err := q.ClearShapeDerivedDistances(ctx); err != nil {
 		return fmt.Errorf("error clearing shape_derived_distances: %w", err)
 	}
-
-	stopCoords, err := loadStopCoordsTx(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("error loading stop coordinates: %w", err)
-	}
-
-	tripsByShape, shapelessTrips, err := loadTripShapeGroupsTx(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("error loading trips for geometry derivation: %w", err)
-	}
-
-	shapeIDs, err := loadDistinctShapeIDsTx(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("error loading distinct shape IDs: %w", err)
-	}
-
-	shapeDistStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m) VALUES (?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("error preparing shape_derived_distances insert: %w", err)
-	}
-	defer func() { _ = shapeDistStmt.Close() }()
-
-	tripGeomStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO trip_geometry (trip_id, total_distance_m, has_shape, shape_start_lat, shape_start_lon, shape_end_lat, shape_end_lon) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("error preparing trip_geometry insert: %w", err)
-	}
-	defer func() { _ = tripGeomStmt.Close() }()
-
-	stopDistStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO trip_stop_distances (trip_id, stop_sequence, distance_along_trip_m) VALUES (?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("error preparing trip_stop_distances insert: %w", err)
-	}
-	defer func() { _ = stopDistStmt.Close() }()
-
-	singlePointShapes := make(map[string]shapeEndpointCoords)
-	knownShapes := make(map[string]struct{}, len(shapeIDs))
-
-	for _, shapeID := range shapeIDs {
-		knownShapes[shapeID] = struct{}{}
-
-		seqPoints, err := loadShapePointsTx(ctx, tx, shapeID)
-		if err != nil {
-			return fmt.Errorf("error loading shape %q: %w", shapeID, err)
-		}
-		if len(seqPoints) == 0 {
-			continue
-		}
-
-		points := make([]gtfs.ShapePoint, len(seqPoints))
-		for i, sp := range seqPoints {
-			points[i] = sp.pt
-		}
-		cumDist := geometry.PreCalculateCumulativeDistances(points)
-
-		for i, sp := range seqPoints {
-			if _, err := shapeDistStmt.ExecContext(ctx, shapeID, sp.seq, cumDist[i]); err != nil {
-				return fmt.Errorf("error inserting shape_derived_distances: %w", err)
-			}
-		}
-
-		tripIDs := tripsByShape[shapeID]
-		if len(tripIDs) == 0 {
-			continue
-		}
-
-		endpoints := shapeEndpointCoords{
-			startLat: points[0].Latitude,
-			startLon: points[0].Longitude,
-			endLat:   points[len(points)-1].Latitude,
-			endLon:   points[len(points)-1].Longitude,
-		}
-
-		if len(points) < 2 {
-			// A 1-point shape cannot be projected onto segments; trips fall back
-			// to haversine while still preserving shape endpoints for gap calc.
-			singlePointShapes[shapeID] = endpoints
-			shapelessTrips = append(shapelessTrips, tripIDs...)
-			continue
-		}
-
-		totalDist := cumDist[len(cumDist)-1]
-		patternCache := make(map[string][]float64)
-
-		for start := 0; start < len(tripIDs); start += geometryTripReadBatchSize {
-			batchIDs := tripIDs[start:min(start+geometryTripReadBatchSize, len(tripIDs))]
-			stopTimesByTrip, err := loadTripStopRefsTx(ctx, q, batchIDs)
-			if err != nil {
-				return fmt.Errorf("error loading stop times for shape %q: %w", shapeID, err)
-			}
-
-			for _, tripID := range batchIDs {
-				if _, err := tripGeomStmt.ExecContext(ctx,
-					tripID, totalDist, 1,
-					sql.NullFloat64{Float64: endpoints.startLat, Valid: true},
-					sql.NullFloat64{Float64: endpoints.startLon, Valid: true},
-					sql.NullFloat64{Float64: endpoints.endLat, Valid: true},
-					sql.NullFloat64{Float64: endpoints.endLon, Valid: true},
-				); err != nil {
-					return fmt.Errorf("error inserting trip_geometry: %w", err)
-				}
-
-				refs := stopTimesByTrip[tripID]
-				if len(refs) == 0 {
-					continue
-				}
-				stopIDs := make([]string, len(refs))
-				for i, r := range refs {
-					stopIDs[i] = r.StopID
-				}
-				patternKey := encodeStopPatternKey(stopIDs)
-				distances, ok := patternCache[patternKey]
-				if !ok {
-					distances = geometry.ProjectStopsInSequence(stopIDs, stopCoords, points, cumDist)
-					patternCache[patternKey] = distances
-				}
-
-				for i, r := range refs {
-					if _, err := stopDistStmt.ExecContext(ctx, tripID, r.StopSequence, distances[i]); err != nil {
-						return fmt.Errorf("error inserting trip_stop_distances: %w", err)
-					}
-				}
-			}
-		}
-	}
-
-	// Any trip whose shape_id did not exist in the shapes table falls back to
-	// shapeless haversine distances.
-	tripShapeByID := make(map[string]string)
-	for shapeID, tripIDs := range tripsByShape {
-		if _, exists := knownShapes[shapeID]; !exists {
-			shapelessTrips = append(shapelessTrips, tripIDs...)
-		} else if _, isSingle := singlePointShapes[shapeID]; isSingle {
-			for _, id := range tripIDs {
-				tripShapeByID[id] = shapeID
-			}
-		}
-	}
-
-	for start := 0; start < len(shapelessTrips); start += geometryTripReadBatchSize {
-		batchIDs := shapelessTrips[start:min(start+geometryTripReadBatchSize, len(shapelessTrips))]
-		stopTimesByTrip, err := loadTripStopRefsTx(ctx, q, batchIDs)
-		if err != nil {
-			return fmt.Errorf("error loading stop times for shapeless trips: %w", err)
-		}
-
-		for _, tripID := range batchIDs {
-			refs := stopTimesByTrip[tripID]
-			var distances []float64
-			var totalDist float64
-			if len(refs) > 0 {
-				stopIDs := make([]string, len(refs))
-				for i, r := range refs {
-					stopIDs[i] = r.StopID
-				}
-				distances, totalDist = geometry.HaversineStopDistances(stopIDs, stopCoords)
-			}
-
-			var startLat, startLon, endLat, endLon sql.NullFloat64
-			if shapeID, ok := tripShapeByID[tripID]; ok {
-				if ep, hasEP := singlePointShapes[shapeID]; hasEP {
-					startLat = sql.NullFloat64{Float64: ep.startLat, Valid: true}
-					startLon = sql.NullFloat64{Float64: ep.startLon, Valid: true}
-					endLat = sql.NullFloat64{Float64: ep.endLat, Valid: true}
-					endLon = sql.NullFloat64{Float64: ep.endLon, Valid: true}
-				}
-			}
-
-			if _, err := tripGeomStmt.ExecContext(ctx, tripID, totalDist, 0, startLat, startLon, endLat, endLon); err != nil {
-				return fmt.Errorf("error inserting trip_geometry: %w", err)
-			}
-
-			for i, r := range refs {
-				if _, err := stopDistStmt.ExecContext(ctx, tripID, r.StopSequence, distances[i]); err != nil {
-					return fmt.Errorf("error inserting trip_stop_distances: %w", err)
-				}
-			}
-		}
-	}
-
-	logging.LogOperation(logger, "trip_geometry_built",
-		slog.Int("shapes", len(shapeIDs)),
-		slog.Int("shapeless_trips", len(shapelessTrips)))
 	return nil
 }
 
-func loadStopCoordsTx(ctx context.Context, tx *sql.Tx) (map[string]geometry.StopCoord, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, lat, lon FROM stops`)
+func (c *Client) newTripGeometryBuilder(ctx context.Context, tx *sql.Tx, q *Queries) (*tripGeometryBuilder, error) {
+	stops, err := q.ListStopCoordinates(ctx)
 	if err != nil {
+		return nil, fmt.Errorf("error loading stop coordinates: %w", err)
+	}
+	b := &tripGeometryBuilder{
+		q:                  q,
+		stopCoords:         make(map[string]geometry.StopCoord, len(stops)),
+		shapelessEndpoints: make(map[string]shapeEndpoints),
+	}
+	for _, s := range stops {
+		b.stopCoords[s.ID] = geometry.StopCoord{Lat: s.Lat, Lon: s.Lon}
+	}
+	// newBatchWriter fails only for a batch size below 1, which SafeBatchSize
+	// never returns for these column counts.
+	if b.shapeDistances, err = newBatchWriter(tx, c.config.SafeBatchSize(len(shapeDerivedDistanceInsert.columns)), shapeDerivedDistanceInsert); err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	coords := make(map[string]geometry.StopCoord)
-	for rows.Next() {
-		var id string
-		var lat, lon float64
-		if err := rows.Scan(&id, &lat, &lon); err != nil {
-			return nil, err
-		}
-		coords[id] = geometry.StopCoord{Lat: lat, Lon: lon}
+	if b.tripGeometries, err = newBatchWriter(tx, c.config.SafeBatchSize(len(tripGeometryInsert.columns)), tripGeometryInsert); err != nil {
+		return nil, err
 	}
-	return coords, rows.Err()
+	if b.stopDistances, err = newBatchWriter(tx, c.config.SafeBatchSize(len(tripStopDistanceInsert.columns)), tripStopDistanceInsert); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
-func loadTripShapeGroupsTx(ctx context.Context, tx *sql.Tx) (map[string][]string, []string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, shape_id FROM trips ORDER BY id ASC`)
+// groupTripsByShape returns trip IDs by shape_id. Trips without a shape_id go
+// to b.shapelessTrips.
+func (b *tripGeometryBuilder) groupTripsByShape(ctx context.Context) (map[string][]string, error) {
+	trips, err := b.q.ListTripShapeIDs(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("error loading trips for geometry derivation: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
 	tripsByShape := make(map[string][]string)
-	var shapeless []string
-	for rows.Next() {
-		var tripID string
-		var shapeID sql.NullString
-		if err := rows.Scan(&tripID, &shapeID); err != nil {
-			return nil, nil, err
-		}
-		if shapeID.Valid && shapeID.String != "" {
-			tripsByShape[shapeID.String] = append(tripsByShape[shapeID.String], tripID)
+	for _, t := range trips {
+		if t.ShapeID.Valid && t.ShapeID.String != "" {
+			tripsByShape[t.ShapeID.String] = append(tripsByShape[t.ShapeID.String], t.ID)
 		} else {
-			shapeless = append(shapeless, tripID)
+			b.shapelessTrips = append(b.shapelessTrips, t.ID)
 		}
 	}
-	return tripsByShape, shapeless, rows.Err()
+	return tripsByShape, nil
 }
 
-func loadDistinctShapeIDsTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT shape_id FROM shapes ORDER BY shape_id ASC`)
+// addShape writes the shape's cumulative distances and the geometry of the
+// trips that use it. Trips on a 1-point shape go to b.shapelessTrips, because
+// a single point has no segments to project stops onto.
+func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, tripIDs []string) error {
+	rows, err := b.q.GetShapeByID(ctx, shapeID)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("error loading shape %q: %w", shapeID, err)
 	}
-	defer func() { _ = rows.Close() }()
-
-	var shapeIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+	if len(rows) == 0 {
+		return nil
+	}
+	points := make([]gtfs.ShapePoint, len(rows))
+	for i, r := range rows {
+		points[i] = gtfs.ShapePoint{Latitude: r.Lat, Longitude: r.Lon}
+	}
+	cumulative := geometry.PreCalculateCumulativeDistances(points)
+	for i, r := range rows {
+		if err := b.shapeDistances.add(ctx, CreateShapeDerivedDistanceParams{
+			ShapeID: shapeID, ShapePtSequence: r.ShapePtSequence, CumulativeDistanceM: cumulative[i],
+		}); err != nil {
+			return err
 		}
-		shapeIDs = append(shapeIDs, id)
 	}
-	return shapeIDs, rows.Err()
-}
 
-func loadShapePointsTx(ctx context.Context, tx *sql.Tx, shapeID string) ([]shapePointWithSeq, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT shape_pt_sequence, lat, lon FROM shapes WHERE shape_id = ? ORDER BY shape_pt_sequence ASC`,
-		shapeID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var pts []shapePointWithSeq
-	for rows.Next() {
-		var seq int64
-		var lat, lon float64
-		if err := rows.Scan(&seq, &lat, &lon); err != nil {
-			return nil, err
+	if len(points) < 2 {
+		endpoints := endpointsOf(points)
+		for _, tripID := range tripIDs {
+			b.shapelessEndpoints[tripID] = endpoints
 		}
-		pts = append(pts, shapePointWithSeq{
-			seq: seq,
-			pt:  gtfs.ShapePoint{Latitude: lat, Longitude: lon},
-		})
+		b.shapelessTrips = append(b.shapelessTrips, tripIDs...)
+		return nil
 	}
-	return pts, rows.Err()
+	return b.addShapedTrips(ctx, tripIDs, points, cumulative)
 }
 
-func loadTripStopRefsTx(ctx context.Context, q *Queries, tripIDs []string) (map[string][]GetBlockStopTimesForTripIDsRow, error) {
-	if len(tripIDs) == 0 {
-		return nil, nil
+// addShapedTrips writes the geometry of trips on a shape with at least two
+// points, projecting each trip's stops onto the shape.
+func (b *tripGeometryBuilder) addShapedTrips(ctx context.Context, tripIDs []string, points []gtfs.ShapePoint, cumulative []float64) error {
+	endpoints := endpointsOf(points)
+	totalDistance := cumulative[len(cumulative)-1]
+	projections := make(map[string][]float64)
+	return b.forEachTripStops(ctx, tripIDs, func(tripID string, stops []GetBlockStopTimesForTripIDsRow) error {
+		if err := b.addTripGeometry(ctx, tripID, totalDistance, true, endpoints); err != nil {
+			return err
+		}
+		if len(stops) == 0 {
+			return nil
+		}
+		stopIDs := stopIDsOfRows(stops)
+		key := encodeStopPatternKey(stopIDs)
+		distances, ok := projections[key]
+		if !ok {
+			distances = geometry.ProjectStopsInSequence(stopIDs, b.stopCoords, points, cumulative)
+			projections[key] = distances
+		}
+		return b.addStopDistances(ctx, tripID, stops, distances)
+	})
+}
+
+// addShapelessTrips writes the geometry of b.shapelessTrips from the haversine
+// distances between their stops.
+func (b *tripGeometryBuilder) addShapelessTrips(ctx context.Context) error {
+	return b.forEachTripStops(ctx, b.shapelessTrips, func(tripID string, stops []GetBlockStopTimesForTripIDsRow) error {
+		distances, totalDistance := geometry.HaversineStopDistances(stopIDsOfRows(stops), b.stopCoords)
+		if err := b.addTripGeometry(ctx, tripID, totalDistance, false, b.shapelessEndpoints[tripID]); err != nil {
+			return err
+		}
+		return b.addStopDistances(ctx, tripID, stops, distances)
+	})
+}
+
+// forEachTripStops calls fn for each trip in tripIDs, in order, with the
+// trip's stop times ordered by stop_sequence. It reads the stop times in
+// batches of geometryTripReadBatchSize trips.
+func (b *tripGeometryBuilder) forEachTripStops(
+	ctx context.Context,
+	tripIDs []string,
+	fn func(tripID string, stops []GetBlockStopTimesForTripIDsRow) error,
+) error {
+	for batch := range slices.Chunk(tripIDs, geometryTripReadBatchSize) {
+		rows, err := b.q.GetBlockStopTimesForTripIDs(ctx, batch)
+		if err != nil {
+			return fmt.Errorf("error loading stop times for trip geometry: %w", err)
+		}
+		stopsByTrip := make(map[string][]GetBlockStopTimesForTripIDsRow, len(batch))
+		for _, r := range rows {
+			stopsByTrip[r.TripID] = append(stopsByTrip[r.TripID], r)
+		}
+		for _, tripID := range batch {
+			if err := fn(tripID, stopsByTrip[tripID]); err != nil {
+				return err
+			}
+		}
 	}
-	rows, err := q.GetBlockStopTimesForTripIDs(ctx, tripIDs)
+	return nil
+}
+
+func (b *tripGeometryBuilder) addTripGeometry(ctx context.Context, tripID string, totalDistance float64, hasShape bool, endpoints shapeEndpoints) error {
+	var hasShapeValue int64
+	if hasShape {
+		hasShapeValue = 1
+	}
+	return b.tripGeometries.add(ctx, CreateTripGeometryParams{
+		TripID:         tripID,
+		TotalDistanceM: totalDistance,
+		HasShape:       hasShapeValue,
+		ShapeStartLat:  endpoints.startLat,
+		ShapeStartLon:  endpoints.startLon,
+		ShapeEndLat:    endpoints.endLat,
+		ShapeEndLon:    endpoints.endLon,
+	})
+}
+
+func (b *tripGeometryBuilder) addStopDistances(ctx context.Context, tripID string, stops []GetBlockStopTimesForTripIDsRow, distances []float64) error {
+	for i, st := range stops {
+		if err := b.stopDistances.add(ctx, CreateTripStopDistanceParams{
+			TripID: tripID, StopSequence: st.StopSequence, DistanceAlongTripM: distances[i],
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finish inserts the last partial batch of each table and logs the counts.
+func (b *tripGeometryBuilder) finish(ctx context.Context, shapes int) error {
+	shapePoints, err := b.shapeDistances.finish(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	byTrip := make(map[string][]GetBlockStopTimesForTripIDsRow, len(tripIDs))
-	for _, r := range rows {
-		byTrip[r.TripID] = append(byTrip[r.TripID], r)
+	trips, err := b.tripGeometries.finish(ctx)
+	if err != nil {
+		return err
 	}
-	return byTrip, nil
+	stopDistances, err := b.stopDistances.finish(ctx)
+	if err != nil {
+		return err
+	}
+	logging.LogOperation(slog.Default().With(slog.String("component", "trip_geometry_builder")), "trip_geometry_built",
+		slog.Int("shapes", shapes),
+		slog.Int("shape_points", shapePoints),
+		slog.Int("trips", trips),
+		slog.Int("shapeless_trips", len(b.shapelessTrips)),
+		slog.Int("stop_distances", stopDistances))
+	return nil
+}
+
+func (b *tripGeometryBuilder) close() {
+	b.shapeDistances.close()
+	b.tripGeometries.close()
+	b.stopDistances.close()
+}
+
+func stopIDsOfRows(rows []GetBlockStopTimesForTripIDsRow) []string {
+	stopIDs := make([]string, len(rows))
+	for i, r := range rows {
+		stopIDs[i] = r.StopID
+	}
+	return stopIDs
 }
 
 // encodeStopPatternKey builds an injective, length-prefixed key for an ordered

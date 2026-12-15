@@ -1432,6 +1432,42 @@ DELETE FROM trip_geometry WHERE TRUE;
 -- name: ClearTripStopDistances :exec
 DELETE FROM trip_stop_distances WHERE TRUE;
 
+-- name: CreateShapeDerivedDistance :exec
+INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m)
+VALUES (?, ?, ?);
+
+-- name: CreateTripGeometry :exec
+INSERT INTO trip_geometry (
+    trip_id,
+    total_distance_m,
+    has_shape,
+    shape_start_lat,
+    shape_start_lon,
+    shape_end_lat,
+    shape_end_lon
+)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateTripStopDistance :exec
+INSERT INTO trip_stop_distances (trip_id, stop_sequence, distance_along_trip_m)
+VALUES (?, ?, ?);
+
+-- name: ListStopCoordinates :many
+SELECT id, lat, lon FROM stops;
+
+-- name: ListTripShapeIDs :many
+SELECT id, shape_id FROM trips ORDER BY id ASC;
+
+-- name: ListShapeIDs :many
+SELECT DISTINCT shape_id FROM shapes ORDER BY shape_id ASC;
+
+-- name: GetTripGeometryBackfillState :one
+SELECT
+    EXISTS (SELECT 1 FROM trips) AS has_trips,
+    EXISTS (SELECT 1 FROM trip_geometry) AS has_trip_geometry,
+    EXISTS (SELECT 1 FROM shapes) AS has_shapes,
+    EXISTS (SELECT 1 FROM shape_derived_distances) AS has_shape_derived_distances;
+
 -- name: GetStopIDsForTripIDs :many
 SELECT trip_id, stop_id FROM stop_times
 WHERE trip_id IN (sqlc.slice('trip_ids'))

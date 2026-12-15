@@ -135,6 +135,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.createShapeStmt, err = db.PrepareContext(ctx, createShape); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateShape: %w", err)
 	}
+	if q.createShapeDerivedDistanceStmt, err = db.PrepareContext(ctx, createShapeDerivedDistance); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateShapeDerivedDistance: %w", err)
+	}
 	if q.createStopStmt, err = db.PrepareContext(ctx, createStop); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateStop: %w", err)
 	}
@@ -143,6 +146,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createTripStmt, err = db.PrepareContext(ctx, createTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateTrip: %w", err)
+	}
+	if q.createTripGeometryStmt, err = db.PrepareContext(ctx, createTripGeometry); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateTripGeometry: %w", err)
+	}
+	if q.createTripStopDistanceStmt, err = db.PrepareContext(ctx, createTripStopDistance); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateTripStopDistance: %w", err)
 	}
 	if q.getActiveBlockIDsForAgencyStmt, err = db.PrepareContext(ctx, getActiveBlockIDsForAgency); err != nil {
 		return nil, fmt.Errorf("error preparing query GetActiveBlockIDsForAgency: %w", err)
@@ -372,6 +381,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getTripStmt, err = db.PrepareContext(ctx, getTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTrip: %w", err)
 	}
+	if q.getTripGeometryBackfillStateStmt, err = db.PrepareContext(ctx, getTripGeometryBackfillState); err != nil {
+		return nil, fmt.Errorf("error preparing query GetTripGeometryBackfillState: %w", err)
+	}
 	if q.getTripIDsForStopsStmt, err = db.PrepareContext(ctx, getTripIDsForStops); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTripIDsForStops: %w", err)
 	}
@@ -414,8 +426,17 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listRoutesStmt, err = db.PrepareContext(ctx, listRoutes); err != nil {
 		return nil, fmt.Errorf("error preparing query ListRoutes: %w", err)
 	}
+	if q.listShapeIDsStmt, err = db.PrepareContext(ctx, listShapeIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query ListShapeIDs: %w", err)
+	}
+	if q.listStopCoordinatesStmt, err = db.PrepareContext(ctx, listStopCoordinates); err != nil {
+		return nil, fmt.Errorf("error preparing query ListStopCoordinates: %w", err)
+	}
 	if q.listStopsStmt, err = db.PrepareContext(ctx, listStops); err != nil {
 		return nil, fmt.Errorf("error preparing query ListStops: %w", err)
+	}
+	if q.listTripShapeIDsStmt, err = db.PrepareContext(ctx, listTripShapeIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query ListTripShapeIDs: %w", err)
 	}
 	if q.listTripsStmt, err = db.PrepareContext(ctx, listTrips); err != nil {
 		return nil, fmt.Errorf("error preparing query ListTrips: %w", err)
@@ -628,6 +649,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing createShapeStmt: %w", cerr)
 		}
 	}
+	if q.createShapeDerivedDistanceStmt != nil {
+		if cerr := q.createShapeDerivedDistanceStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createShapeDerivedDistanceStmt: %w", cerr)
+		}
+	}
 	if q.createStopStmt != nil {
 		if cerr := q.createStopStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createStopStmt: %w", cerr)
@@ -641,6 +667,16 @@ func (q *Queries) Close() error {
 	if q.createTripStmt != nil {
 		if cerr := q.createTripStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createTripStmt: %w", cerr)
+		}
+	}
+	if q.createTripGeometryStmt != nil {
+		if cerr := q.createTripGeometryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createTripGeometryStmt: %w", cerr)
+		}
+	}
+	if q.createTripStopDistanceStmt != nil {
+		if cerr := q.createTripStopDistanceStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createTripStopDistanceStmt: %w", cerr)
 		}
 	}
 	if q.getActiveBlockIDsForAgencyStmt != nil {
@@ -1023,6 +1059,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTripStmt: %w", cerr)
 		}
 	}
+	if q.getTripGeometryBackfillStateStmt != nil {
+		if cerr := q.getTripGeometryBackfillStateStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getTripGeometryBackfillStateStmt: %w", cerr)
+		}
+	}
 	if q.getTripIDsForStopsStmt != nil {
 		if cerr := q.getTripIDsForStopsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getTripIDsForStopsStmt: %w", cerr)
@@ -1093,9 +1134,24 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listRoutesStmt: %w", cerr)
 		}
 	}
+	if q.listShapeIDsStmt != nil {
+		if cerr := q.listShapeIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listShapeIDsStmt: %w", cerr)
+		}
+	}
+	if q.listStopCoordinatesStmt != nil {
+		if cerr := q.listStopCoordinatesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listStopCoordinatesStmt: %w", cerr)
+		}
+	}
 	if q.listStopsStmt != nil {
 		if cerr := q.listStopsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listStopsStmt: %w", cerr)
+		}
+	}
+	if q.listTripShapeIDsStmt != nil {
+		if cerr := q.listTripShapeIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listTripShapeIDsStmt: %w", cerr)
 		}
 	}
 	if q.listTripsStmt != nil {
@@ -1209,9 +1265,12 @@ type Queries struct {
 	createProblemReportTripStmt                 *sql.Stmt
 	createRouteStmt                             *sql.Stmt
 	createShapeStmt                             *sql.Stmt
+	createShapeDerivedDistanceStmt              *sql.Stmt
 	createStopStmt                              *sql.Stmt
 	createStopTimeStmt                          *sql.Stmt
 	createTripStmt                              *sql.Stmt
+	createTripGeometryStmt                      *sql.Stmt
+	createTripStopDistanceStmt                  *sql.Stmt
 	getActiveBlockIDsForAgencyStmt              *sql.Stmt
 	getActiveLayoverBlockIDsForRouteStmt        *sql.Stmt
 	getActiveRouteIDsForStopsInIntervalStmt     *sql.Stmt
@@ -1288,6 +1347,7 @@ type Queries struct {
 	getStopsWithShapeContextByIDsStmt           *sql.Stmt
 	getStopsWithTripContextStmt                 *sql.Stmt
 	getTripStmt                                 *sql.Stmt
+	getTripGeometryBackfillStateStmt            *sql.Stmt
 	getTripIDsForStopsStmt                      *sql.Stmt
 	getTripSpansForBlocksStmt                   *sql.Stmt
 	getTripStopDistancesForTripStmt             *sql.Stmt
@@ -1302,7 +1362,10 @@ type Queries struct {
 	listAgenciesStmt                            *sql.Stmt
 	listAgencyIdsStmt                           *sql.Stmt
 	listRoutesStmt                              *sql.Stmt
+	listShapeIDsStmt                            *sql.Stmt
+	listStopCoordinatesStmt                     *sql.Stmt
 	listStopsStmt                               *sql.Stmt
+	listTripShapeIDsStmt                        *sql.Stmt
 	listTripsStmt                               *sql.Stmt
 	listTripsWithLimitStmt                      *sql.Stmt
 	shapeHasTripForAgencyStmt                   *sql.Stmt
@@ -1353,9 +1416,12 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createProblemReportTripStmt:                 q.createProblemReportTripStmt,
 		createRouteStmt:                             q.createRouteStmt,
 		createShapeStmt:                             q.createShapeStmt,
+		createShapeDerivedDistanceStmt:              q.createShapeDerivedDistanceStmt,
 		createStopStmt:                              q.createStopStmt,
 		createStopTimeStmt:                          q.createStopTimeStmt,
 		createTripStmt:                              q.createTripStmt,
+		createTripGeometryStmt:                      q.createTripGeometryStmt,
+		createTripStopDistanceStmt:                  q.createTripStopDistanceStmt,
 		getActiveBlockIDsForAgencyStmt:              q.getActiveBlockIDsForAgencyStmt,
 		getActiveLayoverBlockIDsForRouteStmt:        q.getActiveLayoverBlockIDsForRouteStmt,
 		getActiveRouteIDsForStopsInIntervalStmt:     q.getActiveRouteIDsForStopsInIntervalStmt,
@@ -1432,6 +1498,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getStopsWithShapeContextByIDsStmt:           q.getStopsWithShapeContextByIDsStmt,
 		getStopsWithTripContextStmt:                 q.getStopsWithTripContextStmt,
 		getTripStmt:                                 q.getTripStmt,
+		getTripGeometryBackfillStateStmt:            q.getTripGeometryBackfillStateStmt,
 		getTripIDsForStopsStmt:                      q.getTripIDsForStopsStmt,
 		getTripSpansForBlocksStmt:                   q.getTripSpansForBlocksStmt,
 		getTripStopDistancesForTripStmt:             q.getTripStopDistancesForTripStmt,
@@ -1446,7 +1513,10 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listAgenciesStmt:                            q.listAgenciesStmt,
 		listAgencyIdsStmt:                           q.listAgencyIdsStmt,
 		listRoutesStmt:                              q.listRoutesStmt,
+		listShapeIDsStmt:                            q.listShapeIDsStmt,
+		listStopCoordinatesStmt:                     q.listStopCoordinatesStmt,
 		listStopsStmt:                               q.listStopsStmt,
+		listTripShapeIDsStmt:                        q.listTripShapeIDsStmt,
 		listTripsStmt:                               q.listTripsStmt,
 		listTripsWithLimitStmt:                      q.listTripsWithLimitStmt,
 		shapeHasTripForAgencyStmt:                   q.shapeHasTripForAgencyStmt,

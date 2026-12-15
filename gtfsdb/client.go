@@ -169,19 +169,12 @@ func (c *Client) backfillStopRouteIndex(ctx context.Context) error {
 // is skipped when the feed hash is unchanged, so upgraded databases would
 // otherwise keep empty geometry tables until the next feed change.
 func (c *Client) backfillTripGeometry(ctx context.Context) error {
-	var hasTripGeom, hasTrips, hasShapeDist, hasShapes int
-	err := c.DB.QueryRowContext(ctx, `
-		SELECT
-			(SELECT EXISTS (SELECT 1 FROM trip_geometry)),
-			(SELECT EXISTS (SELECT 1 FROM trips)),
-			(SELECT EXISTS (SELECT 1 FROM shape_derived_distances)),
-			(SELECT EXISTS (SELECT 1 FROM shapes))
-	`).Scan(&hasTripGeom, &hasTrips, &hasShapeDist, &hasShapes)
+	state, err := c.Queries.GetTripGeometryBackfillState(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to check trip geometry tables: %w", err)
 	}
-	needsTrips := hasTrips > 0 && hasTripGeom == 0
-	needsShapes := hasShapes > 0 && hasShapeDist == 0
+	needsTrips := state.HasTrips != 0 && state.HasTripGeometry == 0
+	needsShapes := state.HasShapes != 0 && state.HasShapeDerivedDistances == 0
 	if !needsTrips && !needsShapes {
 		return nil
 	}
