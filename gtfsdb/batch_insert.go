@@ -54,73 +54,115 @@ func bulkInsertRows[T any](ctx context.Context, c *Client, tx *sql.Tx, insert ba
 // so its memory doesn't grow with the number of rows. Full batches share one
 // prepared statement. It returns the number of rows inserted.
 func insertInBatches[T any](ctx context.Context, tx *sql.Tx, batchSize int, insert batchInsert[T], rows iter.Seq[T]) (int, error) {
-	if batchSize < 1 {
-		return 0, fmt.Errorf("batch size for %s must be at least 1, got %d", insert.table, batchSize)
+	w, err := newBatchWriter(tx, batchSize, insert)
+	if err != nil {
+		return 0, err
 	}
-	logger := bulkInsertLogger()
-	logProgress := func(inserted int) {
-		logging.LogOperation(logger, insert.table+"_progress", slog.Int("inserted", inserted))
-	}
-
-	var fullBatch *sql.Stmt
-	defer func() {
-		if fullBatch != nil {
-			_ = fullBatch.Close()
-		}
-	}()
-
-	args := make([]any, 0, batchSize*len(insert.columns))
-	rowsInBatch, inserted := 0, 0
-	flush := func() error {
-		if rowsInBatch == 0 {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// insert.query writes only the fixed table and column names and "?"
-		// placeholders; every value is bound. Sonar's dynamic-SQL rule (S2077)
-		// can't see that, hence the NOSONAR markers on the two calls below.
-		var err error
-		if rowsInBatch == batchSize {
-			if fullBatch == nil {
-				if fullBatch, err = tx.PrepareContext(ctx, insert.query(batchSize)); err != nil { // NOSONAR
-					return fmt.Errorf("failed to prepare %s batch: %w", insert.table, err)
-				}
-			}
-			_, err = fullBatch.ExecContext(ctx, args...)
-		} else {
-			_, err = tx.ExecContext(ctx, insert.query(rowsInBatch), args...) // NOSONAR
-		}
-		if err != nil {
-			return fmt.Errorf("failed to insert %s batch (rows %d-%d): %w", insert.table, inserted+1, inserted+rowsInBatch, err)
-		}
-		if (inserted+rowsInBatch)/insert.progressInterval > inserted/insert.progressInterval {
-			logProgress(inserted + rowsInBatch)
-		}
-		inserted += rowsInBatch
-		args, rowsInBatch = args[:0], 0
-		return nil
-	}
+	defer w.close()
 
 	for row := range rows {
-		args = insert.appendArgs(args, row)
-		rowsInBatch++
-		if rowsInBatch == batchSize {
-			if err := flush(); err != nil {
-				return inserted, err
-			}
+		if err := w.add(ctx, row); err != nil {
+			return w.inserted, err
 		}
 	}
-	if err := flush(); err != nil {
-		return inserted, err
+	return w.finish(ctx)
+}
+
+// batchWriter inserts the rows passed to add in multi-row INSERT statements of
+// up to batchSize rows, in the order they arrive. Unlike insertInBatches, it
+// lets a caller that produces rows for several tables in one pass write each
+// table in batches. Call finish to insert the last partial batch, and close to
+// release the prepared statement.
+type batchWriter[T any] struct {
+	tx          *sql.Tx
+	insert      batchInsert[T]
+	batchSize   int
+	fullBatch   *sql.Stmt
+	args        []any
+	rowsInBatch int
+	inserted    int
+}
+
+func newBatchWriter[T any](tx *sql.Tx, batchSize int, insert batchInsert[T]) (*batchWriter[T], error) {
+	if batchSize < 1 {
+		return nil, fmt.Errorf("batch size for %s must be at least 1, got %d", insert.table, batchSize)
+	}
+	return &batchWriter[T]{
+		tx:        tx,
+		insert:    insert,
+		batchSize: batchSize,
+		args:      make([]any, 0, batchSize*len(insert.columns)),
+	}, nil
+}
+
+// add queues row and inserts the batch once it is full.
+func (w *batchWriter[T]) add(ctx context.Context, row T) error {
+	w.args = w.insert.appendArgs(w.args, row)
+	w.rowsInBatch++
+	if w.rowsInBatch == w.batchSize {
+		return w.flush(ctx)
+	}
+	return nil
+}
+
+// finish inserts the last partial batch, logs the final count and returns the
+// number of rows inserted.
+func (w *batchWriter[T]) finish(ctx context.Context) (int, error) {
+	if err := w.flush(ctx); err != nil {
+		return w.inserted, err
 	}
 	// The last line shows the final count, unless the flush above already
 	// logged it on an interval boundary.
-	if inserted%insert.progressInterval != 0 {
-		logProgress(inserted)
+	if w.inserted%w.insert.progressInterval != 0 {
+		w.logProgress(w.inserted)
 	}
-	return inserted, nil
+	return w.inserted, nil
+}
+
+// close releases the prepared statement for full batches. It does not insert
+// queued rows; call finish for that.
+func (w *batchWriter[T]) close() {
+	if w.fullBatch != nil {
+		_ = w.fullBatch.Close()
+		w.fullBatch = nil
+	}
+}
+
+func (w *batchWriter[T]) flush(ctx context.Context) error {
+	if w.rowsInBatch == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// insert.query writes only the fixed table and column names and "?"
+	// placeholders; every value is bound. Sonar's dynamic-SQL rule (S2077)
+	// can't see that, hence the NOSONAR markers on the two calls below.
+	var err error
+	if w.rowsInBatch == w.batchSize {
+		if w.fullBatch == nil {
+			if w.fullBatch, err = w.tx.PrepareContext(ctx, w.insert.query(w.batchSize)); err != nil { // NOSONAR
+				return fmt.Errorf("failed to prepare %s batch: %w", w.insert.table, err)
+			}
+		}
+		_, err = w.fullBatch.ExecContext(ctx, w.args...)
+	} else {
+		_, err = w.tx.ExecContext(ctx, w.insert.query(w.rowsInBatch), w.args...) // NOSONAR
+	}
+	if err != nil {
+		return fmt.Errorf("failed to insert %s batch (rows %d-%d): %w", w.insert.table, w.inserted+1, w.inserted+w.rowsInBatch, err)
+	}
+	interval := w.insert.progressInterval
+	if (w.inserted+w.rowsInBatch)/interval > w.inserted/interval {
+		w.logProgress(w.inserted + w.rowsInBatch)
+	}
+	w.inserted += w.rowsInBatch
+	w.args, w.rowsInBatch = w.args[:0], 0
+	return nil
+}
+
+func (w *batchWriter[T]) logProgress(inserted int) {
+	logging.LogOperation(bulkInsertLogger(), w.insert.table+"_progress", slog.Int("inserted", inserted))
 }
 
 // query returns the INSERT statement for the given number of rows.
