@@ -82,37 +82,99 @@ func TestShutdownIsIdempotent(t *testing.T) {
 	}
 }
 
-// The first call's failure has to survive. shutdownOnce means later calls skip
-// the work, so an error held in a per-call local was reported once and then
-// silently became nil for every caller after it.
-func TestShutdownRepeatsTheFirstError(t *testing.T) {
+// A caller timeout must not become the permanent result of the manager's
+// shutdown operation. Once the worker exits, another caller can wait again
+// and observe successful cleanup.
+func TestShutdownCanBeWaitedAgainAfterTimeout(t *testing.T) {
 	manager := &Manager{shutdownChan: make(chan struct{})}
 
 	blocked := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(blocked) }) }
+	t.Cleanup(release)
+
 	manager.wg.Add(1)
 	go func() {
 		defer manager.wg.Done()
 		<-blocked
 	}()
-	t.Cleanup(func() { close(blocked) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
 	first := manager.Shutdown(ctx)
-	if first == nil {
-		t.Fatal("first Shutdown returned nil, want a context error")
+	if !errors.Is(first, context.DeadlineExceeded) {
+		t.Fatalf("first Shutdown error = %v, want context deadline exceeded", first)
 	}
 
-	second := manager.Shutdown(context.Background())
-	if second == nil {
-		t.Fatal("second Shutdown returned nil, want the first call's error")
+	// Let the worker exit after the first caller has stopped waiting.
+	release()
+
+	secondCtx, secondCancel := context.WithTimeout(context.Background(), time.Second)
+	defer secondCancel()
+	if err := manager.Shutdown(secondCtx); err != nil {
+		t.Fatalf("second Shutdown returned %v, want nil after cleanup completes", err)
 	}
-	if !errors.Is(second, context.DeadlineExceeded) {
-		t.Errorf("second Shutdown error = %v, want it to wrap context.DeadlineExceeded", second)
+}
+
+// A caller waiting indefinitely must not prevent another caller from
+// respecting its own deadline.
+func TestShutdownCallersHaveIndependentContexts(t *testing.T) {
+	manager := &Manager{shutdownChan: make(chan struct{})}
+
+	blocked := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(blocked) }) }
+	t.Cleanup(release)
+
+	manager.wg.Add(1)
+	go func() {
+		defer manager.wg.Done()
+		<-blocked
+	}()
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- manager.Shutdown(context.Background())
+	}()
+
+	// Receiving from shutdownChan proves the first caller has initiated
+	// shutdown before the second caller starts waiting.
+	select {
+	case <-manager.shutdownChan:
+	case <-time.After(time.Second):
+		t.Fatal("first caller did not initiate shutdown")
 	}
-	if first.Error() != second.Error() {
-		t.Errorf("second Shutdown error = %q, want the same as the first %q", second, first)
+
+	secondCtx, secondCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer secondCancel()
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- manager.Shutdown(secondCtx)
+	}()
+
+	select {
+	case err := <-secondDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("second Shutdown error = %v, want context deadline exceeded", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second caller was blocked by the first caller")
+	}
+
+	// Cleanup is independent of both callers' waits.
+	release()
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("first Shutdown returned %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first caller did not observe shutdown completion")
+	}
+
+	if err := manager.Shutdown(context.Background()); err != nil {
+		t.Fatalf("subsequent Shutdown returned %v, want nil", err)
 	}
 }
 

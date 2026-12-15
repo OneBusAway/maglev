@@ -54,7 +54,8 @@ type Manager struct {
 	shutdownCancel    context.CancelFunc
 	wg                sync.WaitGroup
 	shutdownOnce      sync.Once
-	shutdownErr       error
+	shutdownDone      chan struct{}
+	shutdownErr       error       // Final cleanup error, published by closing shutdownDone.
 	isReady           atomic.Bool // Tracks whether initial data loading is complete
 
 	staticMutex  sync.RWMutex
@@ -355,40 +356,65 @@ func (manager *Manager) SetGtfsURL(url string) {
 }
 
 // Shutdown stops the background workers and closes the database once they
-// have exited. It waits only until ctx is done, because a real-time feed
-// fetch that never returns would otherwise block the caller forever. On
-// timeout it returns the context error and leaves the database open for the
-// workers still running; it closes when they finish.
+// have exited. Shutdown is initiated exactly once, while each caller waits for
+// completion using its own context. If a caller's context expires, cleanup
+// continues in the background and a later caller can wait for it again.
 func (manager *Manager) Shutdown(ctx context.Context) error {
+	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
+
 	manager.shutdownOnce.Do(func() {
+		// The completion channel represents the manager's cleanup operation,
+		// not the lifetime of the caller that happened to initiate it.
+		manager.shutdownDone = make(chan struct{})
+
 		close(manager.shutdownChan)
 		if manager.shutdownCancel != nil {
 			manager.shutdownCancel()
 		}
-		logger := slog.Default().With(slog.String("component", "gtfs_manager"))
 
-		closed := make(chan error, 1)
+		// Cleanup must outlive the caller's context: a timed-out caller stops
+		// waiting, but workers must still exit before the database is closed.
 		go func() {
 			manager.wg.Wait()
-			if manager.GtfsDB == nil {
-				closed <- nil
-				return
-			}
-			closeErr := manager.GtfsDB.Close()
-			if closeErr != nil {
-				logging.LogError(logger, "failed to close GTFS database", closeErr)
-			}
-			closed <- closeErr
-		}()
 
-		select {
-		case manager.shutdownErr = <-closed:
-		case <-ctx.Done():
-			manager.shutdownErr = fmt.Errorf("waiting for background workers: %w", ctx.Err())
-			logging.LogError(logger, "shutdown timed out, the database closes once the workers exit", manager.shutdownErr)
-		}
+			var closeErr error
+			if manager.GtfsDB != nil {
+				closeErr = manager.GtfsDB.Close()
+				if closeErr != nil {
+					logging.LogError(logger, "failed to close GTFS database", closeErr)
+				}
+			}
+
+			// Publish the final cleanup result before notifying all waiters.
+			manager.shutdownErr = closeErr
+			close(manager.shutdownDone)
+		}()
 	})
-	return manager.shutdownErr
+
+	// Prefer a completed shutdown if completion and context cancellation
+	// become observable at the same time.
+	select {
+	case <-manager.shutdownDone:
+		return manager.shutdownErr
+	default:
+	}
+
+	select {
+	case <-manager.shutdownDone:
+		return manager.shutdownErr
+	case <-ctx.Done():
+		// Cleanup may have completed at the same time as the context became
+		// done. Prefer the final cleanup result if it is now available.
+		select {
+		case <-manager.shutdownDone:
+			return manager.shutdownErr
+		default:
+		}
+
+		err := fmt.Errorf("waiting for background workers: %w", ctx.Err())
+		logging.LogError(logger, "shutdown wait timed out; cleanup continues", err)
+		return err
+	}
 }
 
 // GetAgencies returns all agencies from the database.
