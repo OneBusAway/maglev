@@ -810,8 +810,7 @@ func (api *RestAPI) persistedStopDistancesForStopTimes(ctx context.Context, stop
 // emit DistanceAlongTrip = 0 to match calculateBatchStopDistances.
 func (api *RestAPI) persistedTripScheduleStopTimes(
 	ctx context.Context,
-	tripID string,
-	agencyID string,
+	tripID, agencyID string,
 ) ([]models.StopTime, bool, error) {
 	if api == nil || api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil {
 		return nil, false, nil
