@@ -14,6 +14,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -327,8 +328,9 @@ func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) []gtfs
 	return stopTimes
 }
 
-// statusShapeRows returns the trip's shape points. A failed query logs and
-// returns none, so the status falls back to what it can report without them.
+// statusShapeRows returns the trip's shape points with derived cumulative
+// distances. A failed query logs and returns none, so the status falls back to
+// what it can report without them.
 func (api *RestAPI) statusShapeRows(ctx context.Context, dbTripID string) []gtfsdb.GetShapePointsByTripIDRow {
 	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, dbTripID)
 	if err != nil {
@@ -552,8 +554,7 @@ func (api *RestAPI) applyShapeToStatus(
 		}
 		return
 	}
-	shapePoints := shapeRowsToPoints(shapeRows)
-	cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
+	shapePoints, cumulativeDistances := shapeDerivedRowsToPointsAndDistances(shapeRows)
 	// Snap's ActiveTripTotalDistance takes precedence; only fall back to target's
 	// shape total when snap didn't provide one.
 	if status.TotalDistanceAlongTrip == 0 {
@@ -672,48 +673,54 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
 func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location) (*models.Schedule, error) {
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
-	if err != nil {
-		slog.Warn(
-			"BuildTripSchedule: failed to get shape points",
-			slog.String("trip_id", trip.ID),
-			slog.String("error", err.Error()),
-		)
-	}
-
-	var shapePoints []gtfs.ShapePoint
-	if err == nil && len(shapeRows) > 0 {
-		shapePoints = shapeRowsToPoints(shapeRows)
-	}
-
 	var nextTripID, previousTripID string
-	nextTripID, previousTripID, _, err = api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
+	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
 
-	// Batch-fetch all stop coordinates at once
-	stopIDs := make([]string, len(stopTimes))
-	for i, st := range stopTimes {
-		stopIDs[i] = st.StopID
-	}
-
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+	stopTimesVals, usedPersisted, err := api.persistedTripScheduleStopTimes(ctx, trip.ID, agencyID)
 	if err != nil {
 		return nil, err
 	}
+	if !usedPersisted {
+		stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
+		if err != nil {
+			return nil, err
+		}
 
-	stopCoords := make(map[string]struct{ lat, lon float64 })
-	for _, stop := range stops {
-		stopCoords[stop.ID] = struct{ lat, lon float64 }{lat: stop.Lat, lon: stop.Lon}
+		shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
+		if err != nil {
+			slog.Warn(
+				"BuildTripSchedule: failed to get shape points",
+				slog.String("trip_id", trip.ID),
+				slog.String("error", err.Error()),
+			)
+		}
+
+		var shapePoints []gtfs.ShapePoint
+		if err == nil && len(shapeRows) > 0 {
+			shapePoints = shapeRowsToPoints(shapeRows)
+		}
+
+		// Batch-fetch all stop coordinates at once
+		stopIDs := make([]string, len(stopTimes))
+		for i, st := range stopTimes {
+			stopIDs[i] = st.StopID
+		}
+
+		stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+		if err != nil {
+			return nil, err
+		}
+
+		stopCoords := make(map[string]struct{ lat, lon float64 })
+		for _, stop := range stops {
+			stopCoords[stop.ID] = struct{ lat, lon float64 }{lat: stop.Lat, lon: stop.Lon}
+		}
+
+		stopTimesVals = api.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
 	}
-
-	stopTimesVals := api.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
 
 	// Populate frequency data for the schedule sub-object.
 	var scheduleFrequency *models.Frequency
@@ -1149,25 +1156,9 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 	return int(seq), true
 }
 
-// preCalculateCumulativeDistances pre-calculates cumulative distances along shape points
-// Returns an array where cumulativeDistances[i] is the cumulative distance up to (but not including) segment i
+// preCalculateCumulativeDistances delegates to geometry.PreCalculateCumulativeDistances.
 func preCalculateCumulativeDistances(shapePoints []gtfs.ShapePoint) []float64 {
-	if len(shapePoints) <= 1 {
-		return []float64{0}
-	}
-
-	cumulativeDistances := make([]float64, len(shapePoints))
-	cumulativeDistances[0] = 0
-
-	for i := 1; i < len(shapePoints); i++ {
-		segmentDistance := utils.Distance(
-			shapePoints[i-1].Latitude, shapePoints[i-1].Longitude,
-			shapePoints[i].Latitude, shapePoints[i].Longitude,
-		)
-		cumulativeDistances[i] = cumulativeDistances[i-1] + segmentDistance
-	}
-
-	return cumulativeDistances
+	return geometry.PreCalculateCumulativeDistances(shapePoints)
 }
 
 // projectOntoSegment is the shared implementation for projecting a point onto a line segment.

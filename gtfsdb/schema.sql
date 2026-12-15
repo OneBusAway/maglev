@@ -621,3 +621,44 @@ CREATE INDEX IF NOT EXISTS idx_trips_time_window ON trips (max_departure_time, m
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stop_times_stop_revenue ON stop_times (stop_id, pickup_type, drop_off_type);
+
+-- migrate
+-- Derived cumulative shape distances in metres, computed from shape coordinates at import.
+-- Kept separate from publisher-supplied shapes.shape_dist_traveled.
+CREATE TABLE
+    IF NOT EXISTS shape_derived_distances (
+        shape_id TEXT NOT NULL,
+        shape_pt_sequence INTEGER NOT NULL CHECK (shape_pt_sequence >= 0),
+        cumulative_distance_m REAL NOT NULL CHECK (cumulative_distance_m >= 0),
+        PRIMARY KEY (shape_id, shape_pt_sequence)
+    ) STRICT;
+
+-- migrate
+-- Derived per-trip static geometry metadata, computed at import.
+-- has_shape = 1 when derived from a shape with >= 2 points; 0 when derived via shapeless haversine fallback.
+-- shape_start/end coordinates are populated when the trip's shape has >= 1 point, enabling
+-- inter-trip shape-gap distance calculations without loading full shape polylines.
+CREATE TABLE
+    IF NOT EXISTS trip_geometry (
+        trip_id TEXT PRIMARY KEY,
+        total_distance_m REAL NOT NULL CHECK (total_distance_m >= 0),
+        has_shape INTEGER NOT NULL CHECK (has_shape IN (0, 1)),
+        shape_start_lat REAL,
+        shape_start_lon REAL,
+        shape_end_lat REAL,
+        shape_end_lon REAL,
+        FOREIGN KEY (trip_id) REFERENCES trips (id)
+    ) STRICT;
+
+-- migrate
+-- Derived ordered per-stop-visit distances along each trip in metres, computed at import.
+-- Keyed by (trip_id, stop_sequence) to preserve repeated-stop and loop-route visits.
+-- Kept separate from publisher-supplied stop_times.shape_dist_traveled.
+CREATE TABLE
+    IF NOT EXISTS trip_stop_distances (
+        trip_id TEXT NOT NULL,
+        stop_sequence INTEGER NOT NULL CHECK (stop_sequence >= 0),
+        distance_along_trip_m REAL NOT NULL CHECK (distance_along_trip_m >= 0),
+        PRIMARY KEY (trip_id, stop_sequence),
+        FOREIGN KEY (trip_id) REFERENCES trips (id)
+    ) STRICT;

@@ -11,14 +11,16 @@ import (
 // argument. It is not safe for concurrent use: it relies on a request running
 // its lookups one after another, as snapshotCache in restapi does.
 type readMemo struct {
-	trips             map[string]Trip
-	routes            map[string]Route
-	activeServiceIDs  map[string][]string
-	tripsByBlockID    map[sql.NullString][]GetTripsByBlockIDRow
-	stopTimesByTripID map[string][]StopTime
-	shapePointsByTrip map[string][]GetShapePointsByTripIDRow
-	frequenciesByTrip map[string][]Frequency
-	blockTripSequence map[blockTripSequenceKey]int64
+	trips                   map[string]Trip
+	routes                  map[string]Route
+	activeServiceIDs        map[string][]string
+	tripsByBlockID          map[sql.NullString][]GetTripsByBlockIDRow
+	stopTimesByTripID       map[string][]StopTime
+	shapePointsByTrip       map[string][]GetShapePointsByTripIDRow
+	stopTimesWithDistByTrip map[string][]GetStopTimesWithDistanceForTripRow
+	tripStopDistancesByTrip map[string][]GetTripStopDistancesForTripRow
+	frequenciesByTrip       map[string][]Frequency
+	blockTripSequence       map[blockTripSequenceKey]int64
 }
 
 type blockTripSequenceKey struct {
@@ -37,14 +39,16 @@ func WithReadMemo(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, readMemoKey{}, &readMemo{
-		trips:             make(map[string]Trip),
-		routes:            make(map[string]Route),
-		activeServiceIDs:  make(map[string][]string),
-		tripsByBlockID:    make(map[sql.NullString][]GetTripsByBlockIDRow),
-		stopTimesByTripID: make(map[string][]StopTime),
-		shapePointsByTrip: make(map[string][]GetShapePointsByTripIDRow),
-		frequenciesByTrip: make(map[string][]Frequency),
-		blockTripSequence: make(map[blockTripSequenceKey]int64),
+		trips:                   make(map[string]Trip),
+		routes:                  make(map[string]Route),
+		activeServiceIDs:        make(map[string][]string),
+		tripsByBlockID:          make(map[sql.NullString][]GetTripsByBlockIDRow),
+		stopTimesByTripID:       make(map[string][]StopTime),
+		shapePointsByTrip:       make(map[string][]GetShapePointsByTripIDRow),
+		stopTimesWithDistByTrip: make(map[string][]GetStopTimesWithDistanceForTripRow),
+		tripStopDistancesByTrip: make(map[string][]GetTripStopDistancesForTripRow),
+		frequenciesByTrip:       make(map[string][]Frequency),
+		blockTripSequence:       make(map[blockTripSequenceKey]int64),
 	})
 }
 
@@ -128,6 +132,24 @@ func (r MemoReader) GetStopTimesForTrip(ctx context.Context, tripID string) ([]S
 func (r MemoReader) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
 	return memoized(r.memo, func(m *readMemo) map[string][]GetShapePointsByTripIDRow { return m.shapePointsByTrip }, id,
 		func() ([]GetShapePointsByTripIDRow, error) { return clipped(r.queries.GetShapePointsByTripID(ctx, id)) })
+}
+
+// GetStopTimesWithDistanceForTrip is Queries.GetStopTimesWithDistanceForTrip, memoized.
+func (r MemoReader) GetStopTimesWithDistanceForTrip(ctx context.Context, tripID string) ([]GetStopTimesWithDistanceForTripRow, error) {
+	return memoized(r.memo, func(m *readMemo) map[string][]GetStopTimesWithDistanceForTripRow {
+		return m.stopTimesWithDistByTrip
+	}, tripID, func() ([]GetStopTimesWithDistanceForTripRow, error) {
+		return clipped(r.queries.GetStopTimesWithDistanceForTrip(ctx, tripID))
+	})
+}
+
+// GetTripStopDistancesForTrip is Queries.GetTripStopDistancesForTrip, memoized.
+func (r MemoReader) GetTripStopDistancesForTrip(ctx context.Context, tripID string) ([]GetTripStopDistancesForTripRow, error) {
+	return memoized(r.memo, func(m *readMemo) map[string][]GetTripStopDistancesForTripRow {
+		return m.tripStopDistancesByTrip
+	}, tripID, func() ([]GetTripStopDistancesForTripRow, error) {
+		return clipped(r.queries.GetTripStopDistancesForTrip(ctx, tripID))
+	})
 }
 
 // GetFrequenciesForTrip is Queries.GetFrequenciesForTrip, memoized.

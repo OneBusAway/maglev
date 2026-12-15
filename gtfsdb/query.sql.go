@@ -150,6 +150,15 @@ func (q *Queries) ClearRoutes(ctx context.Context) error {
 	return err
 }
 
+const clearShapeDerivedDistances = `-- name: ClearShapeDerivedDistances :exec
+DELETE FROM shape_derived_distances WHERE TRUE
+`
+
+func (q *Queries) ClearShapeDerivedDistances(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearShapeDerivedDistancesStmt, clearShapeDerivedDistances)
+	return err
+}
+
 const clearShapes = `-- name: ClearShapes :exec
 DELETE FROM shapes
 `
@@ -196,6 +205,24 @@ DELETE FROM stops
 
 func (q *Queries) ClearStops(ctx context.Context) error {
 	_, err := q.exec(ctx, q.clearStopsStmt, clearStops)
+	return err
+}
+
+const clearTripGeometry = `-- name: ClearTripGeometry :exec
+DELETE FROM trip_geometry WHERE TRUE
+`
+
+func (q *Queries) ClearTripGeometry(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearTripGeometryStmt, clearTripGeometry)
+	return err
+}
+
+const clearTripStopDistances = `-- name: ClearTripStopDistances :exec
+DELETE FROM trip_stop_distances WHERE TRUE
+`
+
+func (q *Queries) ClearTripStopDistances(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearTripStopDistancesStmt, clearTripStopDistances)
 	return err
 }
 
@@ -706,6 +733,22 @@ func (q *Queries) CreateShape(ctx context.Context, arg CreateShapeParams) (Shape
 	return i, err
 }
 
+const createShapeDerivedDistance = `-- name: CreateShapeDerivedDistance :exec
+INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m)
+VALUES (?, ?, ?)
+`
+
+type CreateShapeDerivedDistanceParams struct {
+	ShapeID             string
+	ShapePtSequence     int64
+	CumulativeDistanceM float64
+}
+
+func (q *Queries) CreateShapeDerivedDistance(ctx context.Context, arg CreateShapeDerivedDistanceParams) error {
+	_, err := q.exec(ctx, q.createShapeDerivedDistanceStmt, createShapeDerivedDistance, arg.ShapeID, arg.ShapePtSequence, arg.CumulativeDistanceM)
+	return err
+}
+
 const createStop = `-- name: CreateStop :one
 INSERT
 OR REPLACE INTO stops (
@@ -908,6 +951,58 @@ func (q *Queries) CreateTrip(ctx context.Context, arg CreateTripParams) (Trip, e
 		&i.MaxDepartureTime,
 	)
 	return i, err
+}
+
+const createTripGeometry = `-- name: CreateTripGeometry :exec
+INSERT INTO trip_geometry (
+    trip_id,
+    total_distance_m,
+    has_shape,
+    shape_start_lat,
+    shape_start_lon,
+    shape_end_lat,
+    shape_end_lon
+)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateTripGeometryParams struct {
+	TripID         string
+	TotalDistanceM float64
+	HasShape       int64
+	ShapeStartLat  sql.NullFloat64
+	ShapeStartLon  sql.NullFloat64
+	ShapeEndLat    sql.NullFloat64
+	ShapeEndLon    sql.NullFloat64
+}
+
+func (q *Queries) CreateTripGeometry(ctx context.Context, arg CreateTripGeometryParams) error {
+	_, err := q.exec(ctx, q.createTripGeometryStmt, createTripGeometry,
+		arg.TripID,
+		arg.TotalDistanceM,
+		arg.HasShape,
+		arg.ShapeStartLat,
+		arg.ShapeStartLon,
+		arg.ShapeEndLat,
+		arg.ShapeEndLon,
+	)
+	return err
+}
+
+const createTripStopDistance = `-- name: CreateTripStopDistance :exec
+INSERT INTO trip_stop_distances (trip_id, stop_sequence, distance_along_trip_m)
+VALUES (?, ?, ?)
+`
+
+type CreateTripStopDistanceParams struct {
+	TripID             string
+	StopSequence       int64
+	DistanceAlongTripM float64
+}
+
+func (q *Queries) CreateTripStopDistance(ctx context.Context, arg CreateTripStopDistanceParams) error {
+	_, err := q.exec(ctx, q.createTripStopDistanceStmt, createTripStopDistance, arg.TripID, arg.StopSequence, arg.DistanceAlongTripM)
+	return err
 }
 
 const getActiveBlockIDsForAgency = `-- name: GetActiveBlockIDsForAgency :many
@@ -2029,6 +2124,90 @@ func (q *Queries) GetBlockStopTimesForTripIDs(ctx context.Context, tripIds []str
 			&i.StopSequence,
 			&i.ArrivalTime,
 			&i.DepartureTime,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getBlockStopTimesWithDistanceForTripIDs = `-- name: GetBlockStopTimesWithDistanceForTripIDs :many
+SELECT
+    st.trip_id,
+    st.stop_id,
+    st.stop_sequence,
+    st.arrival_time,
+    st.departure_time,
+    tsd.distance_along_trip_m,
+    tg.total_distance_m,
+    tg.has_shape,
+    tg.shape_start_lat,
+    tg.shape_start_lon,
+    tg.shape_end_lat,
+    tg.shape_end_lon
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+LEFT JOIN trip_geometry tg
+    ON tg.trip_id = st.trip_id
+WHERE st.trip_id IN (/*SLICE:trip_ids*/?)
+ORDER BY st.trip_id ASC, st.stop_sequence ASC
+`
+
+type GetBlockStopTimesWithDistanceForTripIDsRow struct {
+	TripID             string
+	StopID             string
+	StopSequence       int64
+	ArrivalTime        int64
+	DepartureTime      int64
+	DistanceAlongTripM sql.NullFloat64
+	TotalDistanceM     sql.NullFloat64
+	HasShape           sql.NullInt64
+	ShapeStartLat      sql.NullFloat64
+	ShapeStartLon      sql.NullFloat64
+	ShapeEndLat        sql.NullFloat64
+	ShapeEndLon        sql.NullFloat64
+}
+
+func (q *Queries) GetBlockStopTimesWithDistanceForTripIDs(ctx context.Context, tripIds []string) ([]GetBlockStopTimesWithDistanceForTripIDsRow, error) {
+	query := getBlockStopTimesWithDistanceForTripIDs
+	var queryParams []interface{}
+	if len(tripIds) > 0 {
+		for _, v := range tripIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", strings.Repeat(",?", len(tripIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetBlockStopTimesWithDistanceForTripIDsRow
+	for rows.Next() {
+		var i GetBlockStopTimesWithDistanceForTripIDsRow
+		if err := rows.Scan(
+			&i.TripID,
+			&i.StopID,
+			&i.StopSequence,
+			&i.ArrivalTime,
+			&i.DepartureTime,
+			&i.DistanceAlongTripM,
+			&i.TotalDistanceM,
+			&i.HasShape,
+			&i.ShapeStartLat,
+			&i.ShapeStartLon,
+			&i.ShapeEndLat,
+			&i.ShapeEndLon,
 		); err != nil {
 			return nil, err
 		}
@@ -3635,10 +3814,13 @@ func (q *Queries) GetShapePointsByIDs(ctx context.Context, shapeIds []string) ([
 const getShapePointsByTripID = `-- name: GetShapePointsByTripID :many
 SELECT
     s.lat,
-    s.lon
+    s.lon,
+    sdd.cumulative_distance_m
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
+    LEFT JOIN shape_derived_distances sdd
+        ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
 WHERE
     t.id = ?
 ORDER BY
@@ -3646,8 +3828,9 @@ ORDER BY
 `
 
 type GetShapePointsByTripIDRow struct {
-	Lat float64
-	Lon float64
+	Lat                 float64
+	Lon                 float64
+	CumulativeDistanceM sql.NullFloat64
 }
 
 func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
@@ -3659,7 +3842,7 @@ func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]GetS
 	var items []GetShapePointsByTripIDRow
 	for rows.Next() {
 		var i GetShapePointsByTripIDRow
-		if err := rows.Scan(&i.Lat, &i.Lon); err != nil {
+		if err := rows.Scan(&i.Lat, &i.Lon, &i.CumulativeDistanceM); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -3697,6 +3880,67 @@ func (q *Queries) GetShapePointsForTrip(ctx context.Context, id string) ([]GetSh
 	for rows.Next() {
 		var i GetShapePointsForTripRow
 		if err := rows.Scan(&i.Lat, &i.Lon, &i.ShapePtSequence); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getShapePointsWithDerivedDistanceByIDs = `-- name: GetShapePointsWithDerivedDistanceByIDs :many
+SELECT
+    s.shape_id,
+    s.lat,
+    s.lon,
+    s.shape_pt_sequence,
+    sdd.cumulative_distance_m
+FROM shapes s
+LEFT JOIN shape_derived_distances sdd
+    ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
+WHERE s.shape_id IN (/*SLICE:shape_ids*/?)
+ORDER BY s.shape_id ASC, s.shape_pt_sequence ASC
+`
+
+type GetShapePointsWithDerivedDistanceByIDsRow struct {
+	ShapeID             string
+	Lat                 float64
+	Lon                 float64
+	ShapePtSequence     int64
+	CumulativeDistanceM sql.NullFloat64
+}
+
+func (q *Queries) GetShapePointsWithDerivedDistanceByIDs(ctx context.Context, shapeIds []string) ([]GetShapePointsWithDerivedDistanceByIDsRow, error) {
+	query := getShapePointsWithDerivedDistanceByIDs
+	var queryParams []interface{}
+	if len(shapeIds) > 0 {
+		for _, v := range shapeIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:shape_ids*/?", strings.Repeat(",?", len(shapeIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:shape_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetShapePointsWithDerivedDistanceByIDsRow
+	for rows.Next() {
+		var i GetShapePointsWithDerivedDistanceByIDsRow
+		if err := rows.Scan(
+			&i.ShapeID,
+			&i.Lat,
+			&i.Lon,
+			&i.ShapePtSequence,
+			&i.CumulativeDistanceM,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -4368,6 +4612,68 @@ func (q *Queries) GetStopTimesForTripIDs(ctx context.Context, tripIds []string) 
 	return items, nil
 }
 
+const getStopTimesWithDistanceForTrip = `-- name: GetStopTimesWithDistanceForTrip :many
+SELECT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    tsd.distance_along_trip_m,
+    tg.has_shape
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+LEFT JOIN trip_geometry tg
+    ON tg.trip_id = st.trip_id
+WHERE st.trip_id = ?
+ORDER BY st.stop_sequence ASC
+`
+
+type GetStopTimesWithDistanceForTripRow struct {
+	TripID             string
+	ArrivalTime        int64
+	DepartureTime      int64
+	StopID             string
+	StopSequence       int64
+	StopHeadsign       sql.NullString
+	DistanceAlongTripM sql.NullFloat64
+	HasShape           sql.NullInt64
+}
+
+func (q *Queries) GetStopTimesWithDistanceForTrip(ctx context.Context, tripID string) ([]GetStopTimesWithDistanceForTripRow, error) {
+	rows, err := q.query(ctx, q.getStopTimesWithDistanceForTripStmt, getStopTimesWithDistanceForTrip, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetStopTimesWithDistanceForTripRow
+	for rows.Next() {
+		var i GetStopTimesWithDistanceForTripRow
+		if err := rows.Scan(
+			&i.TripID,
+			&i.ArrivalTime,
+			&i.DepartureTime,
+			&i.StopID,
+			&i.StopSequence,
+			&i.StopHeadsign,
+			&i.DistanceAlongTripM,
+			&i.HasShape,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getStopsByCode = `-- name: GetStopsByCode :many
 SELECT
     id,
@@ -4772,6 +5078,33 @@ func (q *Queries) GetTrip(ctx context.Context, id string) (Trip, error) {
 	return i, err
 }
 
+const getTripGeometryBackfillState = `-- name: GetTripGeometryBackfillState :one
+SELECT
+    EXISTS (SELECT 1 FROM trips) AS has_trips,
+    EXISTS (SELECT 1 FROM trip_geometry) AS has_trip_geometry,
+    EXISTS (SELECT 1 FROM shapes) AS has_shapes,
+    EXISTS (SELECT 1 FROM shape_derived_distances) AS has_shape_derived_distances
+`
+
+type GetTripGeometryBackfillStateRow struct {
+	HasTrips                 int64
+	HasTripGeometry          int64
+	HasShapes                int64
+	HasShapeDerivedDistances int64
+}
+
+func (q *Queries) GetTripGeometryBackfillState(ctx context.Context) (GetTripGeometryBackfillStateRow, error) {
+	row := q.queryRow(ctx, q.getTripGeometryBackfillStateStmt, getTripGeometryBackfillState)
+	var i GetTripGeometryBackfillStateRow
+	err := row.Scan(
+		&i.HasTrips,
+		&i.HasTripGeometry,
+		&i.HasShapes,
+		&i.HasShapeDerivedDistances,
+	)
+	return i, err
+}
+
 const getTripIDsForStops = `-- name: GetTripIDsForStops :many
 SELECT DISTINCT
     trip_id
@@ -4883,6 +5216,43 @@ func (q *Queries) GetTripSpansForBlocks(ctx context.Context, arg GetTripSpansFor
 			&i.MinArrivalTime,
 			&i.MaxDepartureTime,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getTripStopDistancesForTrip = `-- name: GetTripStopDistancesForTrip :many
+SELECT
+    stop_sequence,
+    distance_along_trip_m
+FROM trip_stop_distances
+WHERE trip_id = ?
+ORDER BY stop_sequence ASC
+`
+
+type GetTripStopDistancesForTripRow struct {
+	StopSequence       int64
+	DistanceAlongTripM float64
+}
+
+func (q *Queries) GetTripStopDistancesForTrip(ctx context.Context, tripID string) ([]GetTripStopDistancesForTripRow, error) {
+	rows, err := q.query(ctx, q.getTripStopDistancesForTripStmt, getTripStopDistancesForTrip, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTripStopDistancesForTripRow
+	for rows.Next() {
+		var i GetTripStopDistancesForTripRow
+		if err := rows.Scan(&i.StopSequence, &i.DistanceAlongTripM); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5548,6 +5918,66 @@ func (q *Queries) ListRoutes(ctx context.Context) ([]Route, error) {
 	return items, nil
 }
 
+const listShapeIDs = `-- name: ListShapeIDs :many
+SELECT DISTINCT shape_id FROM shapes ORDER BY shape_id ASC
+`
+
+func (q *Queries) ListShapeIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.query(ctx, q.listShapeIDsStmt, listShapeIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var shape_id string
+		if err := rows.Scan(&shape_id); err != nil {
+			return nil, err
+		}
+		items = append(items, shape_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStopCoordinates = `-- name: ListStopCoordinates :many
+SELECT id, lat, lon FROM stops
+`
+
+type ListStopCoordinatesRow struct {
+	ID  string
+	Lat float64
+	Lon float64
+}
+
+func (q *Queries) ListStopCoordinates(ctx context.Context) ([]ListStopCoordinatesRow, error) {
+	rows, err := q.query(ctx, q.listStopCoordinatesStmt, listStopCoordinates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStopCoordinatesRow
+	for rows.Next() {
+		var i ListStopCoordinatesRow
+		if err := rows.Scan(&i.ID, &i.Lat, &i.Lon); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStops = `-- name: ListStops :many
 SELECT
     id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station
@@ -5582,6 +6012,38 @@ func (q *Queries) ListStops(ctx context.Context) ([]Stop, error) {
 			&i.Direction,
 			&i.ParentStation,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTripShapeIDs = `-- name: ListTripShapeIDs :many
+SELECT id, shape_id FROM trips ORDER BY id ASC
+`
+
+type ListTripShapeIDsRow struct {
+	ID      string
+	ShapeID sql.NullString
+}
+
+func (q *Queries) ListTripShapeIDs(ctx context.Context) ([]ListTripShapeIDsRow, error) {
+	rows, err := q.query(ctx, q.listTripShapeIDsStmt, listTripShapeIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTripShapeIDsRow
+	for rows.Next() {
+		var i ListTripShapeIDsRow
+		if err := rows.Scan(&i.ID, &i.ShapeID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

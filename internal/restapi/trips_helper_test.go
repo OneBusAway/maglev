@@ -2252,7 +2252,7 @@ func TestSelectFrequency(t *testing.T) {
 }
 
 func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
-	api := createTestApi(t)
+	api := createTestApiWithFeed(t, "../../testdata/raba.zip")
 	defer api.Shutdown()
 
 	ctx := context.Background()
@@ -2272,6 +2272,11 @@ func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
 	require.NoError(t, err)
 
 	originalQueries := api.GtfsManager.GtfsDB.Queries
+	// Remove persisted trip_geometry so BuildTripSchedule takes the fallback
+	// shape-lookup path and exercises its warning/degradation behavior.
+	_, err = api.GtfsManager.GtfsDB.DB.ExecContext(ctx, "DELETE FROM trip_geometry WHERE trip_id = ?", tripRow.ID)
+	require.NoError(t, err)
+
 	t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = originalQueries })
 	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(&shapeFetchFailureDB{
 		DBTX:     api.GtfsManager.GtfsDB.DB,
