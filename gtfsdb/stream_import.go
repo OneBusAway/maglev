@@ -180,6 +180,9 @@ func (r *feedRows) shapes() iter.Seq[CreateShapeParams] {
 	return func(yield func(CreateShapeParams) bool) {
 		err := r.stream.EachShape(func(shape gtfs.Shape) error {
 			for idx, point := range shape.Points {
+				if !shapePointHasCoordinates(point) {
+					continue
+				}
 				if !yield(shapePointParams(shape.ID, idx, point)) {
 					return errStopped
 				}

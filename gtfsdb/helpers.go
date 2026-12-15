@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -1301,6 +1302,15 @@ const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at sto
 // to them cannot satisfy database foreign keys.
 func stopHasCoordinates(s *gtfs.Stop) bool {
 	return s != nil && s.Latitude != nil && s.Longitude != nil
+}
+
+// shapePointHasCoordinates reports whether a shape point carries coordinates the shapes table
+// accepts. A NaN, infinite or out-of-range point would otherwise abort the whole static import
+// inside the batch insert, because the table constrains both columns (schema.sql).
+func shapePointHasCoordinates(pt gtfs.ShapePoint) bool {
+	lat, lon := pt.Latitude, pt.Longitude
+	return !math.IsNaN(lat) && !math.IsInf(lat, 0) && lat >= -90 && lat <= 90 &&
+		!math.IsNaN(lon) && !math.IsInf(lon, 0) && lon >= -180 && lon <= 180
 }
 
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,
