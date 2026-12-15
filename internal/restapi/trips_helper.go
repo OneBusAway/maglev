@@ -14,6 +14,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -1149,25 +1150,9 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 	return int(seq), true
 }
 
-// preCalculateCumulativeDistances pre-calculates cumulative distances along shape points
-// Returns an array where cumulativeDistances[i] is the cumulative distance up to (but not including) segment i
+// preCalculateCumulativeDistances delegates to geometry.PreCalculateCumulativeDistances.
 func preCalculateCumulativeDistances(shapePoints []gtfs.ShapePoint) []float64 {
-	if len(shapePoints) <= 1 {
-		return []float64{0}
-	}
-
-	cumulativeDistances := make([]float64, len(shapePoints))
-	cumulativeDistances[0] = 0
-
-	for i := 1; i < len(shapePoints); i++ {
-		segmentDistance := utils.Distance(
-			shapePoints[i-1].Latitude, shapePoints[i-1].Longitude,
-			shapePoints[i].Latitude, shapePoints[i].Longitude,
-		)
-		cumulativeDistances[i] = cumulativeDistances[i-1] + segmentDistance
-	}
-
-	return cumulativeDistances
+	return geometry.PreCalculateCumulativeDistances(shapePoints)
 }
 
 // projectOntoSegment is the shared implementation for projecting a point onto a line segment.

@@ -1,4 +1,4 @@
-package restapi
+package geometry
 
 import (
 	"cmp"
@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/OneBusAway/go-gtfs"
-	"maglev.onebusaway.org/internal/utils"
 )
 
 type stopGroup struct {
@@ -17,7 +16,7 @@ type stopGroup struct {
 // Stop group generation reuses scratch space as the solver advances along the shape.
 type stopGroupSearch struct {
 	maxExcess float64
-	windows   []utils.CoordinateBounds
+	windows   []CoordinateBounds
 	eligible  []int
 	segments  []segmentStopDistance
 	excess    []float64
@@ -25,7 +24,7 @@ type stopGroupSearch struct {
 }
 
 func newStopGroupSearch(stops []orderedStop, maxExcess float64) stopGroupSearch {
-	windows := make([]utils.CoordinateBounds, len(stops))
+	windows := make([]CoordinateBounds, len(stops))
 	for i, stop := range stops {
 		windows[i] = stop.geometry.bounds(stop.nearest.cost + maxExcess)
 	}
@@ -38,10 +37,10 @@ func newStopGroupSearch(stops []orderedStop, maxExcess float64) stopGroupSearch 
 	}
 }
 
-func (search *stopGroupSearch) selectStops(boxes []utils.CoordinateBounds, boxIndex int) {
+func (search *stopGroupSearch) selectStops(boxes []CoordinateBounds, boxIndex int) {
 	search.eligible = search.eligible[:0]
 	for i, window := range search.windows {
-		if len(boxes) == 0 || !utils.IsOutOfBounds(boxes[boxIndex], window) {
+		if len(boxes) == 0 || !IsOutOfBounds(boxes[boxIndex], window) {
 			search.eligible = append(search.eligible, i)
 		}
 	}
