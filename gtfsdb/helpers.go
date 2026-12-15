@@ -354,8 +354,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 	// Clear the old data inside the same transaction so the import is atomic
 	if hasExisting {
+		hashPrefix := existingMetadata.FileHash
+		if len(hashPrefix) > 8 {
+			hashPrefix = hashPrefix[:8]
+		}
 		logging.LogOperation(logger, "gtfs_data_changed_reimporting",
-			slog.String("old_hash", existingMetadata.FileHash[:8]),
+			slog.String("old_hash", hashPrefix),
 			slog.String("new_hash", data.Hash[:8]))
 		if err := c.clearAllGTFSDataWithQueries(ctx, qtx); err != nil {
 			return false, fmt.Errorf("error clearing existing GTFS data: %w", err)
