@@ -630,8 +630,9 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch agencies", "error", err)
 		references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
+	} else {
+		references.Agencies = buildAgencyReferences(agencies)
 	}
-	references.Agencies = buildAgencyReferences(agencies)
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)
