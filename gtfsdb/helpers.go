@@ -491,9 +491,9 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			FieldName:   t.FieldName,
 			Language:    t.Language,
 			Translation: t.Translation,
-			RecordID:    nulls.String(t.RecordId),
-			RecordSubID: nulls.String(t.RecordSubId),
-			FieldValue:  nulls.String(t.FieldValue),
+			RecordID:    nulls.NonEmptyString(t.RecordId),
+			RecordSubID: nulls.NonEmptyString(t.RecordSubId),
+			FieldValue:  nulls.NonEmptyString(t.FieldValue),
 		}
 
 		allTranslationParams = append(allTranslationParams, params)
