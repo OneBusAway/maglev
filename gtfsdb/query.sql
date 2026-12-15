@@ -1002,7 +1002,8 @@ WHERE
     AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY
     t.block_id ASC,
-    t.min_arrival_time ASC;
+    t.min_arrival_time ASC,
+    t.id ASC;
 
 -- name: ListTrips :many
 SELECT

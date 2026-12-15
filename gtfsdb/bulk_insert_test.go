@@ -76,6 +76,8 @@ func TestBulkInsertStopTimes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	batchSize := client.config.SafeBatchSize(len(stopTimeInsert.columns))
+
 	// Test with various batch sizes
 	testCases := []struct {
 		name  string
@@ -84,9 +86,9 @@ func TestBulkInsertStopTimes(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single record", 1},
 		{"Small batch", 50},
-		{"Exact batch size", 1000},
-		{"Just over batch size", 1001},
-		{"Multiple batches", 2500},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -149,6 +151,8 @@ func TestBulkInsertShapes(t *testing.T) {
 
 	ctx := context.Background()
 
+	batchSize := client.config.SafeBatchSize(len(shapeInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -156,9 +160,9 @@ func TestBulkInsertShapes(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single point", 1},
 		{"Small batch", 100},
-		{"Exact batch size", 1000},
-		{"Just over batch size", 1001},
-		{"Multiple batches", 3000},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -371,6 +375,8 @@ func TestBulkInsertStops(t *testing.T) {
 
 	ctx := context.Background()
 
+	batchSize := client.config.SafeBatchSize(len(stopInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -378,7 +384,9 @@ func TestBulkInsertStops(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single stop", 1},
 		{"Small batch", 50},
-		{"Multiple stops", 150},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -504,6 +512,8 @@ func TestBulkInsertTrips(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	batchSize := client.config.SafeBatchSize(len(tripInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -511,7 +521,9 @@ func TestBulkInsertTrips(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single trip", 1},
 		{"Small batch", 50},
-		{"Multiple trips", 200},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -608,6 +620,8 @@ func TestBulkInsertCalendarDates(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	batchSize := client.config.SafeBatchSize(len(calendarDateInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -615,7 +629,9 @@ func TestBulkInsertCalendarDates(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single date", 1},
 		{"Small batch", 100},
-		{"Multiple dates", 700},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
