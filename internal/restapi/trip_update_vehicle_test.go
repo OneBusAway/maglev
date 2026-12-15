@@ -17,6 +17,7 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -274,6 +275,81 @@ func TestStatusBlockSnapshot_BeforeStartUsesWallClock(t *testing.T) {
 				"UPDATE stop_times SET arrival_time = arrival_time + ?, departure_time = departure_time + ? WHERE trip_id = ?",
 				shift, shift, tripID)
 			require.NoError(t, err)
+
+			status := &models.TripStatus{}
+			snap := api.statusBlockSnapshot(t.Context(), status, tripStatusInput{
+				agencyID: "dp-agency", tripID: tripID, dbTripID: tripID,
+				serviceDate: serviceDate, currentTime: now,
+			}, vehicleRecord{}, 0)
+
+			require.NotNil(t, snap)
+			assert.True(t, snap.InRange, "held snapshot must be at the first stop, not before it")
+			assert.Equal(t, tripID, snap.ActiveTripID)
+			assert.Zero(t, snap.DistanceAlongBlock)
+			assert.Zero(t, snap.NextStopIndex, "held snapshot must not advance past the first stop")
+			assert.Equal(t, utils.FormCombinedID("dp-agency", firstStopID), status.NextStop)
+			assert.Equal(t, status.NextStop, status.ClosestStop)
+			assert.Equal(t, 30*60, status.NextStopTimeOffset)
+			assert.Equal(t, status.NextStopTimeOffset, status.ClosestStopTimeOffset)
+			_, stopsAway, ok := snap.metricsForStop(tripID, 5)
+			assert.True(t, ok, "pre-start hold must support downstream arrival metrics")
+			assert.Equal(t, 1, stopsAway)
+		})
+	}
+}
+
+func TestStatusBlockSnapshot_BeforeStartResolvesServiceDate(t *testing.T) {
+	tests := []struct {
+		name      string
+		tz        string
+		date      servicedate.Date
+		useStart  bool
+		firstStop time.Duration
+	}{
+		{
+			name:      "Havana skipped midnight spring forward",
+			tz:        "America/Havana",
+			date:      servicedate.New(2026, time.March, 8),
+			useStart:  false,
+			firstStop: 90 * time.Minute,
+		},
+		{
+			name:      "Havana Start on spring forward",
+			tz:        "America/Havana",
+			date:      servicedate.New(2026, time.March, 8),
+			useStart:  true,
+			firstStop: 8 * time.Hour,
+		},
+		{
+			name:      "Los Angeles Start on spring forward",
+			tz:        "America/Los_Angeles",
+			date:      servicedate.New(2026, time.March, 8),
+			useStart:  true,
+			firstStop: 90 * time.Minute,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			location, err := time.LoadLocation(tt.tz)
+			require.NoError(t, err)
+
+			serviceDate := tt.date.Midnight(location)
+			if tt.useStart {
+				serviceDate = tt.date.Start(location)
+			}
+			now := time.Date(tt.date.Year, tt.date.Month, tt.date.Day, 0, 0, int((tt.firstStop-30*time.Minute)/time.Second), 0, location)
+
+			api := createTestApiWithClock(t, clock.NewMockClock(now))
+			defer api.Shutdown()
+			firstStopID, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+			addDownstreamStop(t, api, tripID)
+			if shift := int64(tt.firstStop - 8*time.Hour); shift != 0 {
+				_, err := api.GtfsManager.GtfsDB.DB.ExecContext(t.Context(),
+					"UPDATE stop_times SET arrival_time = arrival_time + ?, departure_time = departure_time + ? WHERE trip_id = ?",
+					shift, shift, tripID)
+				require.NoError(t, err)
+			}
 
 			status := &models.TripStatus{}
 			snap := api.statusBlockSnapshot(t.Context(), status, tripStatusInput{
