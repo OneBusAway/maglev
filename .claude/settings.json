@@ -1,5 +1,12 @@
 {
   "attribution": {
     "commit": ""
+  },
+  "permissions": {
+    "deny": [
+      "Edit(**/gtfsdb/db.go)",
+      "Edit(**/gtfsdb/models.go)",
+      "Edit(**/gtfsdb/query.sql.go)"
+    ]
   }
 }

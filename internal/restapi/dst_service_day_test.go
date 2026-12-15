@@ -730,3 +730,49 @@ func TestVehiclesBlockTripSequenceAtSkippedMidnightStartInstant(t *testing.T) {
 	assert.Equal(t, 1, entry.TripStatus.BlockTripSequence,
 		"Saturday trip at Sunday's Start instant must keep Saturday's block index, not -1")
 }
+
+// TestTripDetailsAndArrivalPreservesDateAcrossSkippedMidnight verifies that
+// trip-details and arrival-and-departure-for-stop resolve a Sunday-only trip on
+// a DST spring-forward day whose local midnight does not exist, instead of
+// returning 404 due to formatting Midnight(loc) as the previous calendar day.
+func TestTripDetailsAndArrivalPreservesDateAcrossSkippedMidnight(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		timezone     string
+		calendarDate string
+		noonMillis   string
+	}{
+		{
+			name:         "America/Santiago Sunday 2026-09-06",
+			timezone:     "America/Santiago",
+			calendarDate: "2026-09-06",
+			noonMillis:   "1788706800000", // noon on 2026-09-06 in Santiago
+		},
+		{
+			name:         "America/Havana Sunday 2026-03-08",
+			timezone:     "America/Havana",
+			calendarDate: "2026-03-08",
+			noonMillis:   "1772985600000", // noon on 2026-03-08 in Havana
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := stopsForRouteDSTFiles(tc.timezone)
+			api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "td-arr-dst-"+tc.calendarDate+".zip", files)
+
+			for _, sd := range []string{tc.calendarDate, tc.noonMillis} {
+				resp, _ := callAPIHandler[map[string]any](t, api,
+					"/api/where/trip-details/A_today-trip.json?key=TEST&serviceDate="+sd)
+				assert.Equal(t, 200, resp.StatusCode, "trip-details serviceDate=%s", sd)
+
+				respYest, _ := callAPIHandler[map[string]any](t, api,
+					"/api/where/trip-details/A_yesterday-trip.json?key=TEST&serviceDate="+sd)
+				assert.Equal(t, 404, respYest.StatusCode, "yesterday-trip must 404 on Sunday serviceDate=%s", sd)
+			}
+
+			resp, _ := callAPIHandler[map[string]any](t, api,
+				fmt.Sprintf("/api/where/arrival-and-departure-for-stop/A_today1.json?key=TEST&tripId=A_today-trip&serviceDate=%s&time=%s",
+					tc.noonMillis, tc.noonMillis))
+			assert.Equal(t, 200, resp.StatusCode, "arrival-and-departure-for-stop")
+		})
+	}
+}

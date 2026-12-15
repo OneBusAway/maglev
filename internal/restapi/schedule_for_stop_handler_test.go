@@ -1095,6 +1095,33 @@ func TestGroupScheduleRowsByRouteAndDirection(t *testing.T) {
 		}
 		assert.Empty(t, frequencies, "exact_times=1 trips produce no schedule frequencies")
 	})
+
+	t.Run("uses first stop departure time rather than min arrival time for exact_times=1 offsets", func(t *testing.T) {
+		row := makeRow("trip-exact-dwell", "10", sql.NullInt64{Int64: 0, Valid: true}, "Downtown")
+		row.ArrivalTime = int64(6*time.Hour + 15*time.Minute)
+		row.DepartureTime = int64(6*time.Hour + 15*time.Minute)
+		row.MinArrivalTime = sql.NullInt64{Int64: int64(6 * time.Hour), Valid: true}
+
+		rowCtxWithDwell := rowCtx
+		rowCtxWithDwell.freqMap = map[string][]gtfsdb.Frequency{
+			"trip-exact-dwell": {
+				{TripID: "trip-exact-dwell", StartTime: int64(6 * time.Hour), EndTime: int64(9 * time.Hour), HeadwaySecs: 1800, ExactTimes: 1},
+			},
+		}
+		rowCtxWithDwell.firstStopDepartureByTrip = map[string]int64{
+			"trip-exact-dwell": int64(6*time.Hour + 2*time.Minute),
+		}
+
+		schedules, frequencies, _, err := groupScheduleRowsByRouteAndDirection(context.Background(), []gtfsdb.GetScheduleForStopOnDateRow{row}, rowCtxWithDwell)
+		require.NoError(t, err)
+		require.Len(t, schedules["1_10"]["0"], 6)
+		for i, st := range schedules["1_10"]["0"] {
+			expected := startOfDay.Add(6*time.Hour + 13*time.Minute + time.Duration(i)*30*time.Minute).UnixMilli()
+			assert.Equal(t, expected, st.ArrivalTime)
+			assert.Equal(t, expected, st.DepartureTime)
+		}
+		assert.Empty(t, frequencies)
+	})
 }
 
 func TestScheduleForStopHandlerWithFrequency(t *testing.T) {
@@ -1244,4 +1271,74 @@ func TestScheduleForStopDirectionGroupOrderDeterministic(t *testing.T) {
 		}
 		require.Equal(t, len(tiedRoutes), seenRoutes)
 	}
+}
+
+func TestScheduleForStopExactTimesWithFirstStopWait(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"dwell-agency,Dwell Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"dwell-route,dwell-agency,DR,Dwell Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"dwell-svc,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"dwell-stop-1,First Stop,37.7749,-122.4194\n" +
+			"dwell-stop-2,Second Stop,37.7849,-122.4094\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+			"dwell-route,dwell-svc,dwell-exact-trip,Dwell Destination,0,dwell-block\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"dwell-exact-trip,06:00:00,06:02:00,dwell-stop-1,10\n" +
+			"dwell-exact-trip,06:15:00,06:15:00,dwell-stop-2,20\n",
+		"frequencies.txt": "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+			"dwell-exact-trip,06:00:00,09:00:00,1800,1\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(frequencyFixtureClock), "frequency-dwell-fixture.zip", files)
+	defer api.Shutdown()
+
+	startOfDay := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+
+	t.Run("second stop offsets from first stop departure time", func(t *testing.T) {
+		endpoint := "/api/where/schedule-for-stop/dwell-agency_dwell-stop-2.json?key=TEST&date=2025-06-12"
+		resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		entry := model.Data.(map[string]any)["entry"].(map[string]any)
+		schedules := entry["stopRouteSchedules"].([]any)
+		require.Len(t, schedules, 1)
+		dirSchedule := schedules[0].(map[string]any)["stopRouteDirectionSchedules"].([]any)[0].(map[string]any)
+		stopTimes := dirSchedule["scheduleStopTimes"].([]any)
+		require.Len(t, stopTimes, 6)
+
+		for i, stAny := range stopTimes {
+			st := stAny.(map[string]any)
+			expected := startOfDay.Add(6*time.Hour + 13*time.Minute + time.Duration(i)*30*time.Minute).UnixMilli()
+			assert.Equal(t, float64(expected), st["arrivalTime"], "run %d arrivalTime", i)
+			assert.Equal(t, float64(expected), st["departureTime"], "run %d departureTime", i)
+		}
+		assert.Empty(t, dirSchedule["scheduleFrequencies"])
+	})
+
+	t.Run("first stop departs at frequency start_time and preserves dwell before departure", func(t *testing.T) {
+		endpoint := "/api/where/schedule-for-stop/dwell-agency_dwell-stop-1.json?key=TEST&date=2025-06-12"
+		resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		entry := model.Data.(map[string]any)["entry"].(map[string]any)
+		schedules := entry["stopRouteSchedules"].([]any)
+		require.Len(t, schedules, 1)
+		dirSchedule := schedules[0].(map[string]any)["stopRouteDirectionSchedules"].([]any)[0].(map[string]any)
+		stopTimes := dirSchedule["scheduleStopTimes"].([]any)
+		require.Len(t, stopTimes, 6)
+
+		for i, stAny := range stopTimes {
+			st := stAny.(map[string]any)
+			expectedDep := startOfDay.Add(6*time.Hour + time.Duration(i)*30*time.Minute).UnixMilli()
+			expectedArr := startOfDay.Add(6*time.Hour - 2*time.Minute + time.Duration(i)*30*time.Minute).UnixMilli()
+			assert.Equal(t, float64(expectedArr), st["arrivalTime"], "run %d arrivalTime", i)
+			assert.Equal(t, float64(expectedDep), st["departureTime"], "run %d departureTime", i)
+			assert.False(t, st["arrivalEnabled"].(bool))
+			assert.True(t, st["departureEnabled"].(bool))
+		}
+	})
 }
