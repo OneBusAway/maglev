@@ -349,6 +349,7 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 	if err != nil {
 		return 0, err
 	}
+	shapePoints = withoutRepeatedPoints(shapePoints)
 	if len(shapePoints) < 2 {
 		// Insufficient points is a data condition, not a transient error.
 		// Return ErrNoRows so the caller treats this the same as "no shape data".
@@ -359,7 +360,8 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 	minDiff := math.MaxFloat64
 
 	// Use shape_dist_traveled if available (distTraveled >= 0)
-	if distTraveled >= 0 && shapeDistancesCanLocateAStop(shapePoints) {
+	locatedByDistance := distTraveled >= 0 && shapeDistancesCanLocateAStop(shapePoints)
+	if locatedByDistance {
 		// Find the closest shape point using shape_dist_traveled
 		for i, point := range shapePoints {
 			if point.ShapeDistTraveled.Valid {
@@ -409,9 +411,20 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 		nextD := distanceToSegment(stopLat, stopLon,
 			shapePoints[closestIdx].Lat, shapePoints[closestIdx].Lon,
 			shapePoints[closestIdx+1].Lat, shapePoints[closestIdx+1].Lon)
-		if prevD <= nextD {
+		turnsBack := samePlace(shapePoints[closestIdx-1], shapePoints[closestIdx+1])
+		switch {
+		case turnsBack && locatedByDistance && shapePoints[closestIdx].ShapeDistTraveled.Valid:
+			// The shape turns back on itself here, so both segments are the same
+			// line and the stop is as close to one as to the other. Pick the one
+			// the stop's distance along the shape falls in, as Java does.
+			if distTraveled <= shapePoints[closestIdx].ShapeDistTraveled.Float64 {
+				fromIdx, toIdx = closestIdx-1, closestIdx
+			} else {
+				fromIdx, toIdx = closestIdx, closestIdx+1
+			}
+		case prevD <= nextD:
 			fromIdx, toIdx = closestIdx-1, closestIdx
-		} else {
+		default:
 			fromIdx, toIdx = closestIdx, closestIdx+1
 		}
 	}
@@ -427,6 +440,33 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 	dy := toPoint.Lat - fromPoint.Lat
 
 	return math.Atan2(dy, dx), nil
+}
+
+// withoutRepeatedPoints drops each point that is at the same place as the point
+// before it, keeping the first one, as Java's ShapePointHelper does before it
+// works out stop directions. Otherwise a stop on a repeated point can get the
+// zero-length segment, and atan2(0, 0) = 0 reads as East. The input may be the
+// shared cached slice, so it is never changed; a new slice is built only when
+// there is a repeat.
+func withoutRepeatedPoints(points []gtfsdb.GetShapePointsWithDistanceRow) []gtfsdb.GetShapePointsWithDistanceRow {
+	for i := 1; i < len(points); i++ {
+		if !samePlace(points[i], points[i-1]) {
+			continue
+		}
+		kept := make([]gtfsdb.GetShapePointsWithDistanceRow, i, len(points)-1)
+		copy(kept, points[:i])
+		for _, point := range points[i+1:] {
+			if !samePlace(point, kept[len(kept)-1]) {
+				kept = append(kept, point)
+			}
+		}
+		return kept
+	}
+	return points
+}
+
+func samePlace(a, b gtfsdb.GetShapePointsWithDistanceRow) bool {
+	return a.Lat == b.Lat && a.Lon == b.Lon
 }
 
 // distanceToSegment returns the (planar) distance from point (plat, plon) to the

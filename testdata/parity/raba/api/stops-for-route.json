@@ -571,7 +571,7 @@
         },
         {
           "code": "1038",
-          "direction": "SW",
+          "direction": "S",
           "id": "25_1038",
           "lat": 40.659037,
           "locationType": 0,
@@ -656,7 +656,7 @@
         },
         {
           "code": "1043",
-          "direction": "SW",
+          "direction": "W",
           "id": "25_1043",
           "lat": 40.633081,
           "locationType": 0,
@@ -690,7 +690,7 @@
         },
         {
           "code": "1045",
-          "direction": "E",
+          "direction": "",
           "id": "25_1045",
           "lat": 40.625938,
           "locationType": 0,
@@ -996,7 +996,7 @@
         },
         {
           "code": "1065",
-          "direction": "E",
+          "direction": "W",
           "id": "25_1065",
           "lat": 40.681067,
           "locationType": 0,
@@ -1013,7 +1013,7 @@
         },
         {
           "code": "1066",
-          "direction": "E",
+          "direction": "W",
           "id": "25_1066",
           "lat": 40.681122,
           "locationType": 0,
