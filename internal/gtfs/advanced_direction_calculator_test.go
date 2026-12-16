@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -724,6 +725,122 @@ func TestCalculateOrientationAtStop_DistTraveledMatching(t *testing.T) {
 	northOrientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 35.0, 0, 0)
 	assert.NoError(t, err)
 	assert.Equal(t, "N", calc.getAngleAsDirection(northOrientation))
+}
+
+// TestCalculateOrientationAtStop_DuplicateShapePoint covers a shape that repeats
+// a point, as King County Metro's shape 21004020 does at stop 1_4070. The stop's
+// distance falls on the repeated point, so the segment before it has zero length.
+// Java drops repeated points before it finds the stop's segment, so the stop gets
+// the direction of travel (S), not atan2(0, 0) = E.
+func TestCalculateOrientationAtStop_DuplicateShapePoint(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "21004020"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	// Heading due south; points 181 and 182 are the same point.
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(47.621376, -122.347603, 180, 13963.3),
+		withDist(47.621288, -122.347603, 181, 13994.5),
+		withDist(47.621288, -122.347603, 182, 13995.4),
+		withDist(47.621124, -122.347603, 183, 14054.9),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	// Stop 1_4070: shape_dist_traveled 13995.4, exactly on point 182.
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 13995.4, 47.6212880, -122.3476030)
+	require.NoError(t, err)
+	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
+
+	// The same stop without shape_dist_traveled, matched by location.
+	orientation, err = calc.calculateOrientationAtStop(ctx, shapeID, -1.0, 47.621288, -122.347603)
+	require.NoError(t, err)
+	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
+
+	// The cached shape is shared, so it must not be changed.
+	cached, ok := calc.recentShapes.peek(shapeID)
+	require.True(t, ok)
+	assert.Len(t, cached, 4)
+}
+
+// TestCalculateOrientationAtStop_ShapeEndsOnRepeatedPoint covers King County
+// Metro's shape 11024006, whose last point repeats the one before it. Stop
+// 1_20530 is at the end of the shape, so without dropping the repeat its
+// segment is the zero-length last one, which reads as E instead of W.
+func TestCalculateOrientationAtStop_ShapeEndsOnRepeatedPoint(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "11024006"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(47.652996, -122.411026, 360, 51537.2),
+		withDist(47.654095, -122.411026, 361, 51939.2),
+		withDist(47.654095, -122.411751, 362, 52118.1),
+		withDist(47.654095, -122.411751, 363, 52120.0),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 52120.0, 47.654095, -122.411751)
+	require.NoError(t, err)
+	assert.Equal(t, "W", calc.getAngleAsDirection(orientation))
+}
+
+// TestCalculateOrientationAtStop_ShapeTurnsBack covers the RABA fixture's shape
+// t580 at stop 1034. The shape runs south to a repeated point and then back north
+// over the same line, so once the repeat is dropped the stop is as close to the
+// segment before the point as to the one after it. The stop's distance along the
+// shape is past the point, so it is on the northbound segment.
+func TestCalculateOrientationAtStop_ShapeTurnsBack(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "t580"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(40.680280, -122.358700, 23, 1549.6672426286098),
+		withDist(40.680280, -122.358410, 24, 1574.1217129723043),
+		withDist(40.680120, -122.358400, 25, 1591.9328987641752),
+		withDist(40.680120, -122.358400, 26, 1591.9332202910484),
+		withDist(40.680280, -122.358410, 27, 1609.7440845560461),
+		withDist(40.680240, -122.356750, 28, 1749.7955331022213),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 1591.9332202910484, 40.680132, -122.358291)
+	require.NoError(t, err)
+	assert.Equal(t, "N", calc.getAngleAsDirection(orientation))
+
+	// A distance before the turn is on the southbound segment.
+	orientation, err = calc.calculateOrientationAtStop(ctx, shapeID, 1585.0, 40.680132, -122.358291)
+	require.NoError(t, err)
+	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
+}
+
+// TestCalculateOrientationAtStop_AllPointsTheSame verifies a shape whose points
+// are all the same place has no direction, instead of reporting E.
+func TestCalculateOrientationAtStop_AllPointsTheSame(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "one-place"
+
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{
+		shapeID: {shapeRow(1, 1, 0), shapeRow(1, 1, 1), shapeRow(1, 1, 2)},
+	})
+
+	_, err := calc.calculateOrientationAtStop(ctx, shapeID, -1.0, 1, 1)
+	assert.ErrorIs(t, err, sql.ErrNoRows)
 }
 
 // TestCalculateOrientationAtStop_InsufficientPoints verifies a single-point shape
