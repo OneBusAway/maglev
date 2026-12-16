@@ -19,6 +19,7 @@ type readMemo struct {
 	shapePointsByTrip map[string][]GetShapePointsByTripIDRow
 	frequenciesByTrip map[string][]Frequency
 	blockTripSequence map[blockTripSequenceKey]int64
+	blockTripOnDate   map[GetBlockTripSequenceOnDateParams]int64
 }
 
 type blockTripSequenceKey struct {
@@ -45,6 +46,7 @@ func WithReadMemo(ctx context.Context) context.Context {
 		shapePointsByTrip: make(map[string][]GetShapePointsByTripIDRow),
 		frequenciesByTrip: make(map[string][]Frequency),
 		blockTripSequence: make(map[blockTripSequenceKey]int64),
+		blockTripOnDate:   make(map[GetBlockTripSequenceOnDateParams]int64),
 	})
 }
 
@@ -142,6 +144,12 @@ func (r MemoReader) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSe
 	key := makeBlockTripSequenceKey(arg)
 	return memoized(r.memo, func(m *readMemo) map[blockTripSequenceKey]int64 { return m.blockTripSequence }, key,
 		func() (int64, error) { return r.queries.GetBlockTripSequence(ctx, arg) })
+}
+
+// GetBlockTripSequenceOnDate memoizes the atomic block and calendar lookup.
+func (r MemoReader) GetBlockTripSequenceOnDate(ctx context.Context, arg GetBlockTripSequenceOnDateParams) (int64, error) {
+	return memoized(r.memo, func(m *readMemo) map[GetBlockTripSequenceOnDateParams]int64 { return m.blockTripOnDate }, arg,
+		func() (int64, error) { return r.queries.GetBlockTripSequenceOnDate(ctx, arg) })
 }
 
 func makeBlockTripSequenceKey(arg GetBlockTripSequenceParams) blockTripSequenceKey {

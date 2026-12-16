@@ -2184,6 +2184,52 @@ func (q *Queries) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSequ
 	return seq, err
 }
 
+const getBlockTripSequenceOnDate = `-- name: GetBlockTripSequenceOnDate :one
+WITH BlockTrips AS (
+    SELECT t.id = ?1 AS is_target, ROW_NUMBER() OVER (ORDER BY t.min_arrival_time, t.id) - 1 AS seq
+    FROM trips t
+    WHERE t.block_id = (SELECT block_id FROM trips WHERE id = ?1)
+      AND t.service_id IN (
+          SELECT c.id
+          FROM calendar c
+          WHERE c.start_date <= ?2
+            AND c.end_date >= ?2
+            AND CASE STRFTIME('%w', SUBSTR(?2, 1, 4) || '-' ||
+                SUBSTR(?2, 5, 2) || '-' || SUBSTR(?2, 7, 2))
+                WHEN '0' THEN c.sunday
+                WHEN '1' THEN c.monday
+                WHEN '2' THEN c.tuesday
+                WHEN '3' THEN c.wednesday
+                WHEN '4' THEN c.thursday
+                WHEN '5' THEN c.friday
+                WHEN '6' THEN c.saturday
+            END = 1
+            AND c.id NOT IN (
+                SELECT service_id FROM calendar_dates
+                WHERE date = ?2 AND exception_type = 2
+            )
+          UNION
+          SELECT service_id FROM calendar_dates
+          WHERE date = ?2 AND exception_type = 1
+      )
+)
+SELECT seq FROM BlockTrips WHERE is_target
+`
+
+type GetBlockTripSequenceOnDateParams struct {
+	TripID      string
+	ServiceDate string
+}
+
+// Read the target's block and active services in the same statement so a
+// static feed reload cannot mix two database generations.
+func (q *Queries) GetBlockTripSequenceOnDate(ctx context.Context, arg GetBlockTripSequenceOnDateParams) (int64, error) {
+	row := q.queryRow(ctx, q.getBlockTripSequenceOnDateStmt, getBlockTripSequenceOnDate, arg.TripID, arg.ServiceDate)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const getBlocksForBlockTripIndexIDs = `-- name: GetBlocksForBlockTripIndexIDs :many
 SELECT DISTINCT active_bte.block_id
 FROM block_trip_entry active_bte

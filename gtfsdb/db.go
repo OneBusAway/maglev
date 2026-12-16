@@ -201,6 +201,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getBlockTripSequenceStmt, err = db.PrepareContext(ctx, getBlockTripSequence); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBlockTripSequence: %w", err)
 	}
+	if q.getBlockTripSequenceOnDateStmt, err = db.PrepareContext(ctx, getBlockTripSequenceOnDate); err != nil {
+		return nil, fmt.Errorf("error preparing query GetBlockTripSequenceOnDate: %w", err)
+	}
 	if q.getBlocksForBlockTripIndexIDsStmt, err = db.PrepareContext(ctx, getBlocksForBlockTripIndexIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBlocksForBlockTripIndexIDs: %w", err)
 	}
@@ -717,6 +720,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getBlockTripSequenceStmt: %w", cerr)
 		}
 	}
+	if q.getBlockTripSequenceOnDateStmt != nil {
+		if cerr := q.getBlockTripSequenceOnDateStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getBlockTripSequenceOnDateStmt: %w", cerr)
+		}
+	}
 	if q.getBlocksForBlockTripIndexIDsStmt != nil {
 		if cerr := q.getBlocksForBlockTripIndexIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getBlocksForBlockTripIndexIDsStmt: %w", cerr)
@@ -1175,6 +1183,7 @@ type Queries struct {
 	getBlockTripIndexIDsForBlocksStmt         *sql.Stmt
 	getBlockTripIndexIDsForRouteStmt          *sql.Stmt
 	getBlockTripSequenceStmt                  *sql.Stmt
+	getBlockTripSequenceOnDateStmt            *sql.Stmt
 	getBlocksForBlockTripIndexIDsStmt         *sql.Stmt
 	getCalendarByServiceIDStmt                *sql.Stmt
 	getCalendarDateExceptionsForServiceIDStmt *sql.Stmt
@@ -1312,6 +1321,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getBlockTripIndexIDsForBlocksStmt:         q.getBlockTripIndexIDsForBlocksStmt,
 		getBlockTripIndexIDsForRouteStmt:          q.getBlockTripIndexIDsForRouteStmt,
 		getBlockTripSequenceStmt:                  q.getBlockTripSequenceStmt,
+		getBlockTripSequenceOnDateStmt:            q.getBlockTripSequenceOnDateStmt,
 		getBlocksForBlockTripIndexIDsStmt:         q.getBlocksForBlockTripIndexIDsStmt,
 		getCalendarByServiceIDStmt:                q.getCalendarByServiceIDStmt,
 		getCalendarDateExceptionsForServiceIDStmt: q.getCalendarDateExceptionsForServiceIDStmt,

@@ -1097,55 +1097,23 @@ func (api *RestAPI) activeTripBlockSequence(ctx context.Context, tripID string, 
 }
 
 // blockTripSequence returns the zero-based index of a trip within its block's
-// ordered sequence for the given service date, and whether it was resolved.
-// Uses GetBlockTripSequence with ROW_NUMBER() window function instead of fetching all trips and looping.
+// active trips. The block, active services, and index come from one database read.
 func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, serviceDate time.Time) (int, bool) {
-	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Warn("blockTripSequence: failed to get trip",
-				slog.String("trip_id", tripID),
-				slog.String("error", err.Error()))
-		}
-		return 0, false
-	}
-
-	if !trip.BlockID.Valid {
-		return 0, false
-	}
-
-	// Map local-midnight/Start instants back to the intended service date on
-	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
-	// of the previous calendar day).
+	// Use the calendar day in the agency time zone, as for other block lookups.
 	formattedDate := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, formattedDate)
-	if err != nil {
-		slog.Warn("blockTripSequence: failed to get active service IDs",
-			slog.String("trip_id", tripID),
-			slog.String("date", formattedDate),
-			slog.String("error", err.Error()))
-		return 0, false
-	}
-	if len(activeServiceIDs) == 0 {
-		return 0, false
-	}
-
-	// Use optimized query with ROW_NUMBER() window function
-	seq, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
-		TripID:     tripID,
-		BlockID:    trip.BlockID,
-		ServiceIds: activeServiceIDs,
+	seq, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequenceOnDate(ctx, gtfsdb.GetBlockTripSequenceOnDateParams{
+		TripID:      tripID,
+		ServiceDate: formattedDate,
 	})
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.Warn("blockTripSequence: failed to get block trip sequence",
 				slog.String("trip_id", tripID),
-				slog.String("block_id", nulls.StringOrEmpty(trip.BlockID)),
-				slog.String("error", err.Error()))
+				slog.String("date", formattedDate),
+				slog.Any("error", err))
 		}
 		return 0, false
 	}
-
 	return int(seq), true
 }
 

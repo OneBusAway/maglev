@@ -1478,6 +1478,39 @@ WITH BlockTrips AS (
 )
 SELECT seq FROM BlockTrips WHERE id = @trip_id;
 
+-- name: GetBlockTripSequenceOnDate :one
+-- Read the target's block and active services in the same statement so a
+-- static feed reload cannot mix two database generations.
+WITH BlockTrips AS (
+    SELECT t.id = sqlc.arg(trip_id) AS is_target, ROW_NUMBER() OVER (ORDER BY t.min_arrival_time, t.id) - 1 AS seq
+    FROM trips t
+    WHERE t.block_id = (SELECT block_id FROM trips WHERE id = sqlc.arg(trip_id))
+      AND t.service_id IN (
+          SELECT c.id
+          FROM calendar c
+          WHERE c.start_date <= sqlc.arg(service_date)
+            AND c.end_date >= sqlc.arg(service_date)
+            AND CASE STRFTIME('%w', SUBSTR(sqlc.arg(service_date), 1, 4) || '-' ||
+                SUBSTR(sqlc.arg(service_date), 5, 2) || '-' || SUBSTR(sqlc.arg(service_date), 7, 2))
+                WHEN '0' THEN c.sunday
+                WHEN '1' THEN c.monday
+                WHEN '2' THEN c.tuesday
+                WHEN '3' THEN c.wednesday
+                WHEN '4' THEN c.thursday
+                WHEN '5' THEN c.friday
+                WHEN '6' THEN c.saturday
+            END = 1
+            AND c.id NOT IN (
+                SELECT service_id FROM calendar_dates
+                WHERE date = sqlc.arg(service_date) AND exception_type = 2
+            )
+          UNION
+          SELECT service_id FROM calendar_dates
+          WHERE date = sqlc.arg(service_date) AND exception_type = 1
+      )
+)
+SELECT seq FROM BlockTrips WHERE is_target;
+
 -- name: GetNextAndPreviousTripsInBlock :one
 -- Uses LAG/LEAD window functions to find prev/next trip IDs in one query,
 WITH NavTrips AS (
