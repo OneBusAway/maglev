@@ -321,7 +321,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if params.IncludeSchedule {
-		schedule, err = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc)
+		schedule, err = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
 		if err != nil {
 			reqLogger.Warn("BuildTripSchedule failed",
 				"trip_id", trip.ID,
@@ -336,10 +336,8 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
-		// TripDetails has only one frequency field, but GetFrequenciesForTrip query can return multiple rows
-		// when there are multiple frequency entries for the same trip. In order to adhere to the API contract,
-		// we take the first row which gives us the frequency with the earliest start_time
-		converted := models.NewFrequencyFromServiceStart(freqRows[0], serviceStart)
+		// TripDetails has one frequency field; take the window-matched row.
+		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
 		frequency = &converted
 	}
 

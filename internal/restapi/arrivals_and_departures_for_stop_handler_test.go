@@ -205,6 +205,45 @@ func TestArrivalsAndDeparturesForStopHandlerEndToEnd(t *testing.T) {
 	require.NotEmpty(t, model.Data.References.Stops)
 }
 
+// TestArrivalsAndDeparturesForStopHandlerExcludesReferences verifies that
+// includeReferences=false returns the entry data with empty reference arrays,
+// matching the wiki's intended behavior for the list endpoint.
+func TestArrivalsAndDeparturesForStopHandlerExcludesReferences(t *testing.T) {
+	api := createTestApi(t)
+	api.Clock = clock.NewMockClock(arrivalsTestClock)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore":     {"60"},
+			"minutesAfter":      {"240"},
+			"includeReferences": {"false"},
+		}))
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures,
+		"the entry must still be populated when references are suppressed")
+	assert.NotNil(t, model.Data.Entry.NearbyStopIDs)
+	assert.NotNil(t, model.Data.Entry.SituationIDs)
+
+	assert.Empty(t, model.Data.References.Agencies)
+	assert.Empty(t, model.Data.References.Routes)
+	assert.Empty(t, model.Data.References.Trips)
+	assert.Empty(t, model.Data.References.Stops)
+	assert.Empty(t, model.Data.References.Situations)
+}
+
+func TestArrivalsAndDeparturesForStopHandlerRejectsInvalidIncludeReferences(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{"includeReferences": {"notabool"}}))
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.NotEmpty(t, model.Data.FieldErrors["includeReferences"])
+}
+
 // TestArrivalsAndDeparturesForStopHandler_StopCodeFallback tests that arrivals_and_departures_for_stop_handler
 // falls back to the raw stop entity id for code when the stop code is not supplied in the feed.
 func TestArrivalsAndDeparturesForStopHandler_TimeZeroReturnsEmpty(t *testing.T) {
@@ -844,10 +883,11 @@ func TestParseArrivalsAndDeparturesParams_AllParameters(t *testing.T) {
 
 	params, errs := api.parseArrivalsAndDeparturesParams(req)
 
-	assert.Nil(t, errs)
+	assert.Empty(t, errs)
 	assert.Equal(t, 60*time.Minute, params.After)
 	assert.Equal(t, 15*time.Minute, params.Before)
 	assert.False(t, params.Time.IsZero())
+	assert.True(t, params.IncludeReferences)
 }
 
 func TestParseArrivalsAndDeparturesParams_DefaultValues(t *testing.T) {
@@ -857,10 +897,11 @@ func TestParseArrivalsAndDeparturesParams_DefaultValues(t *testing.T) {
 
 	params, errs := api.parseArrivalsAndDeparturesParams(req)
 
-	assert.Nil(t, errs)
+	assert.Empty(t, errs)
 	assert.Equal(t, 35*time.Minute, params.After) // Default for plural handler
 	assert.Equal(t, 5*time.Minute, params.Before)
 	assert.WithinDuration(t, api.Clock.Now(), params.Time, 1*time.Second)
+	assert.True(t, params.IncludeReferences)
 }
 
 func TestParseArrivalsAndDeparturesParams_InvalidValues(t *testing.T) {

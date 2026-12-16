@@ -1555,6 +1555,22 @@ func TestSelectBlockAnchors(t *testing.T) {
 		assert.Equal(t, "trip-b", anchors[0].tripID)
 	})
 
+	t.Run("trips tied on start time anchor on the later trip id", func(t *testing.T) {
+		// Two trips of one block starting at the same time is ordinary on a feed
+		// that reuses a block_id across a day. GetTripSpansForBlocks breaks the
+		// tie on trip id, so trip-b is the last row and wins; with no tiebreak
+		// either row could be last, and the anchor picks the shift that
+		// computeScheduledBlockSnapshot loads.
+		spans := []gtfsdb.GetTripSpansForBlocksRow{
+			tripSpanRow("block-1", "trip-a", hour, 2*hour),
+			tripSpanRow("block-1", "trip-b", hour, 3*hour),
+		}
+		anchors := selectBlockAnchors(spans, hour+30*int64(time.Minute), hour+40*int64(time.Minute))
+		require.Len(t, anchors, 1)
+		assert.Equal(t, "trip-b", anchors[0].tripID,
+			"the anchor must follow the trip id order the query sorts by, not the order the rows happen to arrive in")
+	})
+
 	t.Run("multiple blocks are grouped independently", func(t *testing.T) {
 		spans := []gtfsdb.GetTripSpansForBlocksRow{
 			tripSpanRow("block-1", "trip-a", 0, hour),
@@ -1723,6 +1739,33 @@ func singleTripTripsForLocationFiles() map[string]string {
 			"tfl-trip,10:00:00,10:00:00,tfl-s1,1\n" +
 			"tfl-trip,10:20:00,10:20:00,tfl-s2,2\n",
 	}
+}
+
+func TestTripsForLocationHandler_BlocklessTripDuringDwell(t *testing.T) {
+	files := singleTripTripsForLocationFiles()
+	files["trips.txt"] = "route_id,service_id,trip_id,shape_id\n" +
+		"tfl-route,tfl-svc,tfl-trip,tfl-shape\n"
+	files["stops.txt"] += "tfl-mid,Middle,37.7750,-122.4150\n"
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		"tfl-trip,10:00:00,10:00:00,tfl-s1,1\n" +
+		"tfl-trip,10:08:00,10:12:00,tfl-mid,2\n" +
+		"tfl-trip,10:20:00,10:20:00,tfl-s2,3\n"
+
+	now := time.Date(2025, 6, 12, 10, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "blockless-dwell.zip", files)
+	const url = "/api/where/trips-for-location.json?key=TEST&latSpan=0.002&lonSpan=0.002"
+
+	t.Run("middle stop", func(t *testing.T) {
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, url+"&lat=37.775&lon=-122.415")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, model.Data.List, 1)
+		assert.Equal(t, "tfl-agency_tfl-trip", model.Data.List[0].TripId)
+	})
+	t.Run("terminus", func(t *testing.T) {
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, url+"&lat=37.79&lon=-122.40")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Empty(t, model.Data.List)
+	})
 }
 
 // TestTripsForLocationHandler_IgnoresStaleVehiclePositions verifies that a

@@ -1191,3 +1191,68 @@ func TestTripDetailsHandlerAcceptsTripIDWithParentheses(t *testing.T) {
 	assert.Equal(t, http.StatusOK, model.Code)
 	assert.Equal(t, combinedTripID, model.Data.Entry.TripID)
 }
+
+// TestTripDetails_MultiWindowFrequency verifies that a trip with multiple
+// frequencies.txt windows selects the active window at currentTime across
+// entry.Frequency, entry.Status.Frequency, and entry.Schedule.Frequency,
+// both when time is omitted (using the clock) and when time is explicit.
+func TestTripDetails_MultiWindowFrequency(t *testing.T) {
+	files := frequencyFixtureFiles()
+	files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+		freqTripID + ",06:00:00,09:00:00,600,0\n" +
+		freqTripID + ",09:00:00,12:00:00,900,0\n"
+
+	secondWindowTime := time.Date(2025, 6, 12, 10, 0, 0, 0, time.UTC)
+	wantStart := time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli()
+	wantEnd := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC).UnixMilli()
+	tripID := utils.FormCombinedID(freqAgencyID, freqTripID)
+
+	tests := []struct {
+		name      string
+		clockTime time.Time
+		queryTime *time.Time
+	}{
+		{
+			name:      "time omitted uses clock in second window",
+			clockTime: secondWindowTime,
+		},
+		{
+			name:      "explicit time selects second window",
+			clockTime: frequencyFixtureClock,
+			queryTime: &secondWindowTime,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tc.clockTime), "multi-window-freq-details.zip", files)
+
+			endpoint := "/api/where/trip-details/" + tripID + ".json?key=TEST"
+			if tc.queryTime != nil {
+				endpoint += "&time=" + strconv.FormatInt(tc.queryTime.UnixMilli(), 10)
+			}
+
+			resp, model := callAPIHandler[TripDetailsResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, http.StatusOK, model.Code)
+
+			entry := model.Data.Entry
+			require.NotNil(t, entry.Frequency, "entry.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Frequency.EndTime.UnixMilli())
+
+			require.NotNil(t, entry.Status, "entry.Status should be populated")
+			require.NotNil(t, entry.Status.Frequency, "entry.Status.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Status.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Status.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Status.Frequency.EndTime.UnixMilli())
+
+			require.NotNil(t, entry.Schedule, "entry.Schedule should be populated")
+			require.NotNil(t, entry.Schedule.Frequency, "entry.Schedule.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Schedule.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Schedule.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Schedule.Frequency.EndTime.UnixMilli())
+		})
+	}
+}
