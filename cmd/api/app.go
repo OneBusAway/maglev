@@ -367,6 +367,7 @@ func dumpConfigJSON(cfg appconf.Config, gtfsCfg gtfs.Config) {
 	// Build JSON config structure
 	jsonConfig := map[string]any{
 		"role":               cfg.Role,
+		"host":               cfg.Host,
 		"port":               cfg.Port,
 		"env":                envStr,
 		"api-keys":           fmt.Sprintf("%s (%d keys)", appconf.RedactedValue, len(cfg.ApiKeys)),
