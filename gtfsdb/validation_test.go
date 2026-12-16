@@ -266,6 +266,22 @@ func TestValidateAndFilterGTFSData_ForeignKeys_Filtering(t *testing.T) {
 			expectError:   false,
 		},
 		{
+			name: "stop time with swapped out-of-range coordinates - filters invalid",
+			mutate: func(d *gtfs.Static) {
+				d.Trips = append(d.Trips, d.Trips[0])
+				valid := d.Trips[1].StopTimes[0]
+				swappedLat, swappedLon := -122.3, 47.6
+				swappedStop := gtfs.Stop{Id: "swappedstop", Latitude: &swappedLat, Longitude: &swappedLon}
+				d.Stops = append(d.Stops, swappedStop)
+				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
+					valid,
+					{Stop: &swappedStop, StopSequence: 2},
+				}
+			},
+			expectedTrips: 1,
+			expectError:   false,
+		},
+		{
 			name: "all trips invalid returns error",
 			mutate: func(d *gtfs.Static) {
 				d.Trips[0].StopTimes = nil
@@ -331,11 +347,13 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 		Parent:    &noCoordParent,
 	})
 
-	// Add stops whose parent_station has NaN or Inf coordinates; they should be cleared.
+	// Add stops whose parent_station has NaN, Inf, or out-of-range coordinates; they should be cleared.
 	nanLat, infLon := math.NaN(), math.Inf(1)
+	swappedLat, swappedLon := -122.3, 47.6
 	nanParent := gtfs.Stop{Id: "nan-parent", Latitude: &nanLat, Longitude: &lon}
 	infParent := gtfs.Stop{Id: "inf-parent", Latitude: &lat, Longitude: &infLon}
-	data.Stops = append(data.Stops, nanParent, infParent,
+	swappedParent := gtfs.Stop{Id: "swapped-parent", Latitude: &swappedLat, Longitude: &swappedLon}
+	data.Stops = append(data.Stops, nanParent, infParent, swappedParent,
 		gtfs.Stop{
 			Id:        "stop5",
 			Latitude:  &lat,
@@ -348,14 +366,20 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 			Longitude: &lon,
 			Parent:    &infParent,
 		},
+		gtfs.Stop{
+			Id:        "stop7",
+			Latitude:  &lat,
+			Longitude: &lon,
+			Parent:    &swappedParent,
+		},
 	)
 
 	if err := ValidateAndFilterGTFSData(data, nil); err != nil {
 		t.Fatalf("expected validation to succeed, got error: %v", err)
 	}
 
-	// stop2's orphan parent and stop4/stop5/stop6's unstored parents should be cleared.
-	var stop2, stop3, stop4, stop5, stop6 *gtfs.Stop
+	// stop2's orphan parent and stop4/stop5/stop6/stop7's unstored parents should be cleared.
+	var stop2, stop3, stop4, stop5, stop6, stop7 *gtfs.Stop
 	for i := range data.Stops {
 		switch data.Stops[i].Id {
 		case "stop2":
@@ -368,6 +392,8 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 			stop5 = &data.Stops[i]
 		case "stop6":
 			stop6 = &data.Stops[i]
+		case "stop7":
+			stop7 = &data.Stops[i]
 		}
 	}
 	if stop2 == nil {
@@ -402,5 +428,42 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 	}
 	if stop6.Parent != nil {
 		t.Errorf("expected stop6.Parent to be cleared, got %+v", stop6.Parent)
+	}
+	if stop7 == nil {
+		t.Fatal("stop7 was unexpectedly removed")
+	}
+	if stop7.Parent != nil {
+		t.Errorf("expected stop7.Parent to be cleared, got %+v", stop7.Parent)
+	}
+}
+
+func TestCoordinatesStorable(t *testing.T) {
+	tests := []struct {
+		name string
+		lat  float64
+		lon  float64
+		want bool
+	}{
+		{name: "origin", lat: 0, lon: 0, want: true},
+		{name: "min bounds", lat: -90, lon: -180, want: true},
+		{name: "max bounds", lat: 90, lon: 180, want: true},
+		{name: "valid seattle", lat: 47.6, lon: -122.3, want: true},
+		{name: "swapped seattle", lat: -122.3, lon: 47.6, want: false},
+		{name: "lat above 90", lat: 95.0, lon: -122.3, want: false},
+		{name: "lat below -90", lat: -90.0001, lon: 0, want: false},
+		{name: "lon above 180", lat: 47.6, lon: 185.0, want: false},
+		{name: "lon below -180", lat: 47.6, lon: -180.0001, want: false},
+		{name: "nan lat", lat: math.NaN(), lon: -122.3, want: false},
+		{name: "nan lon", lat: 47.6, lon: math.NaN(), want: false},
+		{name: "pos inf lat", lat: math.Inf(1), lon: -122.3, want: false},
+		{name: "neg inf lon", lat: 47.6, lon: math.Inf(-1), want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := coordinatesStorable(tc.lat, tc.lon); got != tc.want {
+				t.Errorf("coordinatesStorable(%v, %v) = %v, want %v", tc.lat, tc.lon, got, tc.want)
+			}
+		})
 	}
 }
