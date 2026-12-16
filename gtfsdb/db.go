@@ -354,9 +354,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getTripStmt, err = db.PrepareContext(ctx, getTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTrip: %w", err)
 	}
-	if q.getTripIDsForStopsStmt, err = db.PrepareContext(ctx, getTripIDsForStops); err != nil {
-		return nil, fmt.Errorf("error preparing query GetTripIDsForStops: %w", err)
-	}
 	if q.getTripSpansForBlocksStmt, err = db.PrepareContext(ctx, getTripSpansForBlocks); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTripSpansForBlocks: %w", err)
 	}
@@ -972,11 +969,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTripStmt: %w", cerr)
 		}
 	}
-	if q.getTripIDsForStopsStmt != nil {
-		if cerr := q.getTripIDsForStopsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getTripIDsForStopsStmt: %w", cerr)
-		}
-	}
 	if q.getTripSpansForBlocksStmt != nil {
 		if cerr := q.getTripSpansForBlocksStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getTripSpansForBlocksStmt: %w", cerr)
@@ -1226,7 +1218,6 @@ type Queries struct {
 	getStopsWithShapeContextByIDsStmt         *sql.Stmt
 	getStopsWithTripContextStmt               *sql.Stmt
 	getTripStmt                               *sql.Stmt
-	getTripIDsForStopsStmt                    *sql.Stmt
 	getTripSpansForBlocksStmt                 *sql.Stmt
 	getTripTimeBoundsByIDsStmt                *sql.Stmt
 	getTripsByBlockIDStmt                     *sql.Stmt
@@ -1363,7 +1354,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getStopsWithShapeContextByIDsStmt:         q.getStopsWithShapeContextByIDsStmt,
 		getStopsWithTripContextStmt:               q.getStopsWithTripContextStmt,
 		getTripStmt:                               q.getTripStmt,
-		getTripIDsForStopsStmt:                    q.getTripIDsForStopsStmt,
 		getTripSpansForBlocksStmt:                 q.getTripSpansForBlocksStmt,
 		getTripTimeBoundsByIDsStmt:                q.getTripTimeBoundsByIDsStmt,
 		getTripsByBlockIDStmt:                     q.getTripsByBlockIDStmt,
