@@ -473,6 +473,11 @@ func withoutRepeatedPoints(points []gtfsdb.GetShapePointsWithDistanceRow) []gtfs
 // turnsBackOnItself reports whether the shape reverses at mid, so the segment
 // into mid and the segment out of it lie on the same line in opposite
 // directions. The points on either side need not be the same place.
+//
+// The segments count as one line when the sine of the angle between them is at
+// most 1e-6 (about 0.00006°). Subtracting real coordinates such as 47.6 and
+// -122.3 leaves rounding error, so on a short segment a much tighter bound would
+// miss a real turn-back.
 func turnsBackOnItself(before, mid, after gtfsdb.GetShapePointsWithDistanceRow) bool {
 	inLat, inLon := mid.Lat-before.Lat, mid.Lon-before.Lon
 	outLat, outLon := after.Lat-mid.Lat, after.Lon-mid.Lon
@@ -481,7 +486,7 @@ func turnsBackOnItself(before, mid, after gtfsdb.GetShapePointsWithDistanceRow) 
 		return false
 	}
 	cross := inLat*outLon - inLon*outLat
-	return math.Abs(cross) <= 1e-9*math.Hypot(inLat, inLon)*math.Hypot(outLat, outLon)
+	return math.Abs(cross) <= 1e-6*math.Hypot(inLat, inLon)*math.Hypot(outLat, outLon)
 }
 
 func samePlace(a, b gtfsdb.GetShapePointsWithDistanceRow) bool {
