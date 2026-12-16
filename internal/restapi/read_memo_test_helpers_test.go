@@ -55,10 +55,9 @@ func readMemoizedTripRowsWith(t *testing.T, ctx context.Context, reader gtfsdb.M
 		require.NoError(t, err)
 	}
 	if rows.trip.BlockID.Valid && len(rows.activeServiceIDs) > 0 {
-		rows.blockTripSequence, err = reader.GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
-			TripID:     tripID,
-			BlockID:    rows.trip.BlockID,
-			ServiceIds: rows.activeServiceIDs,
+		rows.blockTripSequence, err = reader.GetBlockTripSequenceOnDate(ctx, gtfsdb.GetBlockTripSequenceOnDateParams{
+			TripID:      tripID,
+			ServiceDate: serviceDate,
 		})
 		require.NoError(t, err)
 	}
