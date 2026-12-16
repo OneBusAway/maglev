@@ -829,6 +829,74 @@ func TestCalculateOrientationAtStop_ShapeTurnsBack(t *testing.T) {
 	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
 }
 
+// TestCalculateOrientationAtStop_ShapeTurnsBackUnevenPoints is a turn-back where
+// the shape comes back along the same line but with different point spacing, so
+// the points before and after the turn are not the same place. The two segments
+// still overlap, so the stop's distance along the shape decides.
+func TestCalculateOrientationAtStop_ShapeTurnsBackUnevenPoints(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "uneven-turn"
+	const u = 1.0 / 1024
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(2*u, 0, 0, 0),
+		withDist(0, 0, 1, 200),
+		withDist(0, 0, 2, 201),
+		withDist(u, 0, 3, 300),
+		withDist(3*u, 0, 4, 500),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 210, u/4, u/64)
+	require.NoError(t, err)
+	assert.Equal(t, "N", calc.getAngleAsDirection(orientation))
+
+	orientation, err = calc.calculateOrientationAtStop(ctx, shapeID, 190, u/4, u/64)
+	require.NoError(t, err)
+	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
+}
+
+// TestCalculateOrientationAtStop_RepeatedPointKeepsDistance verifies that when
+// the first copy of a repeated point has no shape_dist_traveled, the distance of
+// a later copy is kept, so the shape can still be matched by distance.
+func TestCalculateOrientationAtStop_RepeatedPointKeepsDistance(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "mixed-null"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	// A(no distance), A(0), B, A(200), C: the shape leaves A east to B, comes
+	// back to A, then heads north to C.
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		shapeRow(0, 0, 0),
+		withDist(0, 0, 1, 0),
+		shapeRow(0, 0.001, 2),
+		withDist(0, 0, 3, 200),
+		shapeRow(0.001, 0, 4),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	// The stop is at A on the way back (distance 200), so it is on the
+	// westbound segment B -> A.
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 200, 0, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "W", calc.getAngleAsDirection(orientation))
+
+	cached, ok := calc.recentShapes.peek(shapeID)
+	require.True(t, ok)
+	assert.False(t, cached[0].ShapeDistTraveled.Valid, "the cached shape must not be changed")
+}
+
 // TestCalculateOrientationAtStop_AllPointsTheSame verifies a shape whose points
 // are all the same place has no direction, instead of reporting E.
 func TestCalculateOrientationAtStop_AllPointsTheSame(t *testing.T) {
