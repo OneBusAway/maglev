@@ -97,6 +97,15 @@ func parseDumpConfigJSON(t *testing.T, output string) map[string]any {
 	return dumped
 }
 
+func TestMain_DumpConfigIncludesHost(t *testing.T) {
+	exitCode, output := runMainWithArgs(t, "-host 127.0.0.1 -port 4100 -dump-config", nil)
+	require.Equal(t, 0, exitCode, output)
+
+	dumped := parseDumpConfigJSON(t, output)
+	assert.Equal(t, "127.0.0.1", dumped["host"])
+	assert.Equal(t, float64(4100), dumped["port"])
+}
+
 func TestMain_CommandLineFlagsPassValidation(t *testing.T) {
 	tests := []struct {
 		name                string
