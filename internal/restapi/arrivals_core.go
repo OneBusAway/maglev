@@ -312,7 +312,7 @@ func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput
 		}
 		dayStopTimes, err := api.stopTimesForGroupServiceDay(ctx, in, group, isPrimaryGroup, routeAgencyMap, dayOffset)
 		if err != nil {
-			if dayOffset == 0 {
+			if windowDayFailureIsFatal(ctx, dayOffset, err) {
 				return nil, err
 			}
 			reqLogger.Warn("failed to resolve services for window-spillover day, skipping",
@@ -324,6 +324,18 @@ func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput
 		groupRows = append(groupRows, dayStopTimes...)
 	}
 	return groupRows, nil
+}
+
+// windowDayFailureIsFatal reports whether a stop-times query failure for one
+// service day must fail the request. The requested service day (dayOffset 0)
+// always fails loud, and so does any canceled or timed-out request, so a client
+// never receives a 200 whose arrivals are silently missing. Only a ±1-day
+// window-spillover failure may be skipped.
+func windowDayFailureIsFatal(ctx context.Context, dayOffset int, err error) bool {
+	return dayOffset == 0 ||
+		ctx.Err() != nil ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
 }
 
 // stopTimesForGroupServiceDay returns the stop_times of a single service day for one
@@ -339,7 +351,6 @@ func (api *RestAPI) stopTimesForGroupServiceDay(
 	routeAgencyMap map[string]string,
 	dayOffset int,
 ) ([]activeStopTime, error) {
-	reqLogger := logging.ForComponent(ctx, "http_server")
 	agencyLoc := group.location
 	// Fetch both trip windows before frequency metadata is available.
 	windowStart, windowEnd := arrivalCandidateWindow(in.QueryTime,
@@ -367,10 +378,7 @@ func (api *RestAPI) stopTimesForGroupServiceDay(
 		WindowEndNanos:   endOffset.Nanoseconds(),
 	})
 	if err != nil {
-		reqLogger.Warn("failed to query stop times in window",
-			slog.String("stopID", in.StopCode),
-			slog.Any("error", err))
-		return nil, nil
+		return nil, fmt.Errorf("query stop times in window for stop %s: %w", in.StopCode, err)
 	}
 
 	activeServiceIDSet := make(map[string]bool, len(activeServiceIDs))
@@ -656,11 +664,19 @@ func groupStopsByAgency(stops []gtfsdb.Stop, agencies *stopAgencyIndex, queryTim
 // first-seen group order, dayOffset -1..1 within a group, and query-row order
 // within a day.
 func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArrivalsInput, groups []agencyGroup, activeByDate map[string]map[string]bool) ([]batchedActiveStopTime, error) {
+	reqLogger := logging.ForComponent(ctx, "http_server")
 	var allActive []batchedActiveStopTime
 	for _, group := range groups {
 		for dayOffset := -1; dayOffset <= 1; dayOffset++ {
-			if err := api.appendBatchedStopTimesForDay(ctx, group, dayOffset, in, activeByDate, &allActive); err != nil {
-				return nil, err
+			err := api.appendBatchedStopTimesForDay(ctx, group, dayOffset, in, activeByDate, &allActive)
+			if err != nil {
+				if windowDayFailureIsFatal(ctx, dayOffset, err) {
+					return nil, err
+				}
+				reqLogger.Warn("failed to resolve services for window-spillover day, skipping",
+					slog.String("agency_id", group.agencyID),
+					slog.Int("day_offset", dayOffset),
+					slog.Any("error", err))
 			}
 		}
 	}
@@ -670,8 +686,6 @@ func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArriva
 // appendBatchedStopTimesForDay appends one group's stop_times for one service
 // day, filtered to routes serving the day and times inside the window.
 func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agencyGroup, dayOffset int, in multiStopArrivalsInput, activeByDate map[string]map[string]bool, allActive *[]batchedActiveStopTime) error {
-	reqLogger := logging.ForComponent(ctx, "http_server")
-
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -704,11 +718,7 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 		})
 	})
 	if err != nil {
-		// Mirrors stopTimesForServiceDay: an unreadable stop_times
-		// page is logged and yields no rows, even for day 0.
-		reqLogger.Warn("failed to query stop times in window",
-			slog.Any("error", err))
-		return nil
+		return fmt.Errorf("query stop times in window: %w", err)
 	}
 
 	for _, row := range rows {
