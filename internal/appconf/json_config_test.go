@@ -650,6 +650,19 @@ func TestLoadFromFile_HalfSetRealtimeAuthEnv(t *testing.T) {
 	assert.Contains(t, err.Error(), "both realtime-auth-header-name and realtime-auth-header-value must be provided together")
 }
 
+func TestLoadFromFile_RejectsNegativeRealtimeRefreshInterval(t *testing.T) {
+	path := writeConfigFile(t, `{
+        "gtfs-rt-feeds": [{
+            "trip-updates-url": "https://example.com/trip-updates.pb",
+            "refresh-interval": -5
+        }]
+    }`)
+
+	_, err := LoadFromFile(path)
+
+	require.ErrorContains(t, err, "gtfs-rt-feeds[0]: refresh-interval must not be negative")
+}
+
 func TestLoadFromFile_FileSizeLimit(t *testing.T) {
 	// Create a test config file that's too large (> 10MB)
 	// We'll just test the error case with a mock by checking file size validation works
