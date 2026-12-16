@@ -58,6 +58,48 @@ func TestTripUpdatesForAgencyHandler(t *testing.T) {
 	assert.Equal(t, "S1", feed.GetEntity()[0].GetTripUpdate().GetStopTimeUpdate()[0].GetStopId())
 }
 
+func TestTripUpdatesForAgencyHandler_PredictionTimestamp(t *testing.T) {
+	published := uint64(time.Now().Unix())
+	measured := published - 600
+	updates := []struct {
+		id        string
+		timestamp *uint64
+	}{
+		{id: "measured", timestamp: proto.Uint64(measured)},
+		{id: "missing"},
+		{id: "zero", timestamp: proto.Uint64(0)},
+	}
+	entities := make([]*gtfsrt.FeedEntity, 0, len(updates))
+	for _, update := range updates {
+		entities = append(entities, &gtfsrt.FeedEntity{
+			Id: proto.String(update.id),
+			TripUpdate: &gtfsrt.TripUpdate{
+				Trip:      &gtfsrt.TripDescriptor{TripId: proto.String(update.id), RouteId: proto.String("151")},
+				Timestamp: update.timestamp,
+				Delay:     proto.Int32(60),
+			},
+		})
+	}
+	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(published)},
+		Entity: entities,
+	})
+	require.NoError(t, err)
+	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload)
+	defer cleanup()
+
+	resp, body := getRaw(t, api, tripUpdatesURL(testdata.Raba.ID, "TEST"), nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	feed := decodeFeed(t, body)
+	assert.Equal(t, published, feed.GetHeader().GetTimestamp())
+	got := make(map[string]uint64, len(feed.GetEntity()))
+	for _, entity := range feed.GetEntity() {
+		update := entity.GetTripUpdate()
+		got[update.GetTrip().GetTripId()] = update.GetTimestamp()
+	}
+	assert.Equal(t, map[string]uint64{"measured": measured, "missing": published, "zero": published}, got)
+}
+
 func TestTripUpdatesForAgencyHandler_DistinctTripIdentities(t *testing.T) {
 	type tripFields struct {
 		tripID, date, startTime string
