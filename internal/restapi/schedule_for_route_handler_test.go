@@ -391,6 +391,16 @@ func TestScheduleForRouteHandler_ServiceDateOutOfRange(t *testing.T) {
 		assert.NotEmpty(t, refs.Routes, "references.routes should be populated for ServiceDateOutOfRange")
 	})
 
+	t.Run("ServiceDateOutOfRange with includeReferences=false returns empty references", func(t *testing.T) {
+		url := scheduleForRouteURL(routeID, "2099-01-01") + "&includeReferences=false"
+		resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, url)
+		assertScheduleErr(t, resp, model, 200, "ServiceDateOutOfRange")
+
+		refs := model.Data.References
+		assert.Empty(t, refs.Agencies, "references.agencies should be empty when includeReferences=false")
+		assert.Empty(t, refs.Routes, "references.routes should be empty when includeReferences=false")
+	})
+
 	t.Run("Garbage date string returns 400 with fieldErrors", func(t *testing.T) {
 		resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL(routeID, "not-a-date"))
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
