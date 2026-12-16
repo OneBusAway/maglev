@@ -29,7 +29,10 @@ import (
 
 // gtfsShutdownTimeout bounds how long we wait for GTFS background workers
 // during shutdown before closing the database anyway.
-const gtfsShutdownTimeout = 30 * time.Second
+const (
+	gtfsShutdownTimeout   = 30 * time.Second
+	serverShutdownTimeout = 30 * time.Second
+)
 
 func gtfsConfigFromData(gtfsCfgData appconf.GtfsConfigData) gtfs.Config {
 	gtfsCfg := gtfs.Config{
@@ -316,7 +319,7 @@ func Run(ctx context.Context, srv *http.Server, coreApp *app.Application, api *r
 		// The application may already own background workers when
 		// ListenAndServe returns an error. Drain active handlers before closing
 		// application dependencies.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serverShutdownTimeout)
 		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
 			logger.Error("server shutdown after serve failure did not complete", "error", shutdownErr)
 		} else {
