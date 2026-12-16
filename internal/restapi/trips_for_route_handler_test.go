@@ -2720,7 +2720,7 @@ func (f *duplicatedTripLookupFailDB) QueryRowContext(ctx context.Context, query 
 	return f.DBTX.QueryRowContext(ctx, query, args...)
 }
 
-func TestTripsForRouteHandler_DuplicatedTripKeepsUnresolvedFeedID(t *testing.T) {
+func TestTripsForRouteHandler_OmitsUnresolvedDuplicatedTrip(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tripsForRouteTestClock), "trips-for-route.zip", basicTripsForRouteFiles())
 	api.GtfsManager.MockResetRealTimeData()
 
@@ -2743,16 +2743,10 @@ func TestTripsForRouteHandler_DuplicatedTripKeepsUnresolvedFeedID(t *testing.T) 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	dupTripID := utils.FormCombinedID(tripsForRouteAgencyID, "no-such-trip.00060")
-	var dupEntry *models.TripsForRouteListEntry
-	for i := range model.Data.List {
-		if model.Data.List[i].TripId == dupTripID {
-			dupEntry = &model.Data.List[i]
-			break
-		}
+	require.NotEmpty(t, model.Data.List, "the scheduled trip still appears")
+	for _, entry := range model.Data.List {
+		assert.NotEqual(t, dupTripID, entry.TripId)
 	}
-	require.NotNil(t, dupEntry)
-	require.NotNil(t, dupEntry.Status)
-	assert.Equal(t, dupTripID, dupEntry.Status.ActiveTripID)
 }
 
 func TestTripsForRouteHandler_DuplicatedTripLookupFailures(t *testing.T) {
