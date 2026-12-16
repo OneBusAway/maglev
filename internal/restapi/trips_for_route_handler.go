@@ -376,22 +376,20 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-		resolved := baseTrip.ID != ""
+		if baseTrip.ID == "" {
+			continue
+		}
 
-		// Index the base trip before the situation lookup below: an unindexed
-		// trip sends tripSituationRefs back to the database for the record
-		// already in hand, the same reuse the interlined path above relies on.
-		if resolved {
-			tripsByID[baseTrip.ID] = baseTrip
-			if !filteredRouteTrips[baseTripID] {
-				fetchedTrips = append(fetchedTrips, baseTrip)
-				filteredRouteTrips[baseTripID] = true
-			}
+		// Index the base trip before looking up its situations.
+		tripsByID[baseTrip.ID] = baseTrip
+		if !filteredRouteTrips[baseTripID] {
+			fetchedTrips = append(fetchedTrips, baseTrip)
+			filteredRouteTrips[baseTripID] = true
 		}
 
 		serviceDate := serviceDateFor(tripServiceDay, baseTripID, routeToday.midnight)
 		// If the base trip's window overlaps yesterday's range, use yesterday.
-		if serviceDate.Equal(routeToday.midnight) && resolved &&
+		if serviceDate.Equal(routeToday.midnight) &&
 			tripWindowOverlapsRange(baseTrip,
 				time.Duration(routeYesterday.sinceStartNs)-runningLate,
 				time.Duration(routeYesterday.sinceStartNs)+runningEarly) {
@@ -1546,9 +1544,8 @@ func newTripReference(trip gtfsdb.Trip) models.Trip {
 // The full ID is tried first, then the ID with a trailing numeric suffix
 // stripped, which is how some feeds distinguish duplicated runs. The stripped
 // ID is adopted only once it resolves: handing on an ID that matches no trip is
-// worse than keeping the unresolvable one the feed sent. When neither resolves,
-// the trip comes back zeroed, which the service date resolver reports as the
-// query day.
+// worse than keeping the unresolvable one the feed sent. A zero trip row
+// signals that neither lookup found a static trip.
 func (api *RestAPI) resolveDuplicatedBaseTrip(ctx context.Context, dupTripID string) (string, gtfsdb.Trip, error) {
 	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, dupTripID)
 	if err == nil {
