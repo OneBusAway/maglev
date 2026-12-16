@@ -107,6 +107,31 @@ func TestScheduleForRouteHandler(t *testing.T) {
 	})
 }
 
+func TestScheduleForRouteHandler_ExactFrequencyDepartures(t *testing.T) {
+	files := basicTripsForRouteFiles()
+	files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+		tripsForRouteTripID + ",08:00:00,09:00:00,600,1\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tripsForRouteTestClock), "route-exact-frequency.zip", files)
+
+	routeID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteRouteID)
+	resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL(routeID, "2025-06-12"))
+	assertScheduleOK(t, resp, model)
+
+	require.Len(t, model.Data.Entry.StopTripGroupings, 1)
+	group := model.Data.Entry.StopTripGroupings[0]
+	tripID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteTripID)
+	require.Equal(t, []string{tripID}, group.TripIDs)
+	require.Len(t, group.TripsWithStopTimes, 6)
+	require.Len(t, model.Data.References.StopTimes, 12)
+	for i, run := range group.TripsWithStopTimes {
+		require.Equal(t, tripID, run.TripID)
+		require.Len(t, run.StopTimes, 2)
+		wantDeparture := 8*time.Hour + time.Duration(i)*10*time.Minute
+		assert.Equal(t, wantDeparture, run.StopTimes[0].DepartureTime.Duration)
+		assert.Equal(t, wantDeparture+10*time.Minute, run.StopTimes[1].ArrivalTime.Duration)
+	}
+}
+
 func TestScheduleForRouteHandlerDateParam(t *testing.T) {
 	api := newScheduleForRouteAPI(t)
 	defer api.Shutdown()
