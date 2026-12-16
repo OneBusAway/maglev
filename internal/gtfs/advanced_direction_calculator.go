@@ -418,12 +418,12 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 		nextD := distanceToSegment(stopLat, stopLon,
 			shapePoints[closestIdx].Lat, shapePoints[closestIdx].Lon,
 			shapePoints[closestIdx+1].Lat, shapePoints[closestIdx+1].Lon)
-		turnsBack := samePlace(shapePoints[closestIdx-1], shapePoints[closestIdx+1])
+		turnsBack := turnsBackOnItself(shapePoints[closestIdx-1], shapePoints[closestIdx], shapePoints[closestIdx+1])
 		switch {
 		case turnsBack && locatedByDistance && shapePoints[closestIdx].ShapeDistTraveled.Valid:
-			// The shape turns back on itself here, so both segments are the same
-			// line and the stop is as close to one as to the other. Pick the one
-			// the stop's distance along the shape falls in, as Java does.
+			// The shape turns back on itself here, so both segments lie on the
+			// same line and the stop's location can't tell them apart. Pick the
+			// one the stop's distance along the shape falls in, as Java does.
 			if distTraveled <= shapePoints[closestIdx].ShapeDistTraveled.Float64 {
 				fromIdx, toIdx = closestIdx-1, closestIdx
 			} else {
@@ -452,9 +452,11 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 // withoutRepeatedPoints drops each point that is at the same place as the point
 // before it, keeping the first one, as Java's ShapePointHelper does before it
 // works out stop directions. Otherwise a stop on a repeated point can get the
-// zero-length segment, and atan2(0, 0) = 0 reads as East. The input may be the
-// shared cached slice, so it is never changed; a new slice is built only when
-// there is a repeat.
+// zero-length segment, and atan2(0, 0) = 0 reads as East. If the kept point has
+// no shape_dist_traveled, it takes the first one a dropped copy has, so the
+// shape can still be matched by distance. The input may be the shared cached
+// slice, so it is never changed; a new slice is built only when there is a
+// repeat.
 func withoutRepeatedPoints(points []gtfsdb.GetShapePointsWithDistanceRow) []gtfsdb.GetShapePointsWithDistanceRow {
 	for i := 1; i < len(points); i++ {
 		if !samePlace(points[i], points[i-1]) {
@@ -462,14 +464,31 @@ func withoutRepeatedPoints(points []gtfsdb.GetShapePointsWithDistanceRow) []gtfs
 		}
 		kept := make([]gtfsdb.GetShapePointsWithDistanceRow, i, len(points)-1)
 		copy(kept, points[:i])
-		for _, point := range points[i+1:] {
-			if !samePlace(point, kept[len(kept)-1]) {
+		for _, point := range points[i:] {
+			last := &kept[len(kept)-1]
+			if !samePlace(point, *last) {
 				kept = append(kept, point)
+			} else if !last.ShapeDistTraveled.Valid {
+				last.ShapeDistTraveled = point.ShapeDistTraveled
 			}
 		}
 		return kept
 	}
 	return points
+}
+
+// turnsBackOnItself reports whether the shape reverses at mid, so the segment
+// into mid and the segment out of it lie on the same line in opposite
+// directions. The points on either side need not be the same place.
+func turnsBackOnItself(before, mid, after gtfsdb.GetShapePointsWithDistanceRow) bool {
+	inLat, inLon := mid.Lat-before.Lat, mid.Lon-before.Lon
+	outLat, outLon := after.Lat-mid.Lat, after.Lon-mid.Lon
+	dot := inLat*outLat + inLon*outLon
+	if dot >= 0 {
+		return false
+	}
+	cross := inLat*outLon - inLon*outLat
+	return math.Abs(cross) <= 1e-9*math.Hypot(inLat, inLon)*math.Hypot(outLat, outLon)
 }
 
 func samePlace(a, b gtfsdb.GetShapePointsWithDistanceRow) bool {
