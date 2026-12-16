@@ -278,6 +278,9 @@ func (feed GtfsRtFeed) validate() error {
 	if (feed.RealTimeAuthHeaderName != "") != (feed.RealTimeAuthHeaderValue != "") {
 		return fmt.Errorf("both realtime-auth-header-name and realtime-auth-header-value must be provided together")
 	}
+	if feed.RefreshInterval < 0 {
+		return fmt.Errorf("refresh-interval must not be negative")
+	}
 	return nil
 }
 
