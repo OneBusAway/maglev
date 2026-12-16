@@ -862,6 +862,33 @@ func TestCalculateOrientationAtStop_ShapeTurnsBackUnevenPoints(t *testing.T) {
 	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
 }
 
+// TestCalculateOrientationAtStop_ShapeTurnsBackRealCoordinates is a turn-back on
+// a short diagonal at real-world coordinates, where subtracting the coordinates
+// leaves rounding error. It must still be seen as a turn-back.
+func TestCalculateOrientationAtStop_ShapeTurnsBackRealCoordinates(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "real-turn"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(47.600002, -122.300002, 0, 0),
+		withDist(47.600000, -122.300000, 1, 200),
+		withDist(47.600000, -122.300000, 2, 201),
+		withDist(47.600001, -122.300001, 3, 300),
+		withDist(47.600003, -122.300003, 4, 500),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 210, 47.60000025, -122.30000025)
+	require.NoError(t, err)
+	assert.Equal(t, "NW", calc.getAngleAsDirection(orientation))
+}
+
 // TestCalculateOrientationAtStop_RepeatedPointKeepsDistance verifies that when
 // the first copy of a repeated point has no shape_dist_traveled, the distance of
 // a later copy is kept, so the shape can still be matched by distance.
