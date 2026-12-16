@@ -176,7 +176,9 @@ func serveApiAndRetrieveEndpoint(t testing.TB, api *RestAPI, endpoint string) (*
 	return callAPIHandler[models.ResponseModel](t, api, endpoint)
 }
 
+// callAPIHandler decodes JSON responses, or returns raw bytes when ResponseType is []byte.
 func callAPIHandler[ResponseType any](t testing.TB, api *RestAPI, endpoint string) (*http.Response, ResponseType) {
+	t.Helper()
 	// Use SetupAPIRoutes to ensure global middleware (like compression) is applied
 	server := httptest.NewServer(api.SetupAPIRoutes())
 	defer server.Close()
@@ -187,7 +189,11 @@ func callAPIHandler[ResponseType any](t testing.TB, api *RestAPI, endpoint strin
 		"http_response_body")
 
 	var response ResponseType
-	err = json.NewDecoder(resp.Body).Decode(&response)
+	if raw, ok := any(&response).(*[]byte); ok {
+		*raw, err = io.ReadAll(resp.Body)
+	} else {
+		err = json.NewDecoder(resp.Body).Decode(&response)
+	}
 	require.NoError(t, err)
 
 	return resp, response
