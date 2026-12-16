@@ -1,0 +1,70 @@
+{
+  "block 1": {
+    "rows": 192,
+    "sha256": "b139c646652e3184043500245d0c4cf3acb1ba6983beb59202c9416abea8cfef"
+  },
+  "block 11": {
+    "rows": 52,
+    "sha256": "77ad441bc3cea7e463767e61a59469223632a80b0751bb8d69adc5a0903e908b"
+  },
+  "block 14": {
+    "rows": 92,
+    "sha256": "01398d552a1074ebdfb1f5b1feadfaae437c9ea99fd069c6a09415997c4e21b5"
+  },
+  "block 15": {
+    "rows": 56,
+    "sha256": "3e7ca12a8525c615f662a12fa63cb4bfc36a2bd9f610ec283778343fa8ddfed0"
+  },
+  "block 17": {
+    "rows": 32,
+    "sha256": "4b445bcee2ceebf2ac95f6354c255e3bc81868156f5057b3bb147e0292b8fa78"
+  },
+  "block 19": {
+    "rows": 16,
+    "sha256": "6735db4fe8fe402dbc16902df18f39572ac23c9cb5a01dbc0575a811461d1697"
+  },
+  "block 299": {
+    "rows": 24,
+    "sha256": "72fa1fdac7da8c447d2a93b55a4650b8fad5bc7bcd53f8e5808696ff48e17087"
+  },
+  "block 3": {
+    "rows": 160,
+    "sha256": "8c8f4ecf8883e4b11509c38b3807afd3435dd8750d40f33019ee9ac39c69b713"
+  },
+  "block 401": {
+    "rows": 104,
+    "sha256": "f0716c369025b164b8babcdc2877d7f0257b6993db5d325849ab794db1d9103e"
+  },
+  "block 402": {
+    "rows": 104,
+    "sha256": "6130b7276a6b1022cfd4a09252e411dd9b6d3191f5e67ffc226c1c0132318dc9"
+  },
+  "block 403": {
+    "rows": 68,
+    "sha256": "15ed352ecbe3f322ec193e4dba27acb818ca3d50c273dfe9248a263871e66b75"
+  },
+  "block 44": {
+    "rows": 16,
+    "sha256": "31805018936c61acf9e82a3bef07b014d958cbab76e55a24416e886f62dc1350"
+  },
+  "block 7": {
+    "rows": 144,
+    "sha256": "36791e5aa79e762205cdfd4801cdb1bac74d5b31104fc4042bfe95c61b1d7ee6"
+  },
+  "block 9": {
+    "rows": 52,
+    "sha256": "bbef2c98c07dd0843484bf9e2dc22dc3e344bde90fe8b353222d34928554ea44"
+  },
+  "block 99": {
+    "rows": 8,
+    "sha256": "dd79ede3c9af8374e04940ec5d2420d76add1b7026895e321b443dbbf158e297"
+  },
+  "block 999": {
+    "rows": 8,
+    "sha256": "5dcdc29818c4631271fb6b7b81253cd14db00b62123dc88a3c54829539cee106"
+  },
+  "block degraded": {
+    "rows": 6,
+    "sha256": "00323109b2975a48350c4173364f7f37c529f7819b66a251579655b900f73377"
+  }
+}

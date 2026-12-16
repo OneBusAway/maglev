@@ -16,10 +16,16 @@ import (
 // helper next to their fallback `return`, keeping each call site to one
 // line and the function body's cognitive complexity flat.
 func warnIfRealDBError(err error, op string, attrs ...any) {
-	if err == nil || errors.Is(err, sql.ErrNoRows) {
+	if !isRealDBError(err) {
 		return
 	}
 	slog.Warn(op, append(attrs, slog.String("error", err.Error()))...)
+}
+
+// isRealDBError reports whether err is a failure rather than no error or a
+// row that does not exist.
+func isRealDBError(err error) bool {
+	return err != nil && !errors.Is(err, sql.ErrNoRows)
 }
 
 // logQueryError logs database query errors, skipping client side cancellations
