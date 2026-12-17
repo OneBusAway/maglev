@@ -4,14 +4,17 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"database/sql"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/clock"
@@ -84,6 +87,37 @@ func TestStopsForRouteHandlerEndToEnd(t *testing.T) {
 	assert.Empty(t, refs.Situations)
 	assert.Empty(t, refs.StopTimes)
 	assert.Empty(t, refs.Trips)
+}
+
+type routeShapeReadCounter struct {
+	gtfsdb.DBTX
+	reads int
+}
+
+func (db *routeShapeReadCounter) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.HasPrefix(query, "-- name: GetShapeByID ") || strings.HasPrefix(query, "-- name: GetShapePointsByIDs ") {
+		db.reads++
+	}
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+func TestStopsForRouteReadsShapesOnce(t *testing.T) {
+	api := createTestApiWithFeed(t, models.GetFixturePath(t, "raba.zip"))
+	db := &routeShapeReadCounter{DBTX: api.GtfsManager.GtfsDB.DB}
+	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(db)
+	url := "/api/where/stops-for-route/25_15.json?key=TEST"
+
+	response, model := callAPIHandler[StopsForRouteResponse](t, api, url)
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	require.NotEmpty(t, model.Data.Entry.Polylines)
+	require.NotEmpty(t, model.Data.Entry.StopGroupings[0].StopGroups[0].Polylines)
+	assert.Equal(t, 1, db.reads)
+
+	db.reads = 0
+	response, model = callAPIHandler[StopsForRouteResponse](t, api, url+"&includePolylines=false")
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Empty(t, model.Data.Entry.Polylines)
+	assert.Equal(t, 0, db.reads)
 }
 
 // TestStopsForRouteIncludeReferencesFalse verifies that includeReferences=false

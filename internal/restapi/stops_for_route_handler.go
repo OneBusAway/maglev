@@ -115,19 +115,28 @@ func (api *RestAPI) processRouteStops(ctx context.Context, agencyID string, rout
 		return models.RouteEntry{}, nil, err
 	}
 
-	if err := processTripGroups(ctx, api, agencyID, effectiveTrips, &stopGroupings, sequences, includePolylines); err != nil {
+	var shapeIDs []string
+	var shapePoints map[string][]coordPoint
+	if includePolylines {
+		shapeIDs = distinctShapeIDs(effectiveTrips)
+		rows, err := utils.QueryInBatches(ctx, shapeIDs, api.GtfsManager.GtfsDB.Queries.GetShapePointsByIDs)
+		if err != nil {
+			return models.RouteEntry{}, nil, err
+		}
+		shapePoints = make(map[string][]coordPoint, len(shapeIDs))
+		for _, row := range rows {
+			shapePoints[row.ShapeID] = append(shapePoints[row.ShapeID], coordPoint{lat: row.Lat, lon: row.Lon})
+		}
+	}
+	if err := processTripGroups(ctx, agencyID, effectiveTrips, &stopGroupings, sequences, shapePoints); err != nil {
 		return models.RouteEntry{}, nil, err
 	}
 
 	// Entry-level polylines are an independent merge over the shapes of every
-	// qualifying trip, mirroring Java's getEncodedPolylinesForRoute — not a
-	// concatenation of the per-direction group polylines.
-	entryPolylines := []models.Polyline{}
-	if includePolylines {
-		entryPolylines, err = api.mergePolylinesForShapeIDs(ctx, distinctShapeIDs(effectiveTrips))
-		if err != nil {
-			return models.RouteEntry{}, nil, err
-		}
+	// qualifying trip, mirroring Java's getEncodedPolylinesForRoute.
+	entryPolylines, err := mergePolylinesForShapeIDs(ctx, shapeIDs, shapePoints)
+	if err != nil {
+		return models.RouteEntry{}, nil, err
 	}
 
 	stopsList, err := buildStopsList(ctx, api, agencyID, stops)
@@ -279,12 +288,11 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 
 func processTripGroups(
 	ctx context.Context,
-	api *RestAPI,
 	agencyID string,
 	trips []gtfsdb.Trip,
 	stopGroupings *[]models.StopGrouping,
 	sequences routeStopSequences,
-	includePolylines bool,
+	shapePoints map[string][]coordPoint,
 ) error {
 	dirGroups := groupTripsByDirection(trips)
 	noDirectionGroupID := noDirectionStopGroupID(dirGroups)
@@ -294,7 +302,7 @@ func processTripGroups(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		stopGroup, err := buildStopGroup(ctx, api, agencyID, group, sequences, includePolylines)
+		stopGroup, err := buildStopGroup(ctx, agencyID, group, sequences, shapePoints)
 		if err != nil {
 			return err
 		}
@@ -325,7 +333,7 @@ func processTripGroups(
 
 // buildStopGroup assembles a single direction's StopGroup: its ordered stop IDs,
 // most-common headsign name, and merged polylines.
-func buildStopGroup(ctx context.Context, api *RestAPI, agencyID string, group directionGroup, sequences routeStopSequences, includePolylines bool) (models.StopGroup, error) {
+func buildStopGroup(ctx context.Context, agencyID string, group directionGroup, sequences routeStopSequences, shapePoints map[string][]coordPoint) (models.StopGroup, error) {
 	headsignCounts := countHeadsigns(group.Trips)
 	orderedStopIDs := orderedStopIDsForGroup(group, sequences)
 
@@ -334,9 +342,9 @@ func buildStopGroup(ctx context.Context, api *RestAPI, agencyID string, group di
 	// merged from the distinct shapes of this direction's trips, mirroring Java's
 	// getShapeIdsForStopSequenceBlock + merge.
 	groupPolylines := []models.Polyline{}
-	if includePolylines {
+	if shapePoints != nil {
 		var err error
-		groupPolylines, err = api.mergePolylinesForShapeIDs(ctx, distinctShapeIDs(group.Trips))
+		groupPolylines, err = mergePolylinesForShapeIDs(ctx, distinctShapeIDs(group.Trips), shapePoints)
 		if err != nil {
 			return models.StopGroup{}, err
 		}
@@ -510,17 +518,14 @@ func makeEdge(p, q coordPoint) edgeKey {
 // already been seen, the current line is flushed as one polyline and a new line
 // begins, de-overlapping shared track. Each line is floor-encoded via
 // utils.EncodePolyline with length = the merged line's point count.
-func (api *RestAPI) mergePolylinesForShapeIDs(ctx context.Context, shapeIDs []string) ([]models.Polyline, error) {
+func mergePolylinesForShapeIDs(ctx context.Context, shapeIDs []string, shapePoints map[string][]coordPoint) ([]models.Polyline, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 	merger := newPolylineMerger()
 	for _, shapeID := range shapeIDs {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		points, err := api.GtfsManager.GtfsDB.Queries.GetShapeByID(ctx, shapeID)
-		if err != nil {
-			return nil, err
-		}
+		points := shapePoints[shapeID]
 		if len(points) == 0 {
 			reqLogger.Warn("no shape points for shape", "shape_id", shapeID)
 			continue
@@ -560,11 +565,10 @@ func (m *polylineMerger) flush() {
 
 // addShape walks a shape's ordered points, dropping consecutive duplicates and
 // flushing whenever an already-seen edge is encountered.
-func (m *polylineMerger) addShape(points []gtfsdb.Shape) {
+func (m *polylineMerger) addShape(points []coordPoint) {
 	var prev coordPoint
 	havePrev := false
-	for _, p := range points {
-		loc := coordPoint{lat: p.Lat, lon: p.Lon}
+	for _, loc := range points {
 		if havePrev && prev != loc {
 			edge := makeEdge(prev, loc)
 			if _, seen := m.edges[edge]; seen {
