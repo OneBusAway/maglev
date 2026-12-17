@@ -621,3 +621,16 @@ CREATE INDEX IF NOT EXISTS idx_trips_time_window ON trips (max_departure_time, m
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stop_times_stop_revenue ON stop_times (stop_id, pickup_type, drop_off_type);
+
+-- migrate
+CREATE TABLE
+    IF NOT EXISTS translations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_name TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        translation TEXT NOT NULL,
+        record_id TEXT,
+        record_sub_id TEXT,
+        field_value TEXT
+    ) STRICT;
