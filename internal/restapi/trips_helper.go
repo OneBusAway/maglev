@@ -1307,6 +1307,32 @@ func (api *RestAPI) findNextStopAfter(
 // with distanceFromStop in arrivals responses (they used to drift because
 // each path had its own copy of the projection loop, and only one of the
 // copies had the loop-route cursor advance).
+// straightLineStopDistances returns each stop's cumulative distance along the
+// trip, measured between consecutive stops. It is the fallback Java applies in
+// StopTimeEntriesFactory.ensureStopTimesHaveShapeDistanceTraveledSet when a trip
+// has no shape it can use, so a shapeless trip still reports a monotonic
+// distance per stop instead of zero at every stop. A stop with unknown
+// coordinates carries the running total forward, which keeps the slice aligned
+// with stopIDs and non-decreasing in trip order.
+func straightLineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) []float64 {
+	distances := make([]float64, len(stopIDs))
+	var total, prevLat, prevLon float64
+	havePrev := false
+	for i, id := range stopIDs {
+		stop, ok := stopByID[id]
+		if !ok {
+			distances[i] = total
+			continue
+		}
+		if havePrev {
+			total += utils.Distance(prevLat, prevLon, stop.Lat, stop.Lon)
+		}
+		distances[i] = total
+		prevLat, prevLon, havePrev = stop.Lat, stop.Lon, true
+	}
+	return distances
+}
+
 func (api *RestAPI) calculateBatchStopDistances(
 	timeStops []gtfsdb.StopTime,
 	shapePoints []gtfs.ShapePoint,
@@ -1316,19 +1342,19 @@ func (api *RestAPI) calculateBatchStopDistances(
 	stopTimesList := make([]models.StopTime, 0, len(timeStops))
 
 	// Pre-compute the shape's cumulative distances once so projectStopsInSequence
-	// can operate on them without re-walking the polyline. When the shape is
-	// missing / too short, projectStopsInSequence returns zeros — the response
-	// still emits every stop with distanceAlongTrip=0 (same as before).
+	// can operate on them without re-walking the polyline. When the trip has no
+	// usable shape, Java's StopTimeEntriesFactory falls back to straight-line
+	// stop-to-stop distances, so report those rather than zero for every stop.
 	var cumulativeDistances []float64
 	var distances []float64
 	if len(shapePoints) >= 2 {
 		cumulativeDistances = preCalculateCumulativeDistances(shapePoints)
 	}
-	if len(cumulativeDistances) == len(shapePoints) {
-		stopByID := stopByIDFromCoords(timeStops, stopCoords)
+	stopByID := stopByIDFromCoords(timeStops, stopCoords)
+	if len(shapePoints) >= 2 && len(cumulativeDistances) == len(shapePoints) {
 		distances = projectStopsInSequence(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
 	} else {
-		distances = make([]float64, len(timeStops))
+		distances = straightLineStopDistances(stopIDsOf(timeStops), stopByID)
 	}
 
 	for i, stopTime := range timeStops {

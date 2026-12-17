@@ -300,7 +300,7 @@ func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 		}
 	})
 
-	t.Run("Empty shape points - all distances zero", func(t *testing.T) {
+	t.Run("Empty shape points - straight-line distances", func(t *testing.T) {
 		emptyShape := []gtfs.ShapePoint{}
 
 		result := buildStopTimesList(api, ctx, stopTimes, emptyShape, agencyID)
@@ -308,9 +308,12 @@ func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 		assert.NotEmpty(t, result, "Should return stop times")
 		assert.Equal(t, len(stopTimes), len(result), "Should return same number of stop times")
 
-		// All distances should be 0 with no shape data
-		for _, st := range result {
-			assert.Equal(t, 0.0, st.DistanceAlongTrip, "Distance should be 0 with no shape")
+		// With no shape, Java's StopTimeEntriesFactory falls back to straight-line
+		// stop-to-stop distances, so the first stop is 0 and the rest accumulate.
+		assert.Equal(t, 0.0, result[0].DistanceAlongTrip, "First stop starts at zero")
+		for i := 1; i < len(result); i++ {
+			assert.Greater(t, result[i].DistanceAlongTrip, result[i-1].DistanceAlongTrip,
+				"stop %d should be further along than stop %d", i, i-1)
 		}
 	})
 }
@@ -2758,4 +2761,31 @@ func TestBuildTripStatus_ShapelessTripCrossesAntimeridian(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A trip with no shape still reports a monotonic distance per stop. Java's
+// StopTimeEntriesFactory.ensureStopTimesHaveShapeDistanceTraveledSet falls back
+// to straight-line stop-to-stop distances when there is no usable shape, so the
+// schedule distances for a shapeless trip must not collapse to zero.
+func TestCalculateBatchStopDistances_ShapelessTripUsesStraightLineDistances(t *testing.T) {
+	api := &RestAPI{}
+
+	// Three stops a little over half a kilometre apart, along a meridian.
+	stopCoords := map[string]struct{ lat, lon float64 }{
+		"stop_A": {lat: 47.600, lon: -122.3},
+		"stop_B": {lat: 47.605, lon: -122.3},
+		"stop_C": {lat: 47.615, lon: -122.3},
+	}
+	stops := []gtfsdb.StopTime{
+		{StopID: "stop_A", ArrivalTime: 100},
+		{StopID: "stop_B", ArrivalTime: 200},
+		{StopID: "stop_C", ArrivalTime: 300},
+	}
+
+	results := api.calculateBatchStopDistances(stops, nil, stopCoords, "agency_1")
+
+	assert.Len(t, results, 3)
+	assert.InDelta(t, 0, results[0].DistanceAlongTrip, 1e-6)
+	assert.InDelta(t, 556, results[1].DistanceAlongTrip, 10)
+	assert.InDelta(t, 1668, results[2].DistanceAlongTrip, 10)
 }

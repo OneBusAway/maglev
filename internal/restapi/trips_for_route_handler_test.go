@@ -3157,9 +3157,11 @@ func TestTripsForRouteHandler_ShapeLookupFailureDegradesGracefully(t *testing.T)
 	require.NotNil(t, model.Data.List[0].Schedule)
 	require.Len(t, model.Data.List[0].Schedule.StopTimes, 2)
 
-	for _, stopTime := range model.Data.List[0].Schedule.StopTimes {
-		assert.Zero(t, stopTime.DistanceAlongTrip)
-	}
+	// A failed shape lookup leaves the trip with no usable shape, which is the
+	// case Java's StopTimeEntriesFactory handles by falling back to straight-line
+	// stop-to-stop distances rather than reporting zero for every stop.
+	assert.Zero(t, model.Data.List[0].Schedule.StopTimes[0].DistanceAlongTrip)
+	assert.Greater(t, model.Data.List[0].Schedule.StopTimes[1].DistanceAlongTrip, 0.0)
 
 	assert.Contains(
 		t,
