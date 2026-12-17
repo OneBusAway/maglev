@@ -210,6 +210,19 @@ CREATE TABLE
     ) STRICT;
 
 -- migrate
+-- Each agency's coverage area: the center and span of the stops its routes serve, rounded
+-- to seven decimals. Rebuilt on every import in the import transaction, so the API reads the
+-- bounds of the feed it serves instead of aggregating stop_times while serving a request.
+CREATE TABLE
+    IF NOT EXISTS agency_region_bounds (
+        agency_id TEXT PRIMARY KEY,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        lat_span REAL NOT NULL,
+        lon_span REAL NOT NULL
+    ) STRICT;
+
+-- migrate
 CREATE VIRTUAL TABLE IF NOT EXISTS stops_rtree USING rtree (
     id, -- Integer primary key for the R*Tree
     min_lat,

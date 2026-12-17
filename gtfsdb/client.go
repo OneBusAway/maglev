@@ -66,6 +66,14 @@ func NewClient(config Config) (*Client, error) {
 		return nil, fmt.Errorf("unable to backfill stop agency index: %w", err)
 	}
 
+	// Coverage and outOfRange read these bounds with no fallback, so an empty table would
+	// report every agency at 0,0 and no search as out of range. It is derived from served
+	// stops, so it runs after the stop route index is backfilled.
+	if err := client.backfillAgencyRegionBounds(context.Background()); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("unable to backfill agency region bounds: %w", err)
+	}
+
 	return client, nil
 }
 

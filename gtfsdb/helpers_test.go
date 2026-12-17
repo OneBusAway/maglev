@@ -314,6 +314,9 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
         route_id TEXT NOT NULL,
         PRIMARY KEY (stop_id, route_id)
     );
+    CREATE TABLE IF NOT EXISTS agency_region_bounds (
+        agency_id TEXT PRIMARY KEY
+    );
     CREATE TABLE IF NOT EXISTS routes (
         id TEXT PRIMARY KEY
     );
@@ -761,6 +764,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Do not overwrite hashes for existing versions.
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+		2: "f9510d9ffdd3216a6a7e7c25cb417717a7cbf4013c55b11397903d71a35c4f15",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

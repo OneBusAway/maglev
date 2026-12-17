@@ -42,6 +42,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearAgenciesStmt, err = db.PrepareContext(ctx, clearAgencies); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearAgencies: %w", err)
 	}
+	if q.clearAgencyRegionBoundsStmt, err = db.PrepareContext(ctx, clearAgencyRegionBounds); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearAgencyRegionBounds: %w", err)
+	}
 	if q.clearBlockLayoversStmt, err = db.PrepareContext(ctx, clearBlockLayovers); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearBlockLayovers: %w", err)
 	}
@@ -95,6 +98,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createAgencyStmt, err = db.PrepareContext(ctx, createAgency); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateAgency: %w", err)
+	}
+	if q.createAgencyRegionBoundsStmt, err = db.PrepareContext(ctx, createAgencyRegionBounds); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateAgencyRegionBounds: %w", err)
 	}
 	if q.createBlockLayoverStmt, err = db.PrepareContext(ctx, createBlockLayover); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateBlockLayover: %w", err)
@@ -390,6 +396,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listAgencyIdsStmt, err = db.PrepareContext(ctx, listAgencyIds); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAgencyIds: %w", err)
 	}
+	if q.listAgencyRegionBoundsStmt, err = db.PrepareContext(ctx, listAgencyRegionBounds); err != nil {
+		return nil, fmt.Errorf("error preparing query ListAgencyRegionBounds: %w", err)
+	}
 	if q.listRoutesStmt, err = db.PrepareContext(ctx, listRoutes); err != nil {
 		return nil, fmt.Errorf("error preparing query ListRoutes: %w", err)
 	}
@@ -450,6 +459,11 @@ func (q *Queries) Close() error {
 	if q.clearAgenciesStmt != nil {
 		if cerr := q.clearAgenciesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearAgenciesStmt: %w", cerr)
+		}
+	}
+	if q.clearAgencyRegionBoundsStmt != nil {
+		if cerr := q.clearAgencyRegionBoundsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearAgencyRegionBoundsStmt: %w", cerr)
 		}
 	}
 	if q.clearBlockLayoversStmt != nil {
@@ -540,6 +554,11 @@ func (q *Queries) Close() error {
 	if q.createAgencyStmt != nil {
 		if cerr := q.createAgencyStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createAgencyStmt: %w", cerr)
+		}
+	}
+	if q.createAgencyRegionBoundsStmt != nil {
+		if cerr := q.createAgencyRegionBoundsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createAgencyRegionBoundsStmt: %w", cerr)
 		}
 	}
 	if q.createBlockLayoverStmt != nil {
@@ -1032,6 +1051,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listAgencyIdsStmt: %w", cerr)
 		}
 	}
+	if q.listAgencyRegionBoundsStmt != nil {
+		if cerr := q.listAgencyRegionBoundsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listAgencyRegionBoundsStmt: %w", cerr)
+		}
+	}
 	if q.listRoutesStmt != nil {
 		if cerr := q.listRoutesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listRoutesStmt: %w", cerr)
@@ -1122,6 +1146,7 @@ type Queries struct {
 	buildStopRoutesStmt                       *sql.Stmt
 	bulkUpdateTripTimeBoundsStmt              *sql.Stmt
 	clearAgenciesStmt                         *sql.Stmt
+	clearAgencyRegionBoundsStmt               *sql.Stmt
 	clearBlockLayoversStmt                    *sql.Stmt
 	clearBlockTripEntriesStmt                 *sql.Stmt
 	clearBlockTripIndicesStmt                 *sql.Stmt
@@ -1140,6 +1165,7 @@ type Queries struct {
 	countStopsStmt                            *sql.Stmt
 	countTripsStmt                            *sql.Stmt
 	createAgencyStmt                          *sql.Stmt
+	createAgencyRegionBoundsStmt              *sql.Stmt
 	createBlockLayoverStmt                    *sql.Stmt
 	createBlockTripEntryStmt                  *sql.Stmt
 	createBlockTripIndexStmt                  *sql.Stmt
@@ -1238,6 +1264,7 @@ type Queries struct {
 	getTripsForRouteInActiveServiceIDsStmt    *sql.Stmt
 	listAgenciesStmt                          *sql.Stmt
 	listAgencyIdsStmt                         *sql.Stmt
+	listAgencyRegionBoundsStmt                *sql.Stmt
 	listRoutesStmt                            *sql.Stmt
 	listStopsStmt                             *sql.Stmt
 	listTripsStmt                             *sql.Stmt
@@ -1259,6 +1286,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		buildStopRoutesStmt:                       q.buildStopRoutesStmt,
 		bulkUpdateTripTimeBoundsStmt:              q.bulkUpdateTripTimeBoundsStmt,
 		clearAgenciesStmt:                         q.clearAgenciesStmt,
+		clearAgencyRegionBoundsStmt:               q.clearAgencyRegionBoundsStmt,
 		clearBlockLayoversStmt:                    q.clearBlockLayoversStmt,
 		clearBlockTripEntriesStmt:                 q.clearBlockTripEntriesStmt,
 		clearBlockTripIndicesStmt:                 q.clearBlockTripIndicesStmt,
@@ -1277,6 +1305,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		countStopsStmt:                            q.countStopsStmt,
 		countTripsStmt:                            q.countTripsStmt,
 		createAgencyStmt:                          q.createAgencyStmt,
+		createAgencyRegionBoundsStmt:              q.createAgencyRegionBoundsStmt,
 		createBlockLayoverStmt:                    q.createBlockLayoverStmt,
 		createBlockTripEntryStmt:                  q.createBlockTripEntryStmt,
 		createBlockTripIndexStmt:                  q.createBlockTripIndexStmt,
@@ -1375,6 +1404,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getTripsForRouteInActiveServiceIDsStmt:    q.getTripsForRouteInActiveServiceIDsStmt,
 		listAgenciesStmt:                          q.listAgenciesStmt,
 		listAgencyIdsStmt:                         q.listAgencyIdsStmt,
+		listAgencyRegionBoundsStmt:                q.listAgencyRegionBoundsStmt,
 		listRoutesStmt:                            q.listRoutesStmt,
 		listStopsStmt:                             q.listStopsStmt,
 		listTripsStmt:                             q.listTripsStmt,

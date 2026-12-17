@@ -87,6 +87,17 @@ func (q *Queries) ClearAgencies(ctx context.Context) error {
 	return err
 }
 
+const clearAgencyRegionBounds = `-- name: ClearAgencyRegionBounds :exec
+DELETE FROM agency_region_bounds
+WHERE
+    TRUE
+`
+
+func (q *Queries) ClearAgencyRegionBounds(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearAgencyRegionBoundsStmt, clearAgencyRegionBounds)
+	return err
+}
+
 const clearBlockLayovers = `-- name: ClearBlockLayovers :exec
 DELETE FROM block_layover
 `
@@ -302,6 +313,32 @@ func (q *Queries) CreateAgency(ctx context.Context, arg CreateAgencyParams) (Age
 		&i.Email,
 	)
 	return i, err
+}
+
+const createAgencyRegionBounds = `-- name: CreateAgencyRegionBounds :exec
+INSERT INTO
+    agency_region_bounds (agency_id, lat, lon, lat_span, lon_span)
+VALUES
+    (?, ?, ?, ?, ?)
+`
+
+type CreateAgencyRegionBoundsParams struct {
+	AgencyID string
+	Lat      float64
+	Lon      float64
+	LatSpan  float64
+	LonSpan  float64
+}
+
+func (q *Queries) CreateAgencyRegionBounds(ctx context.Context, arg CreateAgencyRegionBoundsParams) error {
+	_, err := q.exec(ctx, q.createAgencyRegionBoundsStmt, createAgencyRegionBounds,
+		arg.AgencyID,
+		arg.Lat,
+		arg.Lon,
+		arg.LatSpan,
+		arg.LonSpan,
+	)
+	return err
 }
 
 const createBlockLayover = `-- name: CreateBlockLayover :exec
@@ -5483,6 +5520,48 @@ func (q *Queries) ListAgencyIds(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgencyRegionBounds = `-- name: ListAgencyRegionBounds :many
+SELECT
+    agency_id,
+    lat,
+    lon,
+    lat_span,
+    lon_span
+FROM
+    agency_region_bounds
+ORDER BY
+    agency_id
+`
+
+func (q *Queries) ListAgencyRegionBounds(ctx context.Context) ([]AgencyRegionBound, error) {
+	rows, err := q.query(ctx, q.listAgencyRegionBoundsStmt, listAgencyRegionBounds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgencyRegionBound
+	for rows.Next() {
+		var i AgencyRegionBound
+		if err := rows.Scan(
+			&i.AgencyID,
+			&i.Lat,
+			&i.Lon,
+			&i.LatSpan,
+			&i.LonSpan,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

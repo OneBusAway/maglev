@@ -166,7 +166,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -607,6 +607,13 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	}
 	logging.LogOperation(logger, "stop_indexes_built")
 
+	logging.LogOperation(logger, "building_agency_region_bounds")
+	if err := buildAgencyRegionBounds(ctx, qtx); err != nil {
+		logging.LogError(logger, "Unable to build agency region bounds", err)
+		return false, err
+	}
+	logging.LogOperation(logger, "agency_region_bounds_built")
+
 	logging.LogOperation(logger, "building_block_layover_index")
 	if err := c.buildBlockLayoverIndex(ctx, allTripEnds, tx); err != nil {
 		logging.LogError(logger, "Unable to build block layover index", err)
@@ -788,6 +795,9 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
+	if err := q.ClearAgencyRegionBounds(ctx); err != nil {
+		return fmt.Errorf("error clearing agency_region_bounds: %w", err)
+	}
 	if err := q.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing stop_agencies: %w", err)
 	}
