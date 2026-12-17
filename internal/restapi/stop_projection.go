@@ -219,12 +219,19 @@ func (matcher *stopProjectionMatcher) closestInBounds(stop stopProjectionGeometr
 	return best, best.cost <= radius
 }
 
+// Search radii, in metres, that closestStopProjection tries before scanning
+// the whole shape. tightenWithEarliestNearStops reuses them as its slacks.
+const (
+	nearStopRadius = 50
+	farStopRadius  = 500
+)
+
 func (matcher *stopProjectionMatcher) closestStopProjection(stop stopProjectionGeometry) stopProjection {
-	if best, ok := matcher.closestInBounds(stop, 50); ok {
+	if best, ok := matcher.closestInBounds(stop, nearStopRadius); ok {
 		return best
 	}
 	if len(matcher.boxes) > 0 {
-		if best, ok := matcher.closestInBounds(stop, 500); ok {
+		if best, ok := matcher.closestInBounds(stop, farStopRadius); ok {
 			return best
 		}
 	}
@@ -433,8 +440,9 @@ func updateStopPrefixes(best []int, assignments []stopAssignment, groups []stopG
 
 // earliestNearStopSlacks are the distances, in metres, by which a stop may
 // sit further from the shape than its independent minimum and still take an
-// earlier position in tightenWithEarliestNearStops.
-var earliestNearStopSlacks = [...]float64{50, 500}
+// earlier position in tightenWithEarliestNearStops. They are the same radii
+// closestStopProjection searches.
+var earliestNearStopSlacks = [...]float64{nearStopRadius, farStopRadius}
 
 // tightenWithEarliestNearStops tries ordered assignments that place each stop
 // at its earliest position ahead within a slack of its independent minimum.
@@ -487,10 +495,8 @@ func (matcher *stopProjectionMatcher) closestProjectionAfter(stop stopProjection
 			continue
 		}
 		segment := stop.segment(shape[i], shape[i+1])
+		// The loop starts at the segment containing minPosition, so ratio <= 1.
 		ratio := max(segment.closestRatio(), (minPosition-cumulative[i])/length)
-		if ratio > 1 {
-			continue
-		}
 		if cost := segment.cost(ratio); cost < bestCost {
 			best, bestCost = cumulative[i]+ratio*length, cost
 		}
