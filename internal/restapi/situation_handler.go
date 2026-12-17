@@ -17,13 +17,23 @@ func (api *RestAPI) situationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	alert, found := findSituationAlert(api.GtfsManager.Alerts(), api.GtfsManager.FirstStaticAgencyID(), utils.FormCombinedID(agencyID, codeID))
+	// Every alert's published id is compared, so resolve the prefix for all of
+	// them before the search rather than reporting a miss after a failed read.
+	alerts := api.GtfsManager.Alerts()
+	fallback := api.newSituationAgencyFallback()
+	firstStaticAgencyID := fallback.forAlerts(r.Context(), alerts)
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
+
+	alert, found := findSituationAlert(alerts, firstStaticAgencyID, utils.FormCombinedID(agencyID, codeID))
 	if !found {
 		api.sendNotFound(w, r)
 		return
 	}
 
-	refs := situationRefsFromAlerts([]internalgtfs.FeedAlert{alert}, api.GtfsManager.FirstStaticAgencyID())
+	refs := situationRefsFromAlerts([]internalgtfs.FeedAlert{alert}, firstStaticAgencyID)
 	situations := api.situationReferences(r.Context(), refs)
 	api.sendResponse(w, r, models.NewEntryResponse(situations[0], *models.NewEmptyReferences(), api.Clock))
 }

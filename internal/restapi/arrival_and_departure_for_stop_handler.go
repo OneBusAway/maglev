@@ -344,7 +344,8 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// carry a wall-clock time portion) for all schedule math — matches Java's
 	// BlockInstance contract ("midnight time relative to stop times"; see
 	// BlockInstance.java:69-72) and the plural handler's convention.
-	status, statusExtras, statusErr := api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, freqMap)
+	fallback := api.newSituationAgencyFallback()
+	status, statusExtras, statusErr := api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, freqMap, fallback)
 	if statusErr != nil {
 		reqLogger.Warn("BuildTripStatus failed",
 			"tripID", tripID, "error", statusErr)
@@ -395,7 +396,11 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 	// Composites go on the arrival only. TripStatus.SituationIDs stays the
 	// vehicle-journey set BuildTripStatus stored.
-	mergedSituations := api.appendStopScopedSituationRefs(statusExtras.situations, tripID, route.ID, stopCode)
+	mergedSituations := api.appendStopScopedSituationRefs(ctx, statusExtras.situations, tripID, route.ID, stopCode, fallback)
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	situationIDs := situationIDsFromRefs(mergedSituations)
 
 	var occupancyStatus string

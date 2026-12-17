@@ -222,7 +222,7 @@ func TestTripSituationRefsAgencyFallback(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			refs := api.tripSituationRefs(ctx, tripID, tripsByID, tt.routeAgencyMap)
+			refs := api.tripSituationRefs(ctx, tripID, tripsByID, tt.routeAgencyMap, api.newSituationAgencyFallback())
 
 			assert.Contains(t, situationIDsFromRefs(refs), wantSituationID,
 				"the situation ID must carry the agency prefix on both paths")

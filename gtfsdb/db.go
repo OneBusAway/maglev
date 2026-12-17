@@ -213,6 +213,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getFeedEndDateStmt, err = db.PrepareContext(ctx, getFeedEndDate); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFeedEndDate: %w", err)
 	}
+	if q.getFirstAgencyIDStmt, err = db.PrepareContext(ctx, getFirstAgencyID); err != nil {
+		return nil, fmt.Errorf("error preparing query GetFirstAgencyID: %w", err)
+	}
 	if q.getFirstStopDepartureTimesForTripsStmt, err = db.PrepareContext(ctx, getFirstStopDepartureTimesForTrips); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFirstStopDepartureTimesForTrips: %w", err)
 	}
@@ -737,6 +740,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getFeedEndDateStmt: %w", cerr)
 		}
 	}
+	if q.getFirstAgencyIDStmt != nil {
+		if cerr := q.getFirstAgencyIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getFirstAgencyIDStmt: %w", cerr)
+		}
+	}
 	if q.getFirstStopDepartureTimesForTripsStmt != nil {
 		if cerr := q.getFirstStopDepartureTimesForTripsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getFirstStopDepartureTimesForTripsStmt: %w", cerr)
@@ -1179,6 +1187,7 @@ type Queries struct {
 	getCalendarByServiceIDStmt                *sql.Stmt
 	getCalendarDateExceptionsForServiceIDStmt *sql.Stmt
 	getFeedEndDateStmt                        *sql.Stmt
+	getFirstAgencyIDStmt                      *sql.Stmt
 	getFirstStopDepartureTimesForTripsStmt    *sql.Stmt
 	getFirstStopOfNextTripInBlockStmt         *sql.Stmt
 	getFrequenciesForTripStmt                 *sql.Stmt
@@ -1316,6 +1325,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getCalendarByServiceIDStmt:                q.getCalendarByServiceIDStmt,
 		getCalendarDateExceptionsForServiceIDStmt: q.getCalendarDateExceptionsForServiceIDStmt,
 		getFeedEndDateStmt:                        q.getFeedEndDateStmt,
+		getFirstAgencyIDStmt:                      q.getFirstAgencyIDStmt,
 		getFirstStopDepartureTimesForTripsStmt:    q.getFirstStopDepartureTimesForTripsStmt,
 		getFirstStopOfNextTripInBlockStmt:         q.getFirstStopOfNextTripInBlockStmt,
 		getFrequenciesForTripStmt:                 q.getFrequenciesForTripStmt,

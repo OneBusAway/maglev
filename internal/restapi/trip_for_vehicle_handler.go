@@ -97,12 +97,13 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
+	fallback := api.newSituationAgencyFallback()
 	if params.IncludeStatus {
 		if vehicle == nil {
 			vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
 		}
 		var statusErr error
-		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap, fallback)
 		if statusErr != nil {
 			reqLogger.Warn("BuildTripStatus failed",
 				"tripID", tripID,
@@ -131,7 +132,11 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	// BuildTripStatus above was given this same tripID, so when the status was
 	// built its situations are this trip's and are reused here.
-	situationIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
+	situationIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {

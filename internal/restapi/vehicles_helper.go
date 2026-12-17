@@ -311,14 +311,14 @@ type tripRouteRef struct {
 // Interlining puts the vehicle on a trip other than the one it reports, and the
 // response still carries the nominal trip and its route, so alerts informed
 // about either trip belong on the entry.
-func (api *RestAPI) vehicleSituationRefs(ctx context.Context, active, nominal tripRouteRef, routeByID map[string]gtfsdb.Route) []situationRef {
+func (api *RestAPI) vehicleSituationRefs(ctx context.Context, active, nominal tripRouteRef, routeByID map[string]gtfsdb.Route, fallback *situationAgencyFallback) []situationRef {
 	refsFor := func(ref tripRouteRef) []situationRef {
 		route, indexed := routeByID[ref.routeID]
 		if !indexed {
-			return api.situationRefsForTrip(ctx, ref.tripID)
+			return api.situationRefsForTrip(ctx, ref.tripID, fallback)
 		}
 
-		return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(ref.tripID, ref.routeID, route.AgencyID), api.GtfsManager.FirstStaticAgencyID())
+		return fallback.refs(ctx, api.GtfsManager.GetAlertsByIDs(ref.tripID, ref.routeID, route.AgencyID))
 	}
 
 	refs := refsFor(active)
