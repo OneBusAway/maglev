@@ -212,7 +212,7 @@ func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
 		// ID here matches the key the results were sorted by.
 		agencyID := nulls.StringOrEmpty(s.AgencyID)
 
-		stopModels = append(stopModels, api.buildSearchStopModel(ctx, agencyID, stopFromSearchRow(s), routeIDs))
+		stopModels = append(stopModels, api.buildSearchStopModel(agencyID, stopFromSearchRow(s), routeIDs))
 		keptStopsSet[s.ID] = true
 
 		if parentID := nulls.StringOrEmpty(s.ParentStation); parentID != "" {
@@ -284,8 +284,8 @@ func stopFromSearchRow(row gtfsdb.SearchStopsByNameRow) gtfsdb.Stop {
 }
 
 // buildSearchStopModel builds a stop model for a search result.
-func (api *RestAPI) buildSearchStopModel(ctx context.Context, agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
-	return api.buildStopModel(ctx, agencyID, stop, combinedRouteIDs)
+func (api *RestAPI) buildSearchStopModel(agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
+	return api.buildStopModel(agencyID, stop, combinedRouteIDs)
 }
 
 // buildSearchParentStationReferences resolves parent stations into references, emitting one

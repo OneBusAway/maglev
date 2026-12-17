@@ -241,7 +241,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 			Code:           nulls.StringOrEmpty(stop.Code),
 			Lat:            stop.Lat,
 			Lon:            stop.Lon,
-			Direction:      api.DirectionCalculator.CalculateStopDirection(ctx, stop.ID, stop.Direction),
+			Direction:      nulls.StringOrEmpty(stop.Direction),
 			RouteIDs:       []string{},
 			StaticRouteIDs: []string{},
 		})
