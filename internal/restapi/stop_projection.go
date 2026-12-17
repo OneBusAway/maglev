@@ -219,12 +219,19 @@ func (matcher *stopProjectionMatcher) closestInBounds(stop stopProjectionGeometr
 	return best, best.cost <= radius
 }
 
+// Search radii, in metres, that closestStopProjection tries before scanning
+// the whole shape. tightenWithEarliestNearStops reuses them as its slacks.
+const (
+	nearStopRadius = 50
+	farStopRadius  = 500
+)
+
 func (matcher *stopProjectionMatcher) closestStopProjection(stop stopProjectionGeometry) stopProjection {
-	if best, ok := matcher.closestInBounds(stop, 50); ok {
+	if best, ok := matcher.closestInBounds(stop, nearStopRadius); ok {
 		return best
 	}
 	if len(matcher.boxes) > 0 {
-		if best, ok := matcher.closestInBounds(stop, 500); ok {
+		if best, ok := matcher.closestInBounds(stop, farStopRadius); ok {
 			return best
 		}
 	}
@@ -373,6 +380,7 @@ func (matcher *stopProjectionMatcher) matchOrderedStops() {
 	for _, stop := range stops {
 		prefixError += max(0, matcher.projectionCostAtPosition(stop, matcher.positions[stop.index])-stop.nearest.cost)
 	}
+	prefixError = matcher.tightenWithEarliestNearStops(prefixError)
 	maxExcess := min(prefixError, forwardError, backwardError) + stopProjectionTolerance
 	search := newStopGroupSearch(stops, maxExcess)
 	assignments := []stopAssignment{{}}
@@ -428,6 +436,72 @@ func updateStopPrefixes(best []int, assignments []stopAssignment, groups []stopG
 		}
 	}
 	return assignments
+}
+
+// earliestNearStopSlacks are the distances, in metres, by which a stop may
+// sit further from the shape than its independent minimum and still take an
+// earlier position in tightenWithEarliestNearStops. They are the same radii
+// closestStopProjection searches.
+var earliestNearStopSlacks = [...]float64{nearStopRadius, farStopRadius}
+
+// tightenWithEarliestNearStops tries ordered assignments that place each stop
+// at its earliest position ahead within a slack of its independent minimum.
+// If one has less error than bound, its positions replace the current ones and
+// its error is returned; otherwise bound is returned unchanged.
+//
+// When a route's closing leg overlaps its opening leg, as on a loop, the first
+// stops' independent minima can lie at the end of the shape. Starting from
+// those minima, the other bounds force every later stop to the end too, and
+// the solver cannot prune. The earliest near position keeps the first stops on
+// the opening leg.
+func (matcher *stopProjectionMatcher) tightenWithEarliestNearStops(bound float64) float64 {
+	stops, cumulative := matcher.stops, matcher.cumulative
+	end := cumulative[len(cumulative)-1]
+	candidate := make([]float64, len(stops))
+	for _, slack := range earliestNearStopSlacks {
+		previous := cumulative[0]
+		var excess float64
+		for i, stop := range stops {
+			position, ok := matcher.firstMatchingProjection(stop.geometry, previous, end, stop.nearest.cost+slack)
+			if !ok {
+				position = matcher.closestProjectionAfter(stop.geometry, previous)
+			}
+			excess += max(0, matcher.projectionCostAtPosition(stop, position)-stop.nearest.cost)
+			if excess >= bound {
+				break
+			}
+			candidate[i] = position
+			previous = position
+		}
+		if excess < bound {
+			bound = excess
+			for i, stop := range stops {
+				matcher.positions[stop.index] = candidate[i]
+			}
+		}
+	}
+	return bound
+}
+
+// closestProjectionAfter returns the position at or after minPosition that is
+// closest to the stop.
+func (matcher *stopProjectionMatcher) closestProjectionAfter(stop stopProjectionGeometry, minPosition float64) float64 {
+	shape, cumulative := matcher.shape, matcher.cumulative
+	start, _ := slices.BinarySearch(cumulative, minPosition)
+	best, bestCost := minPosition, math.Inf(1)
+	for i := max(0, start-1); i < len(shape)-1; i++ {
+		length := cumulative[i+1] - cumulative[i]
+		if length == 0 {
+			continue
+		}
+		segment := stop.segment(shape[i], shape[i+1])
+		// The loop starts at the segment containing minPosition, so ratio <= 1.
+		ratio := max(segment.closestRatio(), (minPosition-cumulative[i])/length)
+		if cost := segment.cost(ratio); cost < bestCost {
+			best, bestCost = cumulative[i]+ratio*length, cost
+		}
+	}
+	return best
 }
 
 // Upper bounds from clamping independent minima forward and backward limit
