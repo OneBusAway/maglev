@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/metrics"
@@ -162,40 +164,55 @@ func TestReloadStaticSkipIfImportedError(t *testing.T) {
 	assert.False(t, changed)
 }
 
-// TestReloadStaticPreservesRegionBoundsOnQueryError checks that when
-// GetStopBoundsPerAgency fails during a reload, the previously computed region
-// bounds are preserved instead of being overwritten with nil.
-func TestReloadStaticPreservesRegionBoundsOnQueryError(t *testing.T) {
-	manager := initManagerWithFileDB(t)
-
-	initialBounds := manager.GetRegionBounds()
-	require.NotEmpty(t, initialBounds)
-	farAway := &LocationParams{Lat: 0, Lon: 0, Radius: 1000}
-	require.True(t, manager.CheckIfOutOfBounds(farAway))
-
-	_, err := manager.GtfsDB.DB.Exec(`DROP TABLE stop_times`)
+// TestRegionBoundsFollowAnotherProcessImport checks that a manager reports the
+// bounds of the feed its database holds, even when another process imported that
+// feed and this manager never reloaded.
+func TestRegionBoundsFollowAnotherProcessImport(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "gtfs.db")
+	reader, err := InitGTFSManager(ctx, Config{
+		GtfsURL:      models.GetFixturePath(t, "raba.zip"),
+		GTFSDataPath: dbPath,
+		Env:          appconf.Development,
+	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Shutdown(context.Background()) })
 
-	changed, err := manager.ReloadStatic(context.Background())
+	rabaBounds, err := reader.GetRegionBounds(ctx)
 	require.NoError(t, err)
-	assert.False(t, changed)
-	assert.Equal(t, initialBounds, manager.GetRegionBounds())
-	assert.True(t, manager.CheckIfOutOfBounds(farAway))
-}
-
-// TestReloadStaticClearsRegionBoundsWhenStopsEmpty checks that when the query
-// succeeds with zero stop bounds (no error), regionBounds is updated to nil.
-func TestReloadStaticClearsRegionBoundsWhenStopsEmpty(t *testing.T) {
-	manager := initManagerWithFileDB(t)
-	require.NotEmpty(t, manager.GetRegionBounds())
-
-	_, err := manager.GtfsDB.DB.Exec(`DELETE FROM stop_times`)
+	require.NotEmpty(t, rabaBounds)
+	inRaba := &LocationParams{Lat: 40.5865, Lon: -122.3917, Radius: 1000}
+	outOfRange, err := reader.CheckIfOutOfBounds(ctx, inRaba)
 	require.NoError(t, err)
+	require.False(t, outOfRange, "a Redding location is inside RABA's bounds")
 
-	changed, err := manager.ReloadStatic(context.Background())
+	// The importer is a separate client on the same database, as an import job
+	// or another API instance would be.
+	importer, err := gtfsdb.NewClient(gtfsdb.Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
-	assert.False(t, changed)
-	assert.Nil(t, manager.GetRegionBounds())
+	t.Cleanup(func() { _ = importer.Close() })
+	feed, err := os.ReadFile(models.GetFixturePath(t, "gtfs.zip"))
+	require.NoError(t, err)
+	parsed, err := gtfsdb.ParseGtfsData(feed, "other-feed")
+	require.NoError(t, err)
+	changed, err := importer.StoreGtfsData(ctx, parsed)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	want, err := importer.Queries.ListAgencyRegionBounds(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, want)
+	got, err := reader.GetRegionBounds(ctx)
+	require.NoError(t, err)
+	assert.NotEqual(t, rabaBounds, got)
+	require.Len(t, got, len(want))
+	for _, row := range want {
+		assert.Equal(t, RegionBounds{Lat: row.Lat, Lon: row.Lon, LatSpan: row.LatSpan, LonSpan: row.LonSpan}, got[row.AgencyID])
+	}
+
+	outOfRange, err = reader.CheckIfOutOfBounds(ctx, inRaba)
+	require.NoError(t, err)
+	assert.True(t, outOfRange, "Redding is outside the new feed's bounds")
 }
 
 // TestLogFeedExpiryClassifiesFractionalDayExpiry checks that logFeedExpiry

@@ -37,8 +37,9 @@ func TestTripsForLocationQueryBudget(t *testing.T) {
 		query      string
 		maxQueries int64
 	}{
-		{name: "schedule only", query: "&includeSchedule=true", maxQueries: 46},
-		{name: "status and schedule", query: "&includeStatus=true&includeSchedule=true", maxQueries: 54},
+		// Each budget includes the one read of agency_region_bounds for outOfRange.
+		{name: "schedule only", query: "&includeSchedule=true", maxQueries: 47},
+		{name: "status and schedule", query: "&includeStatus=true&includeSchedule=true", maxQueries: 55},
 	}
 
 	for _, tt := range tests {
