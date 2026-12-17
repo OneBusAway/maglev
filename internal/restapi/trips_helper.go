@@ -69,6 +69,16 @@ type tripStatusInput struct {
 	fallback *situationAgencyFallback
 }
 
+// tripStatusShared holds the state one request shares across every trip status
+// it builds.
+type tripStatusShared struct {
+	// freqMap supplies batch-fetched frequency rows, avoiding a per-call query.
+	// Nil makes each status query its own.
+	freqMap map[string][]gtfsdb.Frequency
+	// fallback resolves the situation ID prefix of the trips' alerts.
+	fallback *situationAgencyFallback
+}
+
 // preparedTripStatus holds the vehicle record and deviation used for both
 // arrival predictions and the finished trip status.
 type preparedTripStatus struct {
@@ -96,15 +106,14 @@ type preparedTripStatus struct {
 // the amplification matters for the plural arrivals-and-departures endpoint
 // which is called per-arrival-row across wide time windows.
 //
-// freqMap supplies batch-fetched frequency rows, avoiding a per-call query.
+// shared carries the request's batch-fetched frequencies and situation fallback.
 func (api *RestAPI) BuildTripStatus(
 	ctx context.Context,
 	agencyID, tripID string,
 	vehicle *gtfs.Vehicle,
 	serviceDate time.Time,
 	currentTime time.Time,
-	freqMap map[string][]gtfsdb.Frequency,
-	fallback *situationAgencyFallback,
+	shared tripStatusShared,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	if vehicle == nil {
 		vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
@@ -114,7 +123,7 @@ func (api *RestAPI) BuildTripStatus(
 			vehicle = checked
 		}
 	}
-	return api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap, fallback)
+	return api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, shared)
 }
 
 // buildTripStatusForVehicle builds status from the caller's vehicle selection
@@ -125,13 +134,12 @@ func (api *RestAPI) buildTripStatusForVehicle(
 	vehicle *gtfs.Vehicle,
 	serviceDate time.Time,
 	currentTime time.Time,
-	freqMap map[string][]gtfsdb.Frequency,
-	fallback *situationAgencyFallback,
+	shared tripStatusShared,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	prepared := api.prepareTripStatus(ctx, tripStatusInput{
 		agencyID: agencyID, tripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
-		fallback: fallback,
-	}, freqMap)
+		fallback: shared.fallback,
+	}, shared.freqMap)
 	return api.completeTripStatus(ctx, prepared)
 }
 

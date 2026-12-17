@@ -345,7 +345,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// BlockInstance contract ("midnight time relative to stop times"; see
 	// BlockInstance.java:69-72) and the plural handler's convention.
 	fallback := api.newSituationAgencyFallback()
-	status, statusExtras, statusErr := api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, freqMap, fallback)
+	status, statusExtras, statusErr := api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 	if statusErr != nil {
 		reqLogger.Warn("BuildTripStatus failed",
 			"tripID", tripID, "error", statusErr)

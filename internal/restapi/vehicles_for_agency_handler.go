@@ -398,7 +398,7 @@ func (api *RestAPI) fillTripStatusFromSharedBuilder(
 	freqMap map[string][]gtfsdb.Frequency,
 	fallback *situationAgencyFallback,
 ) {
-	built, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap, fallback)
+	built, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 	if err != nil || built == nil {
 		logging.ForComponent(ctx, "http_server").Warn("BuildTripStatus failed, leaving tripStatus spec fields unset",
 			"tripID", tripID, "error", err)
