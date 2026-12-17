@@ -223,7 +223,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 			return nil, ctx.Err()
 		}
 
-		direction := api.DirectionCalculator.CalculateStopDirection(ctx, stop.ID, stop.Direction)
+		direction := nulls.StringOrEmpty(stop.Direction)
 
 		routeIdsString := routesMap[stop.ID]
 		if routeIdsString == nil {
