@@ -1524,6 +1524,29 @@ FROM
 GROUP BY
     r.agency_id;
 
+-- name: ClearAgencyRegionBounds :exec
+DELETE FROM agency_region_bounds
+WHERE
+    TRUE;
+
+-- name: CreateAgencyRegionBounds :exec
+INSERT INTO
+    agency_region_bounds (agency_id, lat, lon, lat_span, lon_span)
+VALUES
+    (?, ?, ?, ?, ?);
+
+-- name: ListAgencyRegionBounds :many
+SELECT
+    agency_id,
+    lat,
+    lon,
+    lat_span,
+    lon_span
+FROM
+    agency_region_bounds
+ORDER BY
+    agency_id;
+
 -- name: BackfillTripsBlockID :exec
 UPDATE trips SET block_id = NULL WHERE block_id = '';
 
