@@ -3,6 +3,7 @@ package restapi
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -23,7 +24,9 @@ func TestStopDirection_ServesStoredUnknownWithoutRecomputing(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("stop", func(t *testing.T) {
-		_, model := callAPIHandler[StopEntryResponse](t, api, stopURL(testdata.Stop4062.ID))
+		resp, model := callAPIHandler[StopEntryResponse](t, api, stopURL(testdata.Stop4062.ID))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, testdata.Stop4062.ID, model.Data.Entry.ID)
 		assert.Equal(t, "", model.Data.Entry.Direction)
 	})
 
