@@ -2255,37 +2255,36 @@ func TestRepeatedVisitsUseEarlierEquivalentPass(t *testing.T) {
 func TestPositionAndOrientationAtDistance_DuplicatePoints(t *testing.T) {
 	tests := []struct {
 		name                string
-		lat, lon, dis       float64
+		dis                 float64
 		shape               []gtfs.ShapePoint
 		expected            float64
 		cumulativeDistances []float64
 	}{
 		{
 			name: "Duplicates and non duplicates",
-			lat:  40.5,
-			lon:  -122.0,
-			dis:  50,
+			dis:  0,
 			shape: []gtfs.ShapePoint{
 				{Latitude: 40.0, Longitude: -122.0},
 				{Latitude: 40.0, Longitude: -122.0},
 				{Latitude: 41.0, Longitude: -122.0},
 			},
 			cumulativeDistances: []float64{
-				0, 0, 100,
+				0,
+				0,
+				100,
 			},
 			expected: 90.0,
 		},
 		{
 			name: "Duplicates only",
-			lat:  40.0,
-			lon:  -122.0,
-			dis:  50,
+			dis:  0,
 			shape: []gtfs.ShapePoint{
 				{Latitude: 40.0, Longitude: -122.0},
 				{Latitude: 40.0, Longitude: -122.0},
 			},
 			cumulativeDistances: []float64{
-				100, 100,
+				0,
+				0,
 			},
 			expected: -1,
 		},
