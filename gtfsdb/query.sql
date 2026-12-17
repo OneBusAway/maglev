@@ -32,6 +32,16 @@ FROM
 ORDER BY
     id;
 
+-- name: GetFirstAgencyID :one
+SELECT
+    id
+FROM
+    agencies
+ORDER BY
+    id
+LIMIT
+    1;
+
 -- name: CreateAgency :one
 INSERT
 OR REPLACE INTO agencies (

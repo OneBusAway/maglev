@@ -295,6 +295,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	var schedule *models.Schedule
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
+	fallback := api.newSituationAgencyFallback()
 	statusFreqMap := map[string][]gtfsdb.Frequency{trip.ID: freqRows}
 
 	if params.IncludeStatus {
@@ -306,7 +307,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var statusErr error
-		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, statusFreqMap)
+		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, statusFreqMap, fallback)
 		if statusErr != nil {
 			api.serverErrorResponse(w, r, statusErr)
 			return
@@ -346,7 +347,11 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	// trip is looked up by tripID and BuildTripStatus was given trip.ID, so when
 	// the status was built its situations are this trip's and are reused here.
-	situationsIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
+	situationsIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {

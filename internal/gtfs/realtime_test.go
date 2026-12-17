@@ -2171,30 +2171,26 @@ func TestAlertIndex_DeduplicatesByCombinedSituationID(t *testing.T) {
 	tripID := gtfs.TripID{ID: "shared-trip"}
 
 	tests := []struct {
-		name                string
-		firstFeedAgencyID   string
-		secondFeedAgencyID  string
-		firstStaticAgencyID string
-		want                int
+		name               string
+		firstFeedAgencyID  string
+		secondFeedAgencyID string
+		want               int
 	}{
 		{
-			name:                "different feed agencies retain both alerts",
-			firstFeedAgencyID:   "agency-a",
-			secondFeedAgencyID:  "agency-b",
-			firstStaticAgencyID: "static-agency",
-			want:                2,
+			name:               "different feed agencies retain both alerts",
+			firstFeedAgencyID:  "agency-a",
+			secondFeedAgencyID: "agency-b",
+			want:               2,
 		},
 		{
-			name:                "same feed agency deduplicates the alert",
-			firstFeedAgencyID:   "agency-a",
-			secondFeedAgencyID:  "agency-a",
-			firstStaticAgencyID: "static-agency",
-			want:                1,
+			name:               "same feed agency deduplicates the alert",
+			firstFeedAgencyID:  "agency-a",
+			secondFeedAgencyID: "agency-a",
+			want:               1,
 		},
 		{
-			name:                "feeds without agency IDs use the first static agency",
-			firstStaticAgencyID: "static-agency",
-			want:                1,
+			name: "feeds without agency IDs deduplicate the alert",
+			want: 1,
 		},
 	}
 
@@ -2219,7 +2215,6 @@ func TestAlertIndex_DeduplicatesByCombinedSituationID(t *testing.T) {
 			manager := &Manager{
 				realTimeMutex: sync.RWMutex{},
 				config:        Config{RTFeeds: feeds},
-				firstAgencyID: tt.firstStaticAgencyID,
 				feedAlerts: map[string][]gtfs.Alert{
 					"feed-0": {{
 						ID:               alertID,

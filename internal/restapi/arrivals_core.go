@@ -45,14 +45,18 @@ type arrivalsAccumulator struct {
 	stopIDs     map[string]bool
 	statusStops map[string]statusStopReference
 	situations  *situationCollector
+	// fallback resolves the situation ID prefix for every alert the request
+	// reports, on arrivals and on the entry alike.
+	fallback *situationAgencyFallback
 
 	// deviationSamples lets arrivals on the same block share the deviation
 	// samples the schedule-deviation fallback builds.
 	deviationSamples deviationSampleCache
 }
 
-func newArrivalsAccumulator() *arrivalsAccumulator {
+func newArrivalsAccumulator(fallback *situationAgencyFallback) *arrivalsAccumulator {
 	return &arrivalsAccumulator{
+		fallback:         fallback,
 		trips:            make(map[string]*gtfsdb.Trip),
 		routes:           make(map[string]*gtfsdb.Route),
 		stopIDs:          make(map[string]bool),
@@ -658,7 +662,7 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 		return result, err
 	}
 
-	if err := api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples); err != nil {
+	if err := api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples, acc.fallback); err != nil {
 		return result, err
 	}
 	result.Arrivals = slices.DeleteFunc(result.Arrivals, func(pending statusPendingArrival) bool {
@@ -672,7 +676,7 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 
 // applyLocationArrivalPredictions resolves fallback times before sorting so
 // maxCount ranks the same arrival times that the response will publish.
-func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrivals []statusPendingArrival, samples deviationSampleCache) error {
+func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrivals []statusPendingArrival, samples deviationSampleCache, fallback *situationAgencyFallback) error {
 	if len(api.GtfsManager.GetAllTripUpdates()) == 0 {
 		return nil
 	}
@@ -680,14 +684,14 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		api.applyLocationArrivalPrediction(ctx, &arrivals[i], samples)
+		api.applyLocationArrivalPrediction(ctx, &arrivals[i], samples, fallback)
 	}
 	return nil
 }
 
 // applyLocationArrivalPrediction fills one row's fallback prediction, or clears
 // a frequency row's prediction when its record is discarded.
-func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache) {
+func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache, fallback *situationAgencyFallback) {
 	// A frequency row takes its scheduled time from the prediction, so its
 	// record is checked even when the stop already has a predicted time.
 	if pending.arrival.Predicted && len(pending.input.freqMap[pending.input.stopTime.TripID]) == 0 {
@@ -697,7 +701,7 @@ func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending 
 	if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
 		return
 	}
-	prepared := api.prepareArrivalTripStatus(ctx, pending)
+	prepared := api.prepareArrivalTripStatus(ctx, pending, fallback)
 	pending.prepared = prepared
 	if prepared.extras.recordDiscarded {
 		clearPrediction(&pending.arrival)
@@ -729,13 +733,13 @@ func (api *RestAPI) finishArrivalTripStatus(ctx context.Context, arrivals []mode
 // addStopLevelArrivalAlerts records one alert set per searched stop. The
 // collector is the caller's: the location endpoint keeps stop alerts on the
 // entry, apart from the alerts the arrivals themselves carry.
-func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsdb.Stop, agencies *stopAgencyIndex, situations *situationCollector) error {
+func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsdb.Stop, agencies *stopAgencyIndex, situations *situationCollector, fallback *situationAgencyFallback) error {
 	for _, stop := range stops {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		agencyID := agencies.agencyIDFor(stop.ID)
-		situations.add(api.GtfsManager.GetAlertsForStop(stop.ID, agencyID), api.GtfsManager.FirstStaticAgencyID())
+		situations.addRefs(fallback.refs(ctx, api.GtfsManager.GetAlertsForStop(stop.ID, agencyID)))
 	}
 	return nil
 }
@@ -745,7 +749,7 @@ func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsd
 // separate columns: an agency id can contain an underscore, so the combined
 // agency_code form is not split back apart. Alerts are indexed by the bare
 // route id.
-func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []string, situations *situationCollector) error {
+func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []string, situations *situationCollector, fallback *situationAgencyFallback) error {
 	if len(stopCodes) == 0 {
 		return nil
 	}
@@ -762,7 +766,7 @@ func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []stri
 			continue
 		}
 		seen[key] = struct{}{}
-		situations.add(api.GtfsManager.GetAlertsForRoute(row.ID), api.GtfsManager.FirstStaticAgencyID())
+		situations.addRefs(fallback.refs(ctx, api.GtfsManager.GetAlertsForRoute(row.ID)))
 	}
 	return nil
 }
@@ -1533,7 +1537,7 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 	// the stop entry list is built from a separate collector (stop + serving
 	// routes), matching arrivals-and-departures-for-location.
 	in := pending.input
-	merged := api.appendStopScopedSituationRefs(statusExtras.situations, in.stopTime.TripID, in.route.ID, in.stopCode)
+	merged := api.appendStopScopedSituationRefs(ctx, statusExtras.situations, in.stopTime.TripID, in.route.ID, in.stopCode, acc.fallback)
 	arrival.SituationIDs = acc.situations.addRefs(merged)
 	return statusExtras
 }
@@ -1695,7 +1699,7 @@ func (api *RestAPI) combinedVehicleID(ctx context.Context, vehicle *gtfs.Vehicle
 	return responseVehicleID(agencyID, vehicle)
 }
 
-func (api *RestAPI) prepareArrivalTripStatus(ctx context.Context, pending *statusPendingArrival) *preparedTripStatus {
+func (api *RestAPI) prepareArrivalTripStatus(ctx context.Context, pending *statusPendingArrival, fallback *situationAgencyFallback) *preparedTripStatus {
 	in := pending.input
 	return api.prepareTripStatus(ctx, tripStatusInput{
 		agencyID:    in.route.AgencyID,
@@ -1703,6 +1707,7 @@ func (api *RestAPI) prepareArrivalTripStatus(ctx context.Context, pending *statu
 		vehicle:     pending.vehicle,
 		serviceDate: in.serviceDate.Midnight(in.location),
 		currentTime: in.queryTime,
+		fallback:    fallback,
 	}, in.freqMap)
 }
 
@@ -1723,7 +1728,7 @@ func (api *RestAPI) tripStatusForArrival(
 
 	prepared := pending.prepared
 	if prepared == nil {
-		prepared = api.prepareArrivalTripStatus(ctx, pending)
+		prepared = api.prepareArrivalTripStatus(ctx, pending, acc.fallback)
 	}
 	status, extras, err := api.completeTripStatus(ctx, prepared)
 	if err != nil {

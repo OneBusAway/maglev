@@ -242,7 +242,7 @@ func TestArrivalsAndDeparturesForStopHandlerExcludesReferences(t *testing.T) {
 	require.NotEmpty(t, withoutReferences.Data.Entry.ArrivalsAndDepartures,
 		"the entry must still be populated when references are suppressed")
 
-	wantSituationID := internalgtfs.SituationID(alertID, api.GtfsManager.FirstStaticAgencyID())
+	wantSituationID := internalgtfs.SituationID(alertID, mustFirstAgencyID(t, api))
 	require.Contains(t, withReferences.Data.Entry.SituationIDs, wantSituationID,
 		"the stop alert must give the entry a situation ID to compare")
 	require.NotEmpty(t, withReferences.Data.References.Situations,
@@ -2442,7 +2442,7 @@ func TestGetNearbyStopIDs_ReturnsQueryError(t *testing.T) {
 }
 
 func TestAddNearbyStopRefs_UnderscoreAgency(t *testing.T) {
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
 	// Stop IDs might contain underscores, or belong to agencies with underscores.
 	// Since bare stop IDs are passed directly without parsing, they are accurately preserved.
 	addNearbyStopRefs(acc, []string{"stop_1", "stop2"})
@@ -2493,7 +2493,7 @@ func TestGetNearbyStopIDs_UnderscoreAgencyKeepsBareIDs(t *testing.T) {
 	require.Equal(t, []string{"s2"}, bareIDs, "the bare IDs must be the real stop IDs, not re-split combined IDs")
 	assert.Equal(t, agencyID, agencies["s2"])
 
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
 	addNearbyStopRefs(acc, bareIDs)
 	require.True(t, acc.stopIDs["s2"], "the bare stop ID must reach the accumulator intact")
 
