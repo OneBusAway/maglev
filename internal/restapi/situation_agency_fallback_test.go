@@ -189,11 +189,15 @@ func TestSituationAgencyFallbackReadFailureFailsRequest(t *testing.T) {
 		{name: "trips-for-route", endpoint: "/api/where/trips-for-route/25_154.json?key=TEST"},
 		{name: "arrival-and-departure-for-stop", endpoint: fmt.Sprintf("/api/where/arrival-and-departure-for-stop/25_4062.json?key=TEST&tripId=25_%s&serviceDate=%d",
 			agencylessTripID, servicedate.Of(arrivalsTestClock).Midnight(arrivalsTestClock.Location()).UnixMilli())},
+		{name: "trip-for-vehicle", endpoint: "/api/where/trip-for-vehicle/25_agencyless-vehicle.json?key=TEST"},
+		{name: "vehicles-for-agency", endpoint: "/api/where/vehicles-for-agency/25.json?key=TEST"},
+		{name: "trips-for-location", endpoint: "/api/where/trips-for-location.json?key=TEST&lat=40.539367&lon=-122.34952&latSpan=0.5&lonSpan=0.5"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			api := createTestApiWithFeedAndClock(t, filepath.Join("../../testdata", "raba.zip"), clock.NewMockClock(arrivalsTestClock))
 			addAgencylessStopAlerts(api)
+			api.GtfsManager.MockAddVehicle("agencyless-vehicle", agencylessTripID, "154")
 			db := swapInFirstAgencyDB(t, api)
 			db.fail = true
 
@@ -242,4 +246,36 @@ func TestSituationAgencyFallbackSeesChangedFirstAgency(t *testing.T) {
 
 	resp, _ = callAPIHandler[models.ResponseModel](t, api, "/api/where/situation/25_agencyless-1.json?key=TEST")
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "the old prefix no longer names the alert")
+}
+
+// TestSituationReferencesUseStoredFallbackAgency checks that the reference block
+// qualifies an agencyless entity with the agency its ref was built with, even when
+// another ref of the response was built before the fallback was read and carries "".
+func TestSituationReferencesUseStoredFallbackAgency(t *testing.T) {
+	api := createTestApi(t)
+	explicit, route := "explicit", "missing-route"
+	withAgency := internalgtfs.FeedAlert{Alert: gtfs.Alert{ID: "with-agency", InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &explicit}}}}
+	withoutAgency := internalgtfs.FeedAlert{Alert: gtfs.Alert{ID: "without-agency", InformedEntities: []gtfs.AlertInformedEntity{{RouteID: &route}}}}
+
+	built := append(situationRefsFromAlerts([]internalgtfs.FeedAlert{withAgency}, ""),
+		situationRefsFromAlerts([]internalgtfs.FeedAlert{withoutAgency}, "fallback")...)
+
+	for name, refs := range map[string][]situationRef{
+		"empty value first": built,
+		"empty value last":  {built[1], built[0]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			situations := api.situationReferences(t.Context(), refs)
+			require.Len(t, situations, 2)
+			for _, situation := range situations {
+				if situation.ID != "fallback_without-agency" {
+					continue
+				}
+				require.Len(t, situation.AllAffects, 1)
+				assert.Equal(t, "fallback_missing-route", situation.AllAffects[0].RouteID)
+				return
+			}
+			t.Fatal("no situation for the agencyless alert")
+		})
+	}
 }
