@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"maglev.onebusaway.org/internal/compass"
+	"maglev.onebusaway.org/internal/nulls"
 )
 
 // Client is the main entry point for the library
@@ -43,6 +46,13 @@ func NewClient(config Config) (*Client, error) {
 	if err := client.backfillEmptyStopCodes(context.Background()); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("unable to backfill empty stop codes: %w", err)
+	}
+
+	// The API serves stops.direction as stored, so a database imported before
+	// stops.txt directions were translated must not keep a raw value.
+	if err := client.backfillStopDirections(context.Background()); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("unable to backfill stop directions: %w", err)
 	}
 
 	if err := client.backfillEmptyBlockIDs(context.Background()); err != nil {
@@ -167,6 +177,42 @@ func (c *Client) backfillEmptyStopCodes(ctx context.Context) error {
 		return fmt.Errorf("failed to backfill empty stop codes: %w", err)
 	}
 	return nil
+}
+
+// backfillStopDirections translates stop directions that older imports stored
+// as written in stops.txt, such as "North" or "270", to compass values. A value
+// that doesn't translate becomes NULL, which the API serves as unknown. It
+// rewrites each distinct value once, so a database with none left does no
+// updates.
+func (c *Client) backfillStopDirections(ctx context.Context) error {
+	return c.withTransaction(ctx, nil, "backfill_stop_directions", func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT direction FROM stops
+			WHERE direction IS NOT NULL
+			AND direction NOT IN ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')`)
+		if err != nil {
+			return fmt.Errorf("failed to list untranslated stop directions: %w", err)
+		}
+		var raw []string
+		for rows.Next() {
+			var direction string
+			if err := rows.Scan(&direction); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("failed to read untranslated stop direction: %w", err)
+			}
+			raw = append(raw, direction)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("failed to list untranslated stop directions: %w", err)
+		}
+
+		for _, direction := range raw {
+			if _, err := tx.ExecContext(ctx, "UPDATE stops SET direction = ? WHERE direction = ?",
+				nulls.NonEmptyString(compass.FromStopDirection(direction)), direction); err != nil {
+				return fmt.Errorf("failed to translate stop direction %q: %w", direction, err)
+			}
+		}
+		return nil
+	})
 }
 
 // hasLegacyStopAgenciesTable reports whether stop_agencies still has the single-column
