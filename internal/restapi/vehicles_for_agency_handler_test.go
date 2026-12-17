@@ -1624,6 +1624,77 @@ func TestVehiclesForAgencyHandler_InterlinedStopsMatchAcrossStaleness(t *testing
 		"the trip's total distance must not depend on staleness")
 }
 
+// A feed without bearings is common (Puget Sound's agency 40 feed has none), and
+// the other real-time endpoints infer the heading from the shape for it. This one
+// left orientation at 0, which reads as East, and dropped lastKnownLocation (#2483).
+func TestVehiclesForAgencyHandler_OrientationAndLastKnownLocationWithoutBearing(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	now := time.Date(2025, 6, 2, 12, 15, 0, 0, loc)
+
+	// Halfway along the shape's north-east leg, between its 4th and 5th points.
+	vehicleLat, vehicleLon := float32(40.0075), float32(-121.9825)
+
+	statusFor := func(t *testing.T, opts gtfs.MockVehicleOptions) (*models.TripStatus, *models.TripStatus) {
+		t.Helper()
+		api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now),
+			"tripstatus-spec-fields.zip", tripStatusSpecFieldsFiles())
+		t.Cleanup(api.Shutdown)
+		t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+		const vehicleID = "v_no_bearing"
+		opts.Position.Latitude, opts.Position.Longitude = &vehicleLat, &vehicleLon
+		api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "T1", "R1", opts)
+
+		_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("TA"))
+		entry := findVehicleStatusByID(model.Data.List, vehicleID)
+		require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
+		require.NotNil(t, entry.TripStatus)
+
+		_, details := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-details/TA_T1.json?key=TEST")
+		require.NotNil(t, details.Data.Entry.Status)
+		return entry.TripStatus, details.Data.Entry.Status
+	}
+
+	t.Run("fresh vehicle without bearing", func(t *testing.T) {
+		status, tripDetails := statusFor(t, gtfs.MockVehicleOptions{
+			Position:  &gogtfs.Position{},
+			Timestamp: &now,
+		})
+
+		assert.InDelta(t, 45.0, status.Orientation, 0.0001, "heading of the north-east leg, inferred from the shape")
+		assert.InDelta(t, tripDetails.Orientation, status.Orientation, 0.0001, "must match trip-details for the same vehicle")
+
+		require.NotNil(t, status.LastKnownLocation, "lastKnownLocation must be set for a fresh vehicle")
+		assert.InDelta(t, float64(vehicleLat), status.LastKnownLocation.Lat, 0.0001)
+		assert.InDelta(t, float64(vehicleLon), status.LastKnownLocation.Lon, 0.0001)
+	})
+
+	t.Run("fresh vehicle with bearing keeps the converted bearing", func(t *testing.T) {
+		bearing := float32(180) // due south, which the shape never heads
+		status, _ := statusFor(t, gtfs.MockVehicleOptions{
+			Position:  &gogtfs.Position{Bearing: &bearing},
+			Timestamp: &now,
+		})
+
+		assert.InDelta(t, 270.0, status.Orientation, 0.0001, "GTFS bearing 180 is OBA orientation 270")
+		require.NotNil(t, status.LastKnownLocation, "lastKnownLocation does not depend on the bearing")
+		assert.InDelta(t, float64(vehicleLat), status.LastKnownLocation.Lat, 0.0001)
+		assert.InDelta(t, float64(vehicleLon), status.LastKnownLocation.Lon, 0.0001)
+	})
+
+	t.Run("stale vehicle without bearing is unchanged", func(t *testing.T) {
+		stale := now.Add(-2 * time.Hour)
+		status, _ := statusFor(t, gtfs.MockVehicleOptions{
+			Position:  &gogtfs.Position{},
+			Timestamp: &stale,
+		})
+
+		assert.Nil(t, status.LastKnownLocation, "the builder has no live position for a stale vehicle")
+		assert.Zero(t, status.Orientation)
+	})
+}
+
 // sharedStopTwoAgencyFiles adds a second agency whose route also serves P3, the stop
 // the vehicle's nextStop points at, so the stop reference lists a route belonging to
 // an agency other than the one requested.
