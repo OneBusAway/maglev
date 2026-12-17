@@ -57,7 +57,7 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 
 	var serviceIDs []string
 	if filterByDate {
-		parsedDate, err := utils.ParseDate(timeParam, currentLocation)
+		serviceDay, err := utils.ParseServiceDate(timeParam, currentLocation)
 		if err != nil {
 			fieldErrors := map[string][]string{
 				"time": {`Invalid field value for field "time".`},
@@ -65,17 +65,20 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			api.validationErrorResponse(w, r, fieldErrors)
 			return
 		}
-		formattedDate := parsedDate.Format("20060102")
-		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, formattedDate)
+		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
 	}
 
-	_, err = api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
+		return
+	}
+	if route.ID == "" || route.AgencyID != agencyID {
+		api.sendNotFound(w, r)
 		return
 	}
 
@@ -196,6 +199,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 	if err != nil {
 		return nil, err
 	}
+	utils.SortRouteIDsForStopsRowsByName(routeRows)
 
 	// Organize Routes in Memory
 	routesMap := make(map[string][]string)

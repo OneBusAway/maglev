@@ -3,6 +3,7 @@ package restapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -115,4 +116,40 @@ func TestBatchArrivalEntitiesEmpty(t *testing.T) {
 	assert.Empty(t, idx.stopCounts)
 	assert.Empty(t, idx.positions)
 	assert.Zero(t, failingDB.failures)
+}
+
+func TestBatchArrivalEntitiesPastSQLiteLimit(t *testing.T) {
+	api := createTestApiWithLoopTripData(t)
+	defer api.Shutdown()
+
+	const pastSQLiteLimit = 32767
+	entries := make([]activeStopTime, pastSQLiteLimit)
+	stopIDs := make([]string, pastSQLiteLimit)
+	for i := range entries {
+		entries[i] = activeStopTime{
+			GetStopTimesForStopInWindowRow: gtfsdb.GetStopTimesForStopInWindowRow{
+				RouteID: fmt.Sprintf("synthetic_route_%05d", i),
+				TripID:  fmt.Sprintf("synthetic_trip_%05d", i),
+			},
+		}
+		stopIDs[i] = fmt.Sprintf("synthetic_stop_%05d", i)
+	}
+
+	ctx := context.Background()
+	routes, trips, tripStops, freqs, err := api.batchArrivalEntities(ctx, entries)
+	require.NoError(t, err)
+	assert.Empty(t, routes)
+	assert.Empty(t, trips)
+	assert.Empty(t, tripStops.stopCounts)
+	assert.Len(t, freqs, pastSQLiteLimit)
+
+	// loadStopReferenceData logs query failures and returns empty maps with a
+	// nil error, so an all-synthetic list cannot prove batching worked. Put a
+	// real fixture stop in a later batch and assert it resolves.
+	stopIDs[pastSQLiteLimit-1] = loopStopHubID
+	stopsByID, routesByStop, err := api.loadStopReferenceData(ctx, stopIDs)
+	require.NoError(t, err)
+	require.Contains(t, stopsByID, loopStopHubID)
+	assert.NotEmpty(t, routesByStop[loopStopHubID],
+		"fixture stop in a later batch must still resolve routes")
 }

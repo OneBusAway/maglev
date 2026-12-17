@@ -24,6 +24,7 @@ func createValidGTFS() *gtfs.Static {
 		Service: &service,
 		StopTimes: []gtfs.ScheduledStopTime{
 			{Stop: &stop, StopSequence: 1},
+			{Stop: &stop, StopSequence: 2},
 		},
 	}
 
@@ -179,12 +180,24 @@ func TestValidateAndFilterGTFSData_ForeignKeys_Filtering(t *testing.T) {
 			expectError:   false,
 		},
 		{
+			name: "one valid and one single-stop trip - filters short",
+			mutate: func(d *gtfs.Static) {
+				d.Trips = append(d.Trips, d.Trips[0])
+				d.Trips[0].StopTimes = d.Trips[0].StopTimes[:1:1]
+			},
+			expectedTrips: 1,
+			expectError:   false,
+		},
+		{
 			name: "one valid and one missing stop in stop times - filters invalid",
 			mutate: func(d *gtfs.Static) {
 				d.Trips = append(d.Trips, d.Trips[0])
-				// Give the broken trip its own fresh StopTimes slice so it doesn't mutate the valid trip
+				// Give the broken trip its own fresh StopTimes slice so it doesn't mutate the valid trip.
+				// Two stop times, so the trip reaches the stop check and isn't dropped as too short.
+				valid := d.Trips[1].StopTimes[0]
 				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
-					{Stop: nil, StopSequence: 1},
+					valid,
+					{Stop: nil, StopSequence: 2},
 				}
 			},
 			expectedTrips: 1,
@@ -194,9 +207,26 @@ func TestValidateAndFilterGTFSData_ForeignKeys_Filtering(t *testing.T) {
 			name: "stop time with empty stop ID - filters invalid",
 			mutate: func(d *gtfs.Static) {
 				d.Trips = append(d.Trips, d.Trips[0])
-				// Give the broken trip its own fresh StopTimes slice
+				// Give the broken trip its own fresh StopTimes slice, two long so it isn't too short
+				valid := d.Trips[1].StopTimes[0]
 				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
-					{Stop: &gtfs.Stop{Id: ""}, StopSequence: 1},
+					valid,
+					{Stop: &gtfs.Stop{Id: ""}, StopSequence: 2},
+				}
+			},
+			expectedTrips: 1,
+			expectError:   false,
+		},
+		{
+			name: "stop time with coordinateless stop - filters invalid",
+			mutate: func(d *gtfs.Static) {
+				d.Trips = append(d.Trips, d.Trips[0])
+				valid := d.Trips[1].StopTimes[0]
+				noCoord := gtfs.Stop{Id: "nocoord"}
+				d.Stops = append(d.Stops, noCoord)
+				d.Trips[0].StopTimes = []gtfs.ScheduledStopTime{
+					valid,
+					{Stop: &noCoord, StopSequence: 2},
 				}
 			},
 			expectedTrips: 1,
@@ -222,7 +252,7 @@ func TestValidateAndFilterGTFSData_ForeignKeys_Filtering(t *testing.T) {
 				if err == nil {
 					t.Fatalf("expected error since all trips are filtered, got nil")
 				}
-				if !strings.Contains(err.Error(), "all trips were filtered out") {
+				if !strings.Contains(err.Error(), "every trip was filtered out") {
 					t.Errorf("unexpected error message: %v", err)
 				}
 			} else {
@@ -259,18 +289,29 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 		Parent:    &validParent,
 	})
 
+	// Add a fourth stop whose parent_station exists in Stops but lacks coordinates; it should be cleared.
+	noCoordParent := gtfs.Stop{Id: "coordinateless-parent"}
+	data.Stops = append(data.Stops, noCoordParent, gtfs.Stop{
+		Id:        "stop4",
+		Latitude:  &lat,
+		Longitude: &lon,
+		Parent:    &noCoordParent,
+	})
+
 	if err := ValidateAndFilterGTFSData(data, nil); err != nil {
 		t.Fatalf("expected validation to succeed, got error: %v", err)
 	}
 
-	// stop2's orphan parent should be cleared.
-	var stop2, stop3 *gtfs.Stop
+	// stop2's orphan parent and stop4's coordinateless parent should be cleared.
+	var stop2, stop3, stop4 *gtfs.Stop
 	for i := range data.Stops {
 		switch data.Stops[i].Id {
 		case "stop2":
 			stop2 = &data.Stops[i]
 		case "stop3":
 			stop3 = &data.Stops[i]
+		case "stop4":
+			stop4 = &data.Stops[i]
 		}
 	}
 	if stop2 == nil {
@@ -286,5 +327,12 @@ func TestValidateAndFilterGTFSData_OrphanedParentStation(t *testing.T) {
 	}
 	if stop3.Parent == nil || stop3.Parent.Id != validParent.Id {
 		t.Errorf("expected stop3.Parent to reference %q, got %+v", validParent.Id, stop3.Parent)
+	}
+
+	if stop4 == nil {
+		t.Fatal("stop4 was unexpectedly removed")
+	}
+	if stop4.Parent != nil {
+		t.Errorf("expected stop4.Parent to be cleared, got %+v", stop4.Parent)
 	}
 }

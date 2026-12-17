@@ -63,6 +63,30 @@ Run the server with command-line flags:
 
 ```
 
+| Flag | Type | Default | Description |
+| ---- | ---- | ------- | ----------- |
+| `-f` | string | `""` | Path to JSON config file (mutually exclusive with other flags except `-dump-config`) |
+| `-dump-config` | bool | `false` | Dump current configuration as JSON (with secrets redacted) and exit |
+| `-role` | string | `"all"` | Server role (`all`, `ingester`, `server`; currently runs in monolithic mode) |
+| `-port` | int | `4000` | API server port |
+| `-host` | string | `""` | Address to bind the server to (all interfaces when empty) |
+| `-env` | string | `"development"` | Environment (`development`, `test`, `production`) |
+| `-api-keys` | string | `"test"` | Comma-separated API keys |
+| `-exempt-api-keys` | string | `"org.onebusaway.iphone"` | Comma-separated API keys exempt from rate limiting |
+| `-protected-api-keys` | string | `""` | Comma-separated protected API keys (defaults to `GTFS_PROTECTED_API_KEYS`, or `"protected-test-key"` in `development`/`test`; required in `production`) |
+| `-rate-limit` | int | `100` | Requests per second across the entire service (global shared bucket; exempt keys bypass it) |
+| `-gtfs-url` | string | (Sound Transit) | URL or local path for a static GTFS zip file (`https://www.soundtransit.org/GTFS-rail/40_gtfs.zip`) |
+| `-gtfs-static-auth-header-name` | string | `""` | Optional HTTP header name for static GTFS feed auth |
+| `-gtfs-static-auth-header-value` | string | `""` | Optional HTTP header value for static GTFS feed auth |
+| `-trip-updates-url` | string | (Sound Transit) | URL for a GTFS-RT trip updates feed |
+| `-vehicle-positions-url` | string | (Sound Transit) | URL for a GTFS-RT vehicle positions feed |
+| `-service-alerts-url` | string | `""` | URL for a GTFS-RT service alerts feed |
+| `-realtime-auth-header-name` | string | `""` | Optional HTTP header name for GTFS-RT auth |
+| `-realtime-auth-header-value` | string | `""` | Optional HTTP header value for GTFS-RT auth |
+| `-data-path` | string | `"./gtfs.db"` | Path to the SQLite database containing GTFS data |
+| `-tls-cert-path` | string | `""` | Path to TLS certificate file (enables HTTPS when set with `-tls-key-path`) |
+| `-tls-key-path` | string | `""` | Path to TLS private key file (enables HTTPS when set with `-tls-cert-path`) |
+
 ### JSON Configuration File
 
 Alternatively, use a JSON configuration file with the `-f` flag:
@@ -120,7 +144,19 @@ Example `config.json`:
 }
 ```
 
-**Note:** The `-f` flag is mutually exclusive with other command-line flags. If you use `-f`, all other configuration flags will be ignored. The system will return an error if you try to use both.
+To load the static feeds that obacloud publishes, replace the static feed key with the manifest URL:
+
+```json
+{
+  "env": "production",
+  "gtfs-bundle-inputs-url": "https://example.com/bundles/bundle-inputs.json",
+  "data-path": "/data/gtfs.db"
+}
+```
+
+Maglev reads the manifest once, at startup, and retries a failed fetch with backoff before it gives up. The daily static reload downloads the feed URLs the manifest listed at startup, so restart Maglev to pick up a changed manifest. A query string in the manifest URL, such as a signature, is redacted in logs and in `-dump-config` output.
+
+**Note:** The `-f` flag is mutually exclusive with other configuration flags, except `-dump-config`. Combining `-f` with any other flag logs an error and exits with status 1.
 
 **Dump Current Configuration:**
 
@@ -148,17 +184,38 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 
 | Option             | Type    | Default         | Description                                 |
 | ------------------ | ------- | --------------- | ------------------------------------------- |
+| `role`               | string  | `"all"`         | Server role (`all`, `ingester`, `server`; currently runs in monolithic mode) |
 | `port`               | integer | 4000            | API server port                             |
+| `host`               | string  | `""`            | Address to bind the server to (all interfaces when empty) |
 | `env`                | string  | "development"   | Environment (development, test, production) |
 | `api-keys`           | array   | ["test"]        | API keys for authentication                 |
-| `protected-api-keys` | array   | (test keys)     | Secret API keys for sensitive endpoints     |
-| `exempt-api-keys`    | array   | (Sound Transit) | API keys exempt from rate limiting          |
+| `protected-api-keys` | array   | `["protected-test-key"]` (`development`/`test`); none (`production`) | Secret API keys for sensitive endpoints (required explicitly in `production` unless `GTFS_PROTECTED_API_KEYS` is set) |
+| `exempt-api-keys`    | array   | `["org.onebusaway.iphone"]` | API keys exempt from rate limiting          |
 | `log-level`          | string  | "info"          | Log level (debug, info, warn, error)        |
 | `log-format`         | string  | "text"          | Log format (text, json)                     |
 | `rate-limit`         | integer | 100             | Requests per second across the whole service (shared bucket; exempt keys bypass it) |
-| `gtfs-static-feed`   | object  | (Sound Transit) | Static GTFS feed configuration              |
+| `gtfs-static-feeds`  | array   | (Sound Transit) | Static GTFS feeds, in load order (only the first is imported for now) |
+| `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
+| `gtfs-bundle-inputs-url` | string | (none)      | URL or path of an obacloud `bundle-inputs.json` manifest that lists the static feeds, read at startup. Replaces both static feed keys (only the first manifest feed is imported for now) |
 | `gtfs-rt-feeds`      | array   | (Sound Transit) | GTFS-RT feed configurations (see below)     |
-| `data-path`          | string  | "./gtfs.db"     | Path to SQLite database                     |
+| `data-path`          | string  | "./gtfs.db"     | Path to SQLite database (cannot contain `..`) |
+| `tls-cert-path`      | string  | `""`            | Path to TLS certificate file (enables HTTPS when set together with `tls-key-path`) |
+| `tls-key-path`       | string  | `""`            | Path to TLS private key file (enables HTTPS when set together with `tls-cert-path`) |
+
+#### Static GTFS Feed Options
+
+Each entry in `gtfs-static-feeds` (and `gtfs-static-feed`) supports:
+
+| Field                | Type    | Default                          | Description |
+| -------------------- | ------- | -------------------------------- | ----------- |
+| `id`                 | string  | auto (`"feed-0"`, `"feed-1"`, …) | Unique name for this feed in logs and metrics |
+| `url`                | string  | (required; Sound Transit on `gtfs-static-feed` if omitted) | `http`/`https` URL or local file path for a static GTFS zip file |
+| `default-agency-id`  | string  | `""`                             | Agency ID for entities naming no agency; must be unique across feeds and omit `_` (validated; not applied until multi-feed import lands) |
+| `agency-id-mappings` | object  | `{}`                             | Map of `old` to `new` agency IDs for `agency.txt` and `routes.txt`; targets must be non-empty and omit `_` (validated; not applied until multi-feed import lands) |
+| `auth-header-name`   | string  | `""`                             | Optional HTTP header name for static GTFS feed auth (must be paired with `auth-header-value`) |
+| `auth-header-value`  | string  | `""`                             | Optional HTTP header value for static GTFS feed auth (must be paired with `auth-header-name`) |
+| `headers`            | object  | `{}`                             | Optional HTTP headers for feed requests (accepted; not applied until multi-feed import lands — use `auth-header-name`/`auth-header-value` for now) |
+| `enable-gtfs-tidy`   | boolean | `false`                          | Enable GTFS tidying with `gtfstidy` (requires `gtfstidy` to be installed) |
 
 #### GTFS-RT Feed Options
 
@@ -380,7 +437,7 @@ The SQLite database is persisted using Docker volumes:
 * **Production**: `maglev-data` volume mounted at `/app/data`.
 * **Development**: `maglev-dev-data` volume.
 
-The GTFS database is stored in `/app/data/gtfs.db` within the container.
+The GTFS database is stored in `/app/data/gtfs.db` within the container. The image sets `TMPDIR=/app/data` so temporary files (used by Go, such as `gtfs-tidy` and in-memory feed downloads, as well as SQLite temporary spill files during large static GTFS imports) stay on the writable volume. When deploying containers with a read-only root filesystem (such as `--read-only` in Docker or `readOnlyRootFilesystem: true` in Kubernetes), or if you mount the database volume elsewhere, ensure `TMPDIR` (or `SQLITE_TMPDIR` for SQLite alone) points to an existing writable directory.
 
 #### Copy database to host for inspection
 
@@ -473,18 +530,19 @@ and the first real-time fetch has been attempted, then `ok`.
 | Variable                   | Description                                                          | Default |
 | -------------------------- | -------------------------------------------------------------------- | ------- |
 | `TZ`                       | Timezone for the container                                           | `UTC`   |
-| `GTFS_API_KEYS`            | Comma-separated API keys; replaces `api-keys` from the config file   | —       |
+| `GTFS_API_KEYS`            | Comma-separated API keys; replaces `api-keys` from the config file. On a flag-based start, replaces the default `-api-keys` value unless `-api-keys` was set explicitly | — |
 | `GTFS_PROTECTED_API_KEYS`  | Comma-separated keys for protected endpoints; replaces `protected-api-keys` from the config file. In a flag-based start the `-protected-api-keys` flag takes precedence | — |
-| `GTFS_STATIC_AUTH_NAME`    | Auth header name for the static GTFS feed                            | —       |
-| `GTFS_STATIC_AUTH_VALUE`   | Auth header value for the static GTFS feed                           | —       |
-| `GTFS_REALTIME_AUTH_NAME`  | Auth header name for the first GTFS-RT feed only                     | —       |
-| `GTFS_REALTIME_AUTH_VALUE` | Auth header value for the first GTFS-RT feed only                    | —       |
+| `GTFS_STATIC_AUTH_NAME`    | Auth header name for the static GTFS feed (also applies on a flag-based start; with `-f`, only when exactly one static feed is configured) | — |
+| `GTFS_STATIC_AUTH_VALUE`   | Auth header value for the static GTFS feed (also applies on a flag-based start; with `-f`, only when exactly one static feed is configured) | — |
+| `GTFS_REALTIME_AUTH_NAME`  | Auth header name for the first GTFS-RT feed only (also applies on a flag-based start) | — |
+| `GTFS_REALTIME_AUTH_VALUE` | Auth header value for the first GTFS-RT feed only (also applies on a flag-based start) | — |
+| `TMPDIR`                   | Temporary directory used by Go and SQLite during static GTFS imports | `/app/data` in the Docker image |
 | `MAGLEV_LOG_LEVEL`         | Log level; overrides the config file                                 | —       |
 | `MAGLEV_LOG_FORMAT`        | Log format; overrides the config file                                | —       |
 | `MAGLEV_ENABLE_PPROF`      | `1` starts the pprof server on `127.0.0.1:6060` (see Profiling)      | off     |
 | `MAGLEV_PROFILE_MUTEX`     | `1` enables mutex and block profiling (slows the server)             | off     |
 
-All except `TZ`, `GTFS_PROTECTED_API_KEYS` and the two profiling variables are read only when Maglev starts with a config file (`-f`).
+`TZ` and `TMPDIR` apply in both modes. Maglev applies `GTFS_API_KEYS`, `GTFS_PROTECTED_API_KEYS`, the four feed-auth variables, and the two profiling variables for both `-f` and flag-based starts. `MAGLEV_LOG_LEVEL` and `MAGLEV_LOG_FORMAT` are read only with a config file (`-f`). On a flag-based start, an explicit `-api-keys` or feed-auth header flag beats the matching environment variable; on `-f`, those env vars replace the matching file values when set.
 
 ### Troubleshooting
 
@@ -511,3 +569,17 @@ curl http://localhost:4000/healthz
 
 * The container runs as a non-root user (maglev:1000).
 * Ensure mounted volumes are accessible.
+
+## Deploying Behind a CDN
+
+A CDN or caching proxy in front of Maglev may serve a cached response without contacting Maglev. On a cache hit, neither API-key validation nor rate limiting runs for that request.
+
+**Configure your CDN to include the `key` query parameter in its cache key for every `/api/` path.** Otherwise, a response cached for a valid key could be returned to a request with an invalid key. This matters especially for protected endpoints such as `problem-reports-for-*`, where a cached response could otherwise expose reports to a non-protected key.
+
+Including `key` in the cache key creates separate cache entries for different API keys, which can reduce your cache hit rate. Consider this tradeoff when configuring your CDN.
+
+Routes wrapped in `CacheControlMiddleware` with a positive duration send `Cache-Control: public, max-age=N` on successful responses and `304 Not Modified`. Routes that use `CacheDurationNone` send `no-cache, no-store, must-revalidate` instead. See `internal/restapi/routes.go` for the current routes and durations.
+
+`config.json` and `metrics.json` do not send a `Cache-Control` header, so the CDN may apply its configured default TTL to them. Error responses from routes wrapped in `CacheControlMiddleware`, including the 401 for an invalid key and the 429 from the rate limiter, send `Cache-Control: no-cache, no-store, must-revalidate`; errors from earlier middleware may not include this header.
+
+The `report-problem-with-*` endpoints are GETs that write. They send `Cache-Control: no-cache, no-store, must-revalidate`, but a CDN that ignores origin cache headers on GET could swallow repeated reports. Do not override origin cache headers on `/api/where/report-problem-*`.

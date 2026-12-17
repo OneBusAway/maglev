@@ -433,6 +433,12 @@ func TestTranslateGtfsDirection_NumericEdgeCases(t *testing.T) {
 		{"720 degrees wraps to North", "720", "N"},
 		{"Negative angle -90", "-90", "W"},
 		{"With whitespace", "  45  ", "NE"},
+		// stops.txt values reach the translator as written. These used to
+		// loop forever while normalizing.
+		{"Large bearing", "1e18", "W"}, // 1e18 mod 360 = 280
+		{"Infinity", "Inf", ""},
+		{"Negative infinity", "-infinity", ""},
+		{"NaN", "NaN", ""},
 	}
 
 	for _, tt := range tests {

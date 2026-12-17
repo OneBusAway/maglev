@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -59,15 +58,12 @@ func (api *RestAPI) blockHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *RestAPI) getBlockRows(ctx context.Context, agencyID, blockID string) ([]gtfsdb.GetBlockDetailsRow, error) {
-	hasTrip, err := api.GtfsManager.GtfsDB.Queries.BlockHasTripForAgency(ctx, gtfsdb.BlockHasTripForAgencyParams{
+	blockRows, err := api.GtfsManager.GtfsDB.Queries.GetBlockDetails(ctx, gtfsdb.GetBlockDetailsParams{
 		BlockID:  nulls.String(blockID),
 		AgencyID: agencyID,
 	})
-	if err != nil {
-		return nil, err
-	}
-	if hasTrip > 0 {
-		return api.GtfsManager.GtfsDB.Queries.GetBlockDetails(ctx, nulls.String(blockID))
+	if err != nil || len(blockRows) > 0 {
+		return blockRows, err
 	}
 
 	tripRows, err := api.GtfsManager.GtfsDB.Queries.GetBlockDetailsForTrip(ctx, gtfsdb.GetBlockDetailsForTripParams{
@@ -268,7 +264,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 			ID:           utils.FormCombinedID(agencyID, trip.ID),
 			RouteID:      utils.FormCombinedID(agencyID, trip.RouteID),
 			ServiceID:    utils.FormCombinedID(agencyID, trip.ServiceID),
-			DirectionID:  strconv.FormatInt(trip.DirectionID.Int64, 10),
+			DirectionID:  nulls.DirectionIDString(trip.DirectionID),
 			BlockID:      utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			ShapeID:      utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 			TripHeadsign: nulls.StringOrEmpty(trip.TripHeadsign),

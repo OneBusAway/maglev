@@ -295,6 +295,8 @@ func TestStopsForLocationSortsByCombinedStopID(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	rebuildStopIndexes(t, api)
+
 	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=2000", lat, lon)
 	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
 
@@ -388,6 +390,8 @@ func TestStopsForLocationReturnsParentStation(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	rebuildStopIndexes(t, api)
+
 	endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=100", lat, lon)
 	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -415,9 +419,31 @@ func TestStopsForLocationReturnsParentStation(t *testing.T) {
 
 func TestStopsForLocationHandlerValidatesMaxCount(t *testing.T) {
 	api := createTestApi(t)
-	resp, model := callAPIHandler[StopsResponse](t, api, "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&maxCount=invalid")
-	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-	assert.Equal(t, http.StatusBadRequest, model.Code)
+
+	tests := []struct {
+		name        string
+		maxCount    string
+		wantStatus  int
+		wantMessage string
+	}{
+		{"non-numeric string", "invalid", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"64-bit integer overflow", "99999999999", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"int32 overflow 2147483648", "2147483648", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"int32 underflow -2147483649", "-2147483649", http.StatusBadRequest, `Invalid field value for field "maxCount".`},
+		{"max int32 2147483647 accepted", "2147483647", http.StatusOK, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			url := "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=1000&maxCount=" + tt.maxCount
+			resp, model := callAPIHandler[models.ResponseModel](t, api, url)
+			assert.Equal(t, tt.wantStatus, resp.StatusCode)
+			assert.Equal(t, tt.wantStatus, model.Code)
+			if tt.wantMessage != "" {
+				assert.Contains(t, maxCountFieldErrors(t, model.Data), tt.wantMessage)
+			}
+		})
+	}
 }
 
 func TestStopsForLocationHandlerRouteTypeErrorLimit(t *testing.T) {
@@ -636,6 +662,8 @@ func TestStopsForLocationQueryTruncatesToMaxCount(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	rebuildStopIndexes(t, api)
+
 	endpoint := fmt.Sprintf(
 		"/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&radius=2000&query=%s&maxCount=1",
 		lat, lon, sharedCode)
@@ -824,6 +852,8 @@ func TestStopsForLocationAcceptsDocumentedTimeFormats(t *testing.T) {
 
 			if !tt.expectStops {
 				assert.Empty(t, stopIDs, "no service is active at the clock's date")
+				assert.False(t, model.Data.LimitExceeded,
+					"spec Extension 5a: an empty result because no stop has active service is not a limit")
 				return
 			}
 
@@ -835,6 +865,27 @@ func TestStopsForLocationAcceptsDocumentedTimeFormats(t *testing.T) {
 			assert.Equal(t, epochStopIDs, stopIDs, "every accepted form of the same date selects the same stops")
 		})
 	}
+}
+
+// Spec Extension 5a: when no stop in the search area has any active route for the
+// requested time, the response is an empty list with limitExceeded and outOfRange
+// both false. The geospatial query's cap is computed before the active-service
+// filter, so it must not leak through as limitExceeded on an empty result.
+func TestStopsForLocationDoesNotReportLimitExceededWhenNoStopHasActiveService(t *testing.T) {
+	// A clock outside the fixture's service dates, so every stop is filtered out.
+	futureClock := clock.NewMockClock(time.Date(2031, 1, 1, 12, 0, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, futureClock)
+
+	// maxCount=1 trips the geospatial cap, which is what used to surface as
+	// limitExceeded on a result the active-service filter had emptied.
+	endpoint := "/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=2500&maxCount=1"
+
+	resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, model.Data.List, "no service is active at the clock's date")
+	assert.False(t, model.Data.LimitExceeded, "an empty result is not a truncated result")
+	assert.False(t, model.Data.OutOfRange)
 }
 
 // A service date is a local calendar date, so the date is taken in the agency's
@@ -935,7 +986,8 @@ func TestStopsForLocationStopCodeFallback(t *testing.T) {
 		"trips.txt": "route_id,service_id,trip_id\n" +
 			routeID + "," + svcID + "," + tripID + "\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
-			tripID + ",12:00:00,12:00:00," + stopID + ",1\n",
+			tripID + ",12:00:00,12:00:00," + stopID + ",1\n" +
+			tripID + ",12:05:00,12:05:00," + stopID + ",2\n",
 	}
 
 	api := createTestApiWithGTFSFixture(t, mockClock, "no-stop-code.zip", files)
@@ -949,6 +1001,52 @@ func TestStopsForLocationStopCodeFallback(t *testing.T) {
 	stop := model.Data.List[0]
 
 	assert.Equal(t, stopID, stop.Code, "stop_code should fall back to the raw stop entity id when stop_code is not defined in the feed")
+}
+
+// A stop without a stop_code can be found by the id it shows as its code, as in
+// Java's stop search index. A stop with a stop_code is found only by that code.
+func TestStopsForLocationQueryMatchesStopCodeFallback(t *testing.T) {
+	const lat, lon = "40.583321", "-122.426966"
+
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A1,Agency 1,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,A1,A1-R1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"SVC1,1,1,1,1,1,1,1,20240101,20241231\n",
+		"stops.txt": "stop_id,stop_code,stop_name,stop_lat,stop_lon\n" +
+			"S1,,No Code Stop," + lat + "," + lon + "\n" +
+			"S2,C2,Coded Stop,40.584,-122.427\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"R1,SVC1,Trip1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"Trip1,12:00:00,12:00:00,S1,1\n" +
+			"Trip1,12:05:00,12:05:00,S2,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, mockClock, "stop-code-query.zip", files)
+
+	for _, tt := range []struct {
+		query   string
+		wantIDs []string
+	}{
+		{"S1", []string{"A1_S1"}}, // no stop_code: matched by its id
+		{"C2", []string{"A1_S2"}}, // matched by its stop_code
+		{"S2", nil},               // has a stop_code, so its id isn't searchable
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			endpoint := fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%s&lon=%s&query=%s", lat, lon, tt.query)
+			resp, model := callAPIHandler[StopsResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			var gotIDs []string
+			for _, stop := range model.Data.List {
+				gotIDs = append(gotIDs, stop.ID)
+			}
+			assert.Equal(t, tt.wantIDs, gotIDs)
+		})
+	}
 }
 
 func TestStopsForLocation_AgencyWithUnderscore(t *testing.T) {
@@ -965,7 +1063,8 @@ func TestStopsForLocation_AgencyWithUnderscore(t *testing.T) {
 		"trips.txt": "route_id,service_id,trip_id\n" +
 			"ROUTE_100,svc1,t1\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
-			"t1,12:00:00,12:00:00,s1,1\n",
+			"t1,12:00:00,12:00:00,s1,1\n" +
+			"t1,12:05:00,12:05:00,s1,2\n",
 	}
 
 	api := createTestApiWithGTFSFixture(t, mockClock, "agency-underscore-location.zip", files)
