@@ -1048,18 +1048,15 @@ func createTestApiWithTripUpdates(t testing.TB, c clock.Clock, tripUpdates []byt
 	gtfsManager, err := gtfs.InitGTFSManager(ctx, gtfsConfig)
 	require.NoError(t, err)
 
-	dirCalc := gtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries)
-
 	application := &app.Application{
 		Config: appconf.Config{
 			Env:       appconf.EnvFlagToEnvironment("test"),
 			ApiKeys:   []string{"TEST"},
 			RateLimit: 100,
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         gtfsManager,
-		DirectionCalculator: dirCalc,
-		Clock:               c,
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: gtfsManager,
+		Clock:       c,
 	}
 
 	api := NewRestAPI(application)

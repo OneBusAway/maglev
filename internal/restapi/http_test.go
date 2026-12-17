@@ -28,10 +28,9 @@ import (
 
 // Shared test database setup
 var (
-	testGtfsManager         *gtfs.Manager
-	testDirectionCalculator *gtfs.AdvancedDirectionCalculator
-	testDbSetupOnce         sync.Once
-	testDbPath              = filepath.Join("../../testdata", "raba-test.db")
+	testGtfsManager *gtfs.Manager
+	testDbSetupOnce sync.Once
+	testDbPath      = filepath.Join("../../testdata", "raba-test.db")
 )
 
 func removeTestDb() {
@@ -85,9 +84,6 @@ func createTestApiWithClock(t testing.TB, c clock.Clock) *RestAPI {
 		if err != nil {
 			t.Fatalf("Failed to initialize shared test GTFS manager: %v", err)
 		}
-
-		// Create the DirectionCalculator using the shared manager's queries
-		testDirectionCalculator = gtfs.NewAdvancedDirectionCalculator(testGtfsManager.GtfsDB.Queries)
 	})
 
 	gtfsConfig := gtfs.Config{
@@ -103,10 +99,9 @@ func createTestApiWithClock(t testing.TB, c clock.Clock) *RestAPI {
 			RateLimit:        5, // Low rate limit for testing
 			ExemptApiKeys:    []string{"org.onebusaway.iphone"},
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         testGtfsManager,
-		DirectionCalculator: testDirectionCalculator,
-		Clock:               c,
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: testGtfsManager,
+		Clock:       c,
 	}
 
 	api := NewRestAPI(application)
@@ -235,10 +230,9 @@ func createTestApiWithFeedAndClock(t testing.TB, feedPath string, c clock.Clock)
 			ApiKeys:   []string{"TEST"},
 			RateLimit: 100,
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         gtfsManager,
-		DirectionCalculator: gtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries),
-		Clock:               c,
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: gtfsManager,
+		Clock:       c,
 	}
 
 	api := NewRestAPI(application)
