@@ -21,11 +21,17 @@ const tripUpdateVehicleBlockWindow = time.Hour
 
 // vehicleForTrip returns the vehicle serving a trip's block: one reporting
 // positions when there is one, otherwise one known only from a trip update.
+// A flex-only trip is in no block, so it gets only a vehicle that reports it.
+func (api *RestAPI) vehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+	return api.withoutBlockMateVehicleForFlexOnlyTrip(ctx, api.blockVehicleForTrip(ctx, tripID, serviceDate), tripID)
+}
+
+// blockVehicleForTrip is vehicleForTrip for any trip, flex-only or not.
 //
 // A feed carrying trip updates at its vehicle positions URL makes go-gtfs list
 // a position-less vehicle for each update naming one. That vehicle is skipped
 // here so the trip-update path builds it with Java's record checks.
-func (api *RestAPI) vehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+func (api *RestAPI) blockVehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
 	vehicle := api.positionVehicleForTrip(ctx, tripID, serviceDate)
 	if vehicle != nil && !isTripUpdateVehicle(vehicle) &&
 		api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate) {
