@@ -279,3 +279,18 @@ func TestNoOnDemandIndexETag(t *testing.T) {
 	assert.Equal(t, `W/"abc-no-ondemand"`, noOnDemandIndexETag(`W/"abc"`))
 	assert.Empty(t, noOnDemandIndexETag(""), "no feed ETag stays untagged")
 }
+
+func TestFlexIndex_PointerToUnstoredStopKeepsPointer(t *testing.T) {
+	manager := newFlexTestManager(t, "charlevoix-flex.zip")
+	ctx := context.Background()
+	// A rule-referenced stop that was never stored, as when the feed gives it
+	// no coordinates.
+	_, err := manager.GtfsDB.DB.ExecContext(ctx, "INSERT INTO ondemand_stop_services (stop_id, service_id) VALUES ('unstored', 'CC3')")
+	require.NoError(t, err)
+
+	idx, err := buildFlexIndex(ctx, manager.GtfsDB, slog.Default())
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"CC_CC3"}, idx.OnDemandServiceIDsForStop("unstored"), "the pointer survives without coordinates")
+	assert.Len(t, idx.ServiceStops["CC_CC3"], 2, "but the stop adds no point to match against")
+}
