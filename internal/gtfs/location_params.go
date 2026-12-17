@@ -1,6 +1,8 @@
 package gtfs
 
 import (
+	"context"
+
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -57,10 +59,16 @@ func BoundsFromParams(loc *LocationParams, clamp ...bool) utils.CoordinateBounds
 // clamp must match what the caller passed to BoundsFromParams when it ran the
 // search. Reporting on unclamped bounds while searching clamped ones lets an
 // oversized radius overlap a region it never actually searched.
-func (manager *Manager) CheckIfOutOfBounds(loc *LocationParams, clamp ...bool) bool {
-	boundsMap := manager.GetRegionBounds()
+//
+// A failed read of the stored bounds is returned as an error rather than as
+// "in range", so the caller can report it.
+func (manager *Manager) CheckIfOutOfBounds(ctx context.Context, loc *LocationParams, clamp ...bool) (bool, error) {
+	boundsMap, err := manager.GetRegionBounds(ctx)
+	if err != nil {
+		return false, err
+	}
 	if len(boundsMap) == 0 {
-		return false
+		return false, nil
 	}
 
 	innerBounds := BoundsFromParams(loc, clamp...)
@@ -68,9 +76,9 @@ func (manager *Manager) CheckIfOutOfBounds(loc *LocationParams, clamp ...bool) b
 	for _, region := range boundsMap {
 		outerBounds := utils.CalculateBoundsFromSpan(region.Lat, region.Lon, region.LatSpan/2, region.LonSpan/2)
 		if !utils.IsOutOfBounds(innerBounds, outerBounds) {
-			return false
+			return false, nil
 		}
 	}
 
-	return true
+	return true, nil
 }
