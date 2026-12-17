@@ -2603,6 +2603,7 @@ func TestUpdateFeedRealtime_NormalizesVehicleTimestamps(t *testing.T) {
 	}{
 		{name: "seconds are kept", timestamp: uint64(reportTime.Unix())},
 		{name: "milliseconds are converted", timestamp: uint64(reportTime.UnixMilli())},
+		{name: "zero takes the header time", timestamp: 0},
 	}
 
 	for _, tt := range tests {
