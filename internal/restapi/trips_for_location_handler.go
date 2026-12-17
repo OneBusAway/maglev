@@ -966,7 +966,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 
 		if request.IncludeStatus {
 			var statusErr error
-			status, _, statusErr = api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, request.CurrentTime, freqMap, fallback)
+			status, _, statusErr = api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, request.CurrentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 			if statusErr != nil {
 				reqLogger.Warn("BuildTripStatus failed", "tripID", tripID, "error", statusErr)
 				status = nil

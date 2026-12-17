@@ -307,7 +307,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var statusErr error
-		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, statusFreqMap, fallback)
+		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, tripStatusShared{freqMap: statusFreqMap, fallback: fallback})
 		if statusErr != nil {
 			api.serverErrorResponse(w, r, statusErr)
 			return

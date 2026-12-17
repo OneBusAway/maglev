@@ -771,7 +771,7 @@ func TestBuildTripStatus_DuplicatedTripStaysPredicted(t *testing.T) {
 		}},
 	}
 
-	status, _, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, vehicle, time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC), when, nil)
+	status, _, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, vehicle, time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC), when, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	assert.True(t, status.Predicted, "a DUPLICATED trip past one hour stays predicted")
