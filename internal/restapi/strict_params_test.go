@@ -24,6 +24,7 @@ func TestStrictIncludeReferencesAcrossHandlers(t *testing.T) {
 	defer api.Shutdown()
 	api.rateLimiter = NewRateLimitMiddleware(10000, time.Second, nil, api.Clock)
 	endpoints := []string{
+		"arrivals-and-departures-for-stop/1_any",
 		"route/1_any", "trips-for-location", "schedule-for-stop/1_any", "vehicles-for-agency/unknown",
 		"stops-for-location", "routes-for-agency/unknown", "search/route", "agencies-with-coverage",
 		"search/stop", "trip-details/1_any", "trip/1_any", "stops-for-route/1_any", "stop/1_any",
