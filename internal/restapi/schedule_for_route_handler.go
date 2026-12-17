@@ -174,6 +174,12 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
+		frequencies, err := api.fetchFrequenciesForTrips(ctx, rawTripIDs)
+		if err != nil {
+			api.dbErrorResponse(w, r, err)
+			return
+		}
+
 		stopTimesByTrip := make(map[string][]gtfsdb.StopTime, len(tripsInGroup))
 		for _, st := range allStopTimes {
 			stopTimesByTrip[st.TripID] = append(stopTimesByTrip[st.TripID], st)
@@ -235,31 +241,19 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			tripIDsSet[trip.ID] = true
 			tripIDs = append(tripIDs, combinedTripID)
 
-			stopTimesList := make([]models.RouteStopTime, 0, len(stopTimes))
-			for _, st := range stopTimes {
-				arrivalDur := time.Duration(st.ArrivalTime)
-				departureDur := time.Duration(st.DepartureTime)
-				// Passengers may alight unless drop_off_type is 1, and may
-				// board unless pickup_type is 1. An absent type is stored as
-				// NULL, which is the GTFS default of 0. Types 0, 2, and 3
-				// allow service. Java compares the clock time with > 0, so a
-				// midnight stop looks unavailable and these columns are ignored.
-				stopTimesList = append(stopTimesList, models.RouteStopTime{
-					ArrivalEnabled:   nulls.Int64OrDefault(st.DropOffType, 0) != pickupDropOffNotAvailable,
-					ArrivalTime:      models.NewModelDuration(arrivalDur),
-					DepartureEnabled: nulls.Int64OrDefault(st.PickupType, 0) != pickupDropOffNotAvailable,
-					DepartureTime:    models.NewModelDuration(departureDur),
-					ServiceID:        utils.FormCombinedID(agencyID, trip.ServiceID),
-					StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),
-					StopID:           utils.FormCombinedID(agencyID, st.StopID),
-					TripID:           combinedTripID,
+			combinedServiceID := utils.FormCombinedID(agencyID, trip.ServiceID)
+			for _, offset := range routeScheduleOffsets(stopTimes[0].DepartureTime, frequencies[trip.ID]) {
+				if ctx.Err() != nil {
+					api.clientCanceledResponse(w, r, ctx.Err())
+					return
+				}
+				stopTimesList := routeScheduleStopTimes(stopTimes, offset, agencyID, combinedTripID, combinedServiceID)
+				tripsWithStopTimes = append(tripsWithStopTimes, models.TripStopTimes{
+					TripID:    combinedTripID,
+					StopTimes: stopTimesList,
 				})
+				stopTimesRefs = append(stopTimesRefs, stopTimesList)
 			}
-			tripsWithStopTimes = append(tripsWithStopTimes, models.TripStopTimes{
-				TripID:    combinedTripID,
-				StopTimes: stopTimesList,
-			})
-			stopTimesRefs = append(stopTimesRefs, stopTimesList)
 		}
 
 		formattedStopIDs := make([]string, len(orderedStopIDs))
@@ -346,6 +340,54 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		StopTripGroupings: stopTripGroupings,
 	}
 	api.sendResponse(w, r, models.NewEntryResponse(entry, *references, api.Clock))
+}
+
+// routeScheduleOffsets returns one offset per exact departure. The first
+// stop's template departure anchors the frequency window. Scheduled trips
+// and headway-only trips keep a single unshifted row.
+func routeScheduleOffsets(firstDeparture int64, frequencies []gtfsdb.Frequency) []time.Duration {
+	const maxExactRuns = 48 * 60
+	var offsets []time.Duration
+	for _, frequency := range frequencies {
+		headway := time.Duration(frequency.HeadwaySecs) * time.Second
+		if frequency.ExactTimes != 1 || headway <= 0 {
+			continue
+		}
+		for start := time.Duration(frequency.StartTime); start < time.Duration(frequency.EndTime); start += headway {
+			if len(offsets) == maxExactRuns {
+				return offsets
+			}
+			offsets = append(offsets, start-time.Duration(firstDeparture))
+		}
+	}
+	if len(offsets) == 0 {
+		return []time.Duration{0}
+	}
+	return offsets
+}
+
+func routeScheduleStopTimes(stopTimes []gtfsdb.StopTime, offset time.Duration, agencyID, combinedTripID, combinedServiceID string) []models.RouteStopTime {
+	stopTimesList := make([]models.RouteStopTime, 0, len(stopTimes))
+	for _, st := range stopTimes {
+		arrivalDur := time.Duration(st.ArrivalTime) + offset
+		departureDur := time.Duration(st.DepartureTime) + offset
+		// Passengers may alight unless drop_off_type is 1, and may
+		// board unless pickup_type is 1. An absent type is stored as
+		// NULL, which is the GTFS default of 0. Types 0, 2, and 3
+		// allow service. Java compares the clock time with > 0, so a
+		// midnight stop looks unavailable and these columns are ignored.
+		stopTimesList = append(stopTimesList, models.RouteStopTime{
+			ArrivalEnabled:   nulls.Int64OrDefault(st.DropOffType, 0) != pickupDropOffNotAvailable,
+			ArrivalTime:      models.NewModelDuration(arrivalDur),
+			DepartureEnabled: nulls.Int64OrDefault(st.PickupType, 0) != pickupDropOffNotAvailable,
+			DepartureTime:    models.NewModelDuration(departureDur),
+			ServiceID:        combinedServiceID,
+			StopHeadsign:     nulls.StringOrEmpty(st.StopHeadsign),
+			StopID:           utils.FormCombinedID(agencyID, st.StopID),
+			TripID:           combinedTripID,
+		})
+	}
+	return stopTimesList
 }
 
 // buildNoServiceResponse constructs the empty-schedule response for a route that has
