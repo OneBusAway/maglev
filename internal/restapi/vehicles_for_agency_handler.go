@@ -366,7 +366,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 // fillTripStatusFromSharedBuilder populates the tripStatus fields this handler
 // does not compute itself: the stop-relative fields, the distance fields,
-// scheduleDeviation and predicted. Every other real-time endpoint gets them from
+// scheduleDeviation, predicted and lastKnownLocation, plus orientation when the
+// vehicle has no bearing. Every other real-time endpoint gets them from
 // BuildTripStatus; this one carried a reduced copy of the logic and left them at
 // their zero values (#1195).
 //
@@ -407,6 +408,16 @@ func (api *RestAPI) fillTripStatusFromSharedBuilder(
 	status.DistanceAlongTrip = built.DistanceAlongTrip
 	// SetPredicted keeps Scheduled as its inverse.
 	status.SetPredicted(built.Predicted)
+
+	// The builder only sets LastKnownLocation from a live position, so a stale
+	// vehicle keeps its old output. Without a bearing, the handler has no
+	// orientation of its own and the builder's is inferred from the shape (#2483).
+	if built.LastKnownLocation != nil {
+		status.LastKnownLocation = built.LastKnownLocation
+		if vehicle.Position == nil || vehicle.Position.Bearing == nil {
+			status.Orientation = built.Orientation
+		}
+	}
 }
 
 // addRouteReference inserts a route reference keyed by its combined agencyID_routeID.
