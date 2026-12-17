@@ -1033,21 +1033,17 @@ func TestTripsForLocationHandler_UnreferencedStopsAreOmitted(t *testing.T) {
 }
 
 // TestTripsForLocationHandler_CandidateStopsAreNotCapped verifies that the
-// candidate stop set is not truncated, which previously dropped trips serving
-// only stops beyond the cap. The RABA fixture's own vehicles all happen to
-// serve stops early in the in-bounds ordering, so a mock vehicle is placed on
-// a trip that serves only a stop past the old cap: if the cap ever returns,
-// that stop drops out of the candidate set and this trip disappears from the
-// response.
+// candidate stop set passed to the scheduled pass is not truncated, which
+// previously dropped trips serving only stops beyond the cap. It seeds a
+// blockless, shaped scheduled trip with no live GPS position that serves only
+// stops beyond the old cap: if the cap ever returns, those stops drop out of
+// the candidate set and this trip disappears from the response.
 func TestTripsForLocationHandler_CandidateStopsAreNotCapped(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
-	defer cleanup()
+	api := createTestApiWithClock(t, clock.NewMockClock(tripsForLocationServiceDayClock))
+	defer api.Shutdown()
 
-	// createTestApiWithRealTimeData returns before the first feed poll lands, and
-	// this endpoint selects trips from live vehicles, so wait for one to arrive.
-	require.Eventually(t, func() bool {
-		return len(api.GtfsManager.GetRealTimeVehicles()) > 0
-	}, 10*time.Second, 20*time.Millisecond, "real-time vehicles never loaded")
+	require.Empty(t, api.GtfsManager.GetRealTimeVehicles(),
+		"this test covers the scheduled pass, so there must be no live vehicles")
 
 	ctx := context.Background()
 	params := &internalgtfs.LocationParams{
@@ -1067,18 +1063,10 @@ func TestTripsForLocationHandler_CandidateStopsAreNotCapped(t *testing.T) {
 		cappedStopIDs[stop.ID] = true
 	}
 
-	lateStop, lateTripID, lateTripRouteID := findTripServingOnlyLateStop(
-		t, ctx, api, uncapped[models.DefaultMaxCountForStops:], cappedStopIDs)
+	lateStop, lateTrip := findTripServingOnlyLateStop(
+		t, ctx, api, uncapped[models.DefaultMaxCountForStops:], cappedStopIDs, tripsForLocationServiceDayClock)
 
-	lat, lon := float32(lateStop.Lat), float32(lateStop.Lon)
-	vehicleTime := vehiclesRealTimeDataClock
-	api.GtfsManager.MockAddVehicleWithOptions("cap-regression-vehicle", lateTripID, lateTripRouteID,
-		internalgtfs.MockVehicleOptions{
-			Timestamp: &vehicleTime,
-			Position:  &gtfs.Position{Latitude: &lat, Longitude: &lon},
-		})
-
-	bounds := internalgtfs.BoundsFromParams(params, true)
+	seededTripID := seedScheduledTripOnLateStops(t, ctx, api, lateTrip)
 
 	resp, model := callAPIHandler[TripsForLocationResponse](t, api, tripsForLocationURL(2.0, 3.0))
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -1090,51 +1078,62 @@ func TestTripsForLocationHandler_CandidateStopsAreNotCapped(t *testing.T) {
 		returned[tripID] = true
 	}
 
-	assert.True(t, returned[lateTripID],
-		"trip %q serves only stop %q, which lies beyond the old %d-stop cap, and must still be returned",
-		lateTripID, lateStop.ID, models.DefaultMaxCountForStops)
-
-	// Every real-time vehicle positioned inside the bounds must be represented.
-	for _, vehicle := range api.GtfsManager.GetRealTimeVehicles() {
-		if vehicle.Trip == nil || vehicle.Position == nil ||
-			vehicle.Position.Latitude == nil || vehicle.Position.Longitude == nil {
-			continue
-		}
-		lat, lon := float64(*vehicle.Position.Latitude), float64(*vehicle.Position.Longitude)
-		if lat < bounds.MinLat || lat > bounds.MaxLat || lon < bounds.MinLon || lon > bounds.MaxLon {
-			continue
-		}
-
-		tripID := vehicle.Trip.ID.ID
-		stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, tripID)
-		require.NoError(t, err)
-		if len(stopTimes) == 0 {
-			continue
-		}
-
-		assert.True(t, returned[tripID], "in-bounds vehicle's trip %q must be returned", tripID)
-	}
+	assert.True(t, returned[seededTripID],
+		"scheduled trip %q serves only stops beyond the old %d-stop cap (including %q) and must still be returned without a live position",
+		seededTripID, models.DefaultMaxCountForStops, lateStop.ID)
 }
 
 // findTripServingOnlyLateStop returns a stop past the old cap together with a
-// trip that serves it but serves none of the stops within the old cap, so the
-// trip is only discoverable through the uncapped candidate stop set.
+// shaped trip whose stops all lie outside cappedStopIDs and whose service runs
+// on clockTime's service date.
 func findTripServingOnlyLateStop(
 	t *testing.T,
 	ctx context.Context,
 	api *RestAPI,
 	lateStops []gtfsdb.Stop,
 	cappedStopIDs map[string]bool,
-) (stop gtfsdb.Stop, tripID string, routeID string) {
+	clockTime time.Time,
+) (gtfsdb.Stop, gtfsdb.Trip) {
 	t.Helper()
 
+	queries := api.GtfsManager.GtfsDB.Queries
+	agencies := mustGetAgencies(t, api)
+	require.NotEmpty(t, agencies)
+	loc, err := loadAgencyLocation(agencies[0].ID, agencies[0].Timezone)
+	require.NoError(t, err)
+
+	activeServiceIDs, err := queries.GetActiveServiceIDsForDate(ctx, clockTime.In(loc).Format("20060102"))
+	require.NoError(t, err)
+	activeServices := make(map[string]bool, len(activeServiceIDs))
+	for _, id := range activeServiceIDs {
+		activeServices[id] = true
+	}
+
 	for _, stop := range lateStops {
-		tripIDs, err := api.GtfsManager.GtfsDB.Queries.GetTripIDsForStops(ctx, []string{stop.ID})
+		rows, err := api.GtfsManager.GtfsDB.DB.QueryContext(ctx,
+			`SELECT DISTINCT trip_id FROM stop_times WHERE stop_id = ?`, stop.ID)
 		require.NoError(t, err)
+		var tripIDs []string
+		for rows.Next() {
+			var id string
+			require.NoError(t, rows.Scan(&id))
+			tripIDs = append(tripIDs, id)
+		}
+		require.NoError(t, rows.Close())
+		require.NoError(t, rows.Err())
 
 		for _, candidateTripID := range tripIDs {
-			stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, candidateTripID)
+			trip, err := queries.GetTrip(ctx, candidateTripID)
 			require.NoError(t, err)
+			if !trip.ShapeID.Valid || !activeServices[trip.ServiceID] {
+				continue
+			}
+
+			stopTimes, err := queries.GetStopTimesForTrip(ctx, candidateTripID)
+			require.NoError(t, err)
+			if len(stopTimes) == 0 {
+				continue
+			}
 
 			servesCappedStop := false
 			for _, stopTime := range stopTimes {
@@ -1147,58 +1146,59 @@ func findTripServingOnlyLateStop(
 				continue
 			}
 
-			trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, candidateTripID)
-			require.NoError(t, err)
-			return stop, candidateTripID, trip.RouteID
+			return stop, trip
 		}
 	}
 
-	require.Fail(t, "no trip in the fixture serves only stops beyond the old cap")
-	return gtfsdb.Stop{}, "", ""
+	require.Fail(t, "no active shaped trip in the fixture serves only stops beyond the old cap")
+	return gtfsdb.Stop{}, gtfsdb.Trip{}
 }
 
-// TestCandidateTripIDsForStops_BatchesLargeStopSets covers the uncapped stop
-// set exceeding one batch: the batches together must return what a single
-// query would, proving concatenation rather than bind-limit avoidance —
-// modern SQLite's default bind limit (32766) is well above what this test
-// exercises.
-func TestCandidateTripIDsForStops_BatchesLargeStopSets(t *testing.T) {
-	api := createTestApi(t)
-	ctx := context.Background()
+// seedScheduledTripOnLateStops inserts a blockless scheduled trip cloning
+// templateTrip's route, service, shape, and stop sequence, stretched across
+// the service day so the scheduled pass places it at query time without any
+// live vehicle. Rows are removed via t.Cleanup.
+func seedScheduledTripOnLateStops(
+	t *testing.T,
+	ctx context.Context,
+	api *RestAPI,
+	templateTrip gtfsdb.Trip,
+) string {
+	t.Helper()
+	db := api.GtfsManager.GtfsDB.DB
+	queries := api.GtfsManager.GtfsDB.Queries
 
-	stops, err := api.GtfsManager.GtfsDB.Queries.ListStops(ctx)
+	stopTimes, err := queries.GetStopTimesForTrip(ctx, templateTrip.ID)
 	require.NoError(t, err)
-	require.NotEmpty(t, stops)
+	require.NotEmpty(t, stopTimes)
 
-	stopIDs := make([]string, 0, utils.IDsPerBatchedQuery+len(stops))
-	for len(stopIDs) <= utils.IDsPerBatchedQuery {
-		for _, stop := range stops {
-			stopIDs = append(stopIDs, stop.ID)
+	const seededTripID = "test-late-stops-scheduled-trip"
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM stop_times WHERE trip_id = ?`, seededTripID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM trips WHERE id = ?`, seededTripID)
+	})
+
+	const dayStartNs, dayEndNs = int64(0), int64(23*time.Hour + 59*time.Minute)
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO trips (id, route_id, service_id, shape_id, min_arrival_time, max_departure_time)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		seededTripID, templateTrip.RouteID, templateTrip.ServiceID, templateTrip.ShapeID, dayStartNs, dayEndNs)
+	require.NoError(t, err)
+
+	n := len(stopTimes)
+	for i, st := range stopTimes {
+		offsetNs := dayStartNs
+		if n > 1 {
+			offsetNs = int64(i) * dayEndNs / int64(n-1)
 		}
+		_, err = db.ExecContext(ctx,
+			`INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence)
+			 VALUES (?, ?, ?, ?, ?)`,
+			seededTripID, offsetNs, offsetNs, st.StopID, st.StopSequence)
+		require.NoError(t, err)
 	}
-	require.Greater(t, len(stopIDs), utils.IDsPerBatchedQuery,
-		"the input must span more than one batch for this test to mean anything")
 
-	batched, err := api.candidateTripIDsForStops(ctx, stopIDs)
-	require.NoError(t, err)
-
-	singleQuery, err := api.GtfsManager.GtfsDB.Queries.GetTripIDsForStops(ctx, stopIDs[:len(stops)])
-	require.NoError(t, err)
-
-	assert.ElementsMatch(t, singleQuery, uniqueStrings(batched))
-}
-
-func uniqueStrings(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	unique := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		unique = append(unique, value)
-	}
-	return unique
+	return seededTripID
 }
 
 // tripsForLocationServiceDayClock is noon Pacific on a Wednesday inside the
@@ -1714,6 +1714,114 @@ func TestTripsForLocation_PlacesShapelessScheduledTrips(t *testing.T) {
 	position := found["status"].(map[string]any)["position"].(map[string]any)
 	assert.InDelta(t, 37.7749+0.01/3, position["lat"], 1e-6)
 	assert.InDelta(t, -122.4194+0.01/3, position["lon"], 1e-6)
+}
+
+func TestTripsForLocationHandler_LiveVehicleInBoundsWithStopsOutside(t *testing.T) {
+	now := time.Date(2025, 6, 12, 10, 15, 0, 0, time.UTC)
+	const (
+		agencyID = "between-agency"
+		routeID  = "between-route"
+		tripID   = "between-trip"
+	)
+
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			agencyID + ",Between Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			routeID + "," + agencyID + ",BR,Between Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"between-svc,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"stop-south,South Stop,37.7000,-122.4000\n" +
+			"stop-north,North Stop,37.9000,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			routeID + ",between-svc," + tripID + ",Northbound,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			tripID + ",10:00:00,10:00:00,stop-south,1\n" +
+			tripID + ",10:30:00,10:30:00,stop-north,2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "live-between-stops.zip", files)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	// Search box centered between stop-south (37.70) and stop-north (37.90):
+	// latitudes 37.775..37.825 contain neither stop.
+	const queryURL = "/api/where/trips-for-location.json?key=TEST&lat=37.8000&lon=-122.4000&latSpan=0.05&lonSpan=0.05&includeStatus=true&includeSchedule=true"
+	wantTripID := utils.FormCombinedID(agencyID, tripID)
+
+	t.Run("includes trip when live GPS position is inside box", func(t *testing.T) {
+		api.GtfsManager.MockResetRealTimeData()
+		lat := float32(37.8000)
+		lon := float32(-122.4000)
+		api.GtfsManager.MockAddVehicleWithOptions("veh-inside", tripID, routeID,
+			internalgtfs.MockVehicleOptions{
+				Timestamp: &now,
+				Position:  &gtfs.Position{Latitude: &lat, Longitude: &lon},
+			})
+
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, queryURL)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, model.Data.List, 1)
+
+		entry := model.Data.List[0]
+		assert.Equal(t, wantTripID, entry.TripId)
+		require.NotNil(t, entry.Status)
+		assert.True(t, entry.Status.Predicted)
+		assert.InDelta(t, 37.8000, entry.Status.Position.Lat, 1e-5)
+		assert.InDelta(t, -122.4000, entry.Status.Position.Lon, 1e-5)
+		assert.NotEmpty(t, model.Data.References.Trips)
+		assert.NotEmpty(t, model.Data.References.Routes)
+		assert.NotEmpty(t, model.Data.References.Stops)
+	})
+
+	t.Run("omits trip when live GPS position moves outside box", func(t *testing.T) {
+		api.GtfsManager.MockResetRealTimeData()
+		lat := float32(37.7200)
+		lon := float32(-122.4000)
+		api.GtfsManager.MockAddVehicleWithOptions("veh-outside", tripID, routeID,
+			internalgtfs.MockVehicleOptions{
+				Timestamp: &now,
+				Position:  &gtfs.Position{Latitude: &lat, Longitude: &lon},
+			})
+
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, queryURL)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Empty(t, model.Data.List)
+	})
+
+	t.Run("omits trip when live vehicle has no position and stops are outside box", func(t *testing.T) {
+		api.GtfsManager.MockResetRealTimeData()
+		api.GtfsManager.MockAddVehicleWithOptions("veh-nopos", tripID, routeID,
+			internalgtfs.MockVehicleOptions{
+				Timestamp: &now,
+			})
+
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, queryURL)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Empty(t, model.Data.List)
+	})
+
+	t.Run("deduplicates trip when multiple live vehicles in box report same trip", func(t *testing.T) {
+		api.GtfsManager.MockResetRealTimeData()
+		lat := float32(37.8000)
+		lon := float32(-122.4000)
+		api.GtfsManager.MockAddVehicleWithOptions("veh-dup-1", tripID, routeID,
+			internalgtfs.MockVehicleOptions{
+				Timestamp: &now,
+				Position:  &gtfs.Position{Latitude: &lat, Longitude: &lon},
+			})
+		api.GtfsManager.MockAddVehicleWithOptions("veh-dup-2", tripID, routeID,
+			internalgtfs.MockVehicleOptions{
+				Timestamp: &now,
+				Position:  &gtfs.Position{Latitude: &lat, Longitude: &lon},
+			})
+
+		resp, model := callAPIHandler[TripsForLocationResponse](t, api, queryURL)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, model.Data.List, 1)
+		assert.Equal(t, wantTripID, model.Data.List[0].TripId)
+	})
 }
 
 // singleTripTripsForLocationFiles is a UTC feed with one trip, tfl-trip,
