@@ -107,10 +107,10 @@ func TestCalculateStopDirection_TripsSharingShape(t *testing.T) {
 	// E from T1 and N from T2 combine into NE. Both use the same shape but must
 	// have distinct validation results and orientation-cache keys.
 	assert.Equal(t, "NE", calculator.CalculateStopDirection(context.Background(), "S4"))
-	valid, ok := calculator.cache.Load().tripDistances.Load("T1")
+	valid, ok := calculator.tripDistances.Load("T1")
 	require.True(t, ok)
 	assert.Equal(t, true, valid)
-	valid, ok = calculator.cache.Load().tripDistances.Load("T2")
+	valid, ok = calculator.tripDistances.Load("T2")
 	require.True(t, ok)
 	assert.Equal(t, false, valid)
 }
@@ -154,10 +154,11 @@ func TestTripDistanceReadFailure_Retries(t *testing.T) {
 	db := &tripDistanceTestDB{DBTX: client.DB}
 	db.fail.Store(true)
 	calculator := NewAdvancedDirectionCalculator(gtfsdb.New(db))
+	logs := captureStructuredLogOutput(t)
 	assert.Empty(t, calculator.CalculateStopDirection(context.Background(), "S4"))
-	_, cached := calculator.cache.Load().directionResults.Load("S4")
-	assert.False(t, cached)
-	_, cached = calculator.cache.Load().tripDistances.Load("T1")
+	assert.Contains(t, logs.String(), "temporary trip-distance read failure")
+	assert.Contains(t, logs.String(), `"stopID":"S4"`)
+	_, cached := calculator.tripDistances.Load("T1")
 	assert.False(t, cached)
 	db.fail.Store(false)
 	assert.Equal(t, "N", calculator.CalculateStopDirection(context.Background(), "S4"))
@@ -184,31 +185,6 @@ func TestTripDistanceCache_ConcurrentStops(t *testing.T) {
 			assert.EqualValues(t, 1, db.reads.Load(), "one trip read across concurrent stop calculations")
 		})
 	}
-}
-
-func TestDirectionCacheReload_RetiresInflightCalculations(t *testing.T) {
-	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "0", "0", "0"}, increasingDirectionShape))
-	db := &tripDistanceTestDB{DBTX: client.DB, started: make(chan struct{}), release: make(chan struct{})}
-	calculator := NewAdvancedDirectionCalculator(gtfsdb.New(db))
-	oldCache := calculator.cache.Load()
-	done := make(chan string, 1)
-	go func() { done <- calculator.CalculateStopDirection(context.Background(), "S4") }()
-	<-db.started
-	calculator.ClearCache()
-	newCache := calculator.cache.Load()
-	require.NotSame(t, oldCache, newCache)
-	close(db.release)
-	assert.Equal(t, "N", <-done)
-	_, cached := newCache.directionResults.Load("S4")
-	assert.False(t, cached, "in-flight direction must stay in the retired cache")
-	_, cached = newCache.tripDistances.Load("T1")
-	assert.False(t, cached, "in-flight trip validation must stay in the retired cache")
-	// Change the feed distances so the next generation must validate again.
-	_, err := client.DB.Exec("UPDATE stop_times SET shape_dist_traveled = stop_sequence - 1")
-	require.NoError(t, err)
-	db.started = nil
-	assert.Equal(t, "E", calculator.CalculateStopDirection(context.Background(), "S4"))
-	assert.EqualValues(t, 2, db.reads.Load())
 }
 
 func TestPrecomputeDirections_StopDistancePlaceholders(t *testing.T) {

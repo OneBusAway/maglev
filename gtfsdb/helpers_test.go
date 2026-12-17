@@ -332,7 +332,8 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
     );
 	CREATE TABLE IF NOT EXISTS stops (
     	id TEXT PRIMARY KEY,
-    	code TEXT
+    	code TEXT,
+    	direction TEXT
 	);
 `
 	t.Cleanup(func() {

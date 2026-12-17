@@ -104,9 +104,6 @@ type Manager struct {
 	// Exported metrics client dependency
 	Metrics *metrics.Metrics
 
-	// May be nil when running without direction computation (e.g. in tests).
-	DirectionCalculator *AdvancedDirectionCalculator
-
 	// Tracks the last successful update time per feed
 	feedLastUpdate map[string]time.Time
 

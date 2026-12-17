@@ -10,10 +10,9 @@ import (
 // Application holds the dependencies for our HTTP handlers, helpers,
 // and middleware.
 type Application struct {
-	Config              appconf.Config
-	GtfsConfig          gtfs.Config
-	GtfsManager         *gtfs.Manager
-	DirectionCalculator *gtfs.AdvancedDirectionCalculator
-	Clock               clock.Clock
-	Metrics             *metrics.Metrics
+	Config      appconf.Config
+	GtfsConfig  gtfs.Config
+	GtfsManager *gtfs.Manager
+	Clock       clock.Clock
+	Metrics     *metrics.Metrics
 }

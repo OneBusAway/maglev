@@ -136,7 +136,6 @@ func TestBuildApplicationWithTestData(t *testing.T) {
 	require.NoError(t, err, "BuildApplication should not return an error with test data")
 	assert.NotNil(t, coreApp, "Application should not be nil")
 	assert.NotNil(t, coreApp.GtfsManager, "GTFS manager should be initialized")
-	assert.NotNil(t, coreApp.DirectionCalculator, "Direction calculator should be initialized")
 }
 
 func TestCreateServer(t *testing.T) {
