@@ -26,13 +26,13 @@ func openGtfsDB(config Config) (*gtfsdb.Client, error) {
 }
 
 // precomputeStopDirections stores each stop's direction for the feed now in
-// the database. A failure is logged, not returned: the API computes missing
-// directions on demand.
+// the database. A failure is logged, not returned: the API serves stops it
+// left without a direction as unknown.
 func precomputeStopDirections(ctx context.Context, client *gtfsdb.Client) {
 	precomputer := NewDirectionPrecomputer(client.Queries, client.DB)
 	if err := precomputer.PrecomputeAllDirections(ctx); err != nil {
 		logger := slog.Default().With(slog.String("component", "gtfs_db_builder"))
-		logging.LogError(logger, "Failed to precompute stop directions - API will fallback to on-demand calculation", err)
+		logging.LogError(logger, "Failed to precompute stop directions; stops without one are served as unknown", err)
 	}
 }
 
@@ -106,21 +106,15 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 
 // publishStaticSnapshot swaps in the region bounds, first agency and latest
 // trip departure of a reload.
-// The static lock covers only the swap and the cache replacement, so readers are
-// not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture tripDepartureBound) {
+// The static lock covers only the swap, so readers are not held up by the
+// logging that follows the reload.
+func (manager *Manager) publishStaticSnapshot(regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture tripDepartureBound) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
 	manager.regionBounds = regionBounds
 	manager.firstAgencyID = firstAgencyID
 	manager.latestTripDeparture = latestTripDeparture
-
-	// Replace direction and trip-distance caches together for the new feed.
-	// In-flight calculations retain the retired cache generation.
-	if changed && manager.DirectionCalculator != nil {
-		manager.DirectionCalculator.ClearCache()
-	}
 }
 
 // FirstStaticAgencyID returns the first agency ID of the loaded static feed. It is
@@ -206,7 +200,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
+	manager.publishStaticSnapshot(newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))

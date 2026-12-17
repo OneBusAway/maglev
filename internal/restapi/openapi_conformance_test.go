@@ -138,7 +138,6 @@ func createConformanceTestApi(t *testing.T) *RestAPI {
 		if err != nil {
 			t.Fatalf("Failed to initialize shared test GTFS manager: %v", err)
 		}
-		testDirectionCalculator = gtfs.NewAdvancedDirectionCalculator(testGtfsManager.GtfsDB.Queries)
 	})
 
 	gtfsConfig := gtfs.Config{
@@ -152,10 +151,9 @@ func createConformanceTestApi(t *testing.T) *RestAPI {
 			ApiKeys:   []string{"TEST"},
 			RateLimit: 1000, // High rate limit for conformance testing
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         testGtfsManager,
-		DirectionCalculator: testDirectionCalculator,
-		Clock:               clock.RealClock{},
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: testGtfsManager,
+		Clock:       clock.RealClock{},
 	}
 
 	api := NewRestAPI(application)
@@ -503,17 +501,14 @@ func TestOpenAPIConformance_RealTimeEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	defer gtfsManager.Shutdown(context.Background())
 
-	dirCalc := gtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries)
-
 	application := &app.Application{
 		Config: appconf.Config{
 			Env:       appconf.EnvFlagToEnvironment("test"),
 			ApiKeys:   []string{"TEST"},
 			RateLimit: 100,
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         gtfsManager,
-		DirectionCalculator: dirCalc,
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: gtfsManager,
 		// At the fixture's feed time, so trip-for-vehicle still holds the vehicle's
 		// record: the trip updates are from 2025 and expire under the real clock.
 		Clock: clock.NewMockClock(vehiclesRealTimeDataClock),
