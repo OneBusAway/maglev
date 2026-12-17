@@ -53,16 +53,16 @@ func appendSituationCandidates(ids []string, id string) []string {
 
 // loadSituationAgencies keeps independent lookup failures local: missing maps
 // fall back during qualification rather than preventing situation construction.
-func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert) situationAgencyLookup {
+func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert, firstStaticAgencyID string) situationAgencyLookup {
 	agencies := situationAgencyLookup{
 		known: make(map[string]struct{}), routes: make(map[string]string),
 		stops: make(map[string]string), trips: make(map[string]string),
+		firstStaticAgencyID: firstStaticAgencyID,
 	}
 	if api == nil || api.Application == nil || api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil || api.GtfsManager.GtfsDB.Queries == nil {
 		return agencies
 	}
 	ids := collectSituationEntityIDs(alerts)
-	agencies.firstStaticAgencyID = api.GtfsManager.FirstStaticAgencyID()
 	api.loadSituationKnownAgencies(ctx, agencies.known)
 	api.loadSituationRouteAgencies(ctx, ids.routes, agencies.routes, "routes")
 	api.loadSituationStopAgencies(ctx, ids.stops, agencies.stops)

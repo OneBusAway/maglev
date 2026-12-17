@@ -91,7 +91,7 @@ func TestSituationReferenceLookupFailures(t *testing.T) {
 				db.Queries = gtfsdb.New(probe)
 				var logs bytes.Buffer
 				ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)))
-				got := api.BuildSituationReferences(ctx, feedAlertsForTest("", alerts))
+				got := api.BuildSituationReferences(ctx, mustFirstAgencyID(t, api), feedAlertsForTest("", alerts))
 				require.Len(t, got, 2)
 				require.Equal(t, "first", got[0].ID)
 				require.Equal(t, "second", got[1].ID)
@@ -126,7 +126,7 @@ func TestSituationReferenceLookupFailures(t *testing.T) {
 // usable without changing empty-array or first-translation semantics.
 func TestSituationReferencesWithoutDatabase(t *testing.T) {
 	var api *RestAPI
-	empty := api.BuildSituationReferences(context.Background(), nil)
+	empty := api.BuildSituationReferences(context.Background(), "", nil)
 	encoded, err := json.Marshal(empty)
 	require.NoError(t, err)
 	require.Equal(t, "[]", string(encoded))
@@ -134,7 +134,7 @@ func TestSituationReferencesWithoutDatabase(t *testing.T) {
 		ID: "empty", Effect: gtfs.UnknownEffect,
 		Header: []gtfs.AlertText{{Text: ""}, {Text: "ignored"}},
 	}}
-	got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", alerts))
+	got := api.BuildSituationReferences(context.Background(), "", feedAlertsForTest("", alerts))
 	require.Len(t, got, 1)
 	require.NotNil(t, got[0].ActiveWindows)
 	require.NotNil(t, got[0].AllAffects)
@@ -166,7 +166,7 @@ func TestSituationReferencesSharedStopAgency(t *testing.T) {
 	require.Equal(t, "00", rows[0].ID)
 	require.Equal(t, "25", rows[1].ID)
 	agency, stop := "25", "1056"
-	got := api.BuildSituationReferences(ctx, feedAlertsForTest("", []gtfs.Alert{{InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &agency, StopID: &stop}}}}))
+	got := api.BuildSituationReferences(ctx, mustFirstAgencyID(t, api), feedAlertsForTest("", []gtfs.Alert{{InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &agency, StopID: &stop}}}}))
 	require.Len(t, got, 1)
 	require.Len(t, got[0].AllAffects, 1)
 	require.Equal(t, "00_1056", got[0].AllAffects[0].StopID, "the first database agency wins over later rows and the selector")
@@ -177,7 +177,7 @@ func TestSituationReferencesSharedStopAgency(t *testing.T) {
 func TestSituationReferencesWindowsAndTranslations(t *testing.T) {
 	api := &RestAPI{}
 	zero, start, end := time.Unix(0, 0), time.Unix(2, 0), time.Unix(3, 0)
-	got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{
+	got := api.BuildSituationReferences(context.Background(), "", feedAlertsForTest("", []gtfs.Alert{{
 		ActivePeriods: []gtfs.AlertActivePeriod{{}, {StartsAt: &zero}, {EndsAt: &end}, {StartsAt: &start, EndsAt: &end}},
 		Header:        []gtfs.AlertText{{Text: "First", Language: "en"}, {Text: "Second", Language: "fr"}},
 		Description:   []gtfs.AlertText{{Text: ""}, {Text: "Ignored"}},
@@ -210,7 +210,7 @@ func TestSituationReferencesLaterBatchFailure(t *testing.T) {
 		t.Run(strconv.Itoa(failCall), func(t *testing.T) {
 			probe := &situationLookupDB{DBTX: db.DB, failCall: failCall, failWith: errors.New("second route batch failed")}
 			db.Queries = gtfsdb.New(probe)
-			got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{InformedEntities: entities}}))
+			got := api.BuildSituationReferences(context.Background(), mustFirstAgencyID(t, api), feedAlertsForTest("", []gtfs.Alert{{InformedEntities: entities}}))
 			require.Len(t, got, 1)
 			require.Len(t, got[0].AllAffects, len(entities))
 			require.Len(t, probe.calls, 3)
@@ -254,7 +254,7 @@ func TestSituationReferenceTranslationFields(t *testing.T) {
 					alert.URL, want.URL = tc.texts, tc.want
 				}
 				api := &RestAPI{}
-				got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{alert}))
+				got := api.BuildSituationReferences(context.Background(), "", feedAlertsForTest("", []gtfs.Alert{alert}))
 				require.Len(t, got, 1)
 				require.Equal(t, want.Summary, got[0].Summary)
 				require.Equal(t, want.Description, got[0].Description)
@@ -274,7 +274,7 @@ func TestSituationReferencesSeverityIsNoImpact(t *testing.T) {
 		effects = append(effects, gtfs.AlertEffect(value))
 	}
 	for _, effect := range effects {
-		got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{Effect: effect}}))
+		got := api.BuildSituationReferences(context.Background(), "", feedAlertsForTest("", []gtfs.Alert{{Effect: effect}}))
 		require.Len(t, got, 1)
 		require.Equal(t, "noImpact", got[0].Severity, "effect %d", effect)
 	}

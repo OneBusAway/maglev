@@ -65,6 +65,18 @@ type tripStatusInput struct {
 	vehicle     *gtfs.Vehicle
 	serviceDate time.Time
 	currentTime time.Time
+	// fallback resolves the situation ID prefix of the trip's alerts.
+	fallback *situationAgencyFallback
+}
+
+// tripStatusShared holds the state one request shares across every trip status
+// it builds.
+type tripStatusShared struct {
+	// freqMap supplies batch-fetched frequency rows, avoiding a per-call query.
+	// Nil makes each status query its own.
+	freqMap map[string][]gtfsdb.Frequency
+	// fallback resolves the situation ID prefix of the trips' alerts.
+	fallback *situationAgencyFallback
 }
 
 // preparedTripStatus holds the vehicle record and deviation used for both
@@ -94,14 +106,14 @@ type preparedTripStatus struct {
 // the amplification matters for the plural arrivals-and-departures endpoint
 // which is called per-arrival-row across wide time windows.
 //
-// freqMap supplies batch-fetched frequency rows, avoiding a per-call query.
+// shared carries the request's batch-fetched frequencies and situation fallback.
 func (api *RestAPI) BuildTripStatus(
 	ctx context.Context,
 	agencyID, tripID string,
 	vehicle *gtfs.Vehicle,
 	serviceDate time.Time,
 	currentTime time.Time,
-	freqMap map[string][]gtfsdb.Frequency,
+	shared tripStatusShared,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	if vehicle == nil {
 		vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
@@ -111,7 +123,7 @@ func (api *RestAPI) BuildTripStatus(
 			vehicle = checked
 		}
 	}
-	return api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+	return api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, shared)
 }
 
 // buildTripStatusForVehicle builds status from the caller's vehicle selection
@@ -122,11 +134,12 @@ func (api *RestAPI) buildTripStatusForVehicle(
 	vehicle *gtfs.Vehicle,
 	serviceDate time.Time,
 	currentTime time.Time,
-	freqMap map[string][]gtfsdb.Frequency,
+	shared tripStatusShared,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	prepared := api.prepareTripStatus(ctx, tripStatusInput{
 		agencyID: agencyID, tripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
-	}, freqMap)
+		fallback: shared.fallback,
+	}, shared.freqMap)
 	return api.completeTripStatus(ctx, prepared)
 }
 
@@ -172,7 +185,7 @@ func (api *RestAPI) prepareTripStatus(ctx context.Context, input tripStatusInput
 
 func (api *RestAPI) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*models.TripStatus, *tripStatusExtras, error) {
 	status, extras, input := prepared.status, &prepared.extras, prepared.input
-	extras.situations = api.situationRefsForTrip(ctx, input.tripID)
+	extras.situations = api.situationRefsForTrip(ctx, input.tripID, input.fallback)
 	status.SituationIDs = situationIDsFromRefs(extras.situations)
 	extras.tripBlockSequence = api.calculateBlockTripSequence(ctx, input.tripID, input.serviceDate)
 	if extras.tripBlockSequence > 0 {
@@ -1208,21 +1221,20 @@ func distanceToLineSegment(px, py, x1, y1, x2, y2 float64) (distance, ratio floa
 // appendStopScopedSituationRefs adds route+stop and trip+stop alerts for the
 // arrival's stop onto the trip-scoped base refs. base may be nil. Empty stopCode
 // leaves base unchanged. Index keys are bare GTFS IDs, not FormCombinedID.
-func (api *RestAPI) appendStopScopedSituationRefs(base []situationRef, tripID, routeID, stopCode string) []situationRef {
+func (api *RestAPI) appendStopScopedSituationRefs(ctx context.Context, base []situationRef, tripID, routeID, stopCode string, fallback *situationAgencyFallback) []situationRef {
 	if stopCode == "" {
 		return base
 	}
-	firstAgency := api.GtfsManager.FirstStaticAgencyID()
 	merged := append([]situationRef(nil), base...)
-	merged = append(merged, situationRefsFromAlerts(api.GtfsManager.GetAlertsForRouteStop(routeID, stopCode), firstAgency)...)
-	merged = append(merged, situationRefsFromAlerts(api.GtfsManager.GetAlertsForTripStop(tripID, stopCode), firstAgency)...)
+	merged = append(merged, fallback.refs(ctx, api.GtfsManager.GetAlertsForRouteStop(routeID, stopCode))...)
+	merged = append(merged, fallback.refs(ctx, api.GtfsManager.GetAlertsForTripStop(tripID, stopCode))...)
 	return dedupeSituationRefs(merged)
 }
 
 // situationRefsForTrip resolves the alerts affecting a trip and pairs each with
 // the situation ID that refers to it, so a caller needing both the entry IDs and
 // the situation references gets them from one lookup.
-func (api *RestAPI) situationRefsForTrip(ctx context.Context, tripID string) []situationRef {
+func (api *RestAPI) situationRefsForTrip(ctx context.Context, tripID string, fallback *situationAgencyFallback) []situationRef {
 	var routeID string
 	var agencyID string
 
@@ -1249,7 +1261,7 @@ func (api *RestAPI) situationRefsForTrip(ctx context.Context, tripID string) []s
 		}
 	}
 
-	return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(tripID, routeID, agencyID), api.GtfsManager.FirstStaticAgencyID())
+	return fallback.refs(ctx, api.GtfsManager.GetAlertsByIDs(tripID, routeID, agencyID))
 }
 
 func (api *RestAPI) calculateOffsetForStop(

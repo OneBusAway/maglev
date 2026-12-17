@@ -886,6 +886,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 
 	var result []models.TripsForLocationListEntry
 	situations := newSituationCollector()
+	fallback := api.newSituationAgencyFallback()
 
 	for _, tripID := range validVehicleTrips {
 		if ctx.Err() != nil {
@@ -937,7 +938,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 
 		if request.IncludeStatus {
 			var statusErr error
-			status, _, statusErr = api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, request.CurrentTime, freqMap)
+			status, _, statusErr = api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, request.CurrentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 			if statusErr != nil {
 				reqLogger.Warn("BuildTripStatus failed", "tripID", tripID, "error", statusErr)
 				status = nil
@@ -960,10 +961,14 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			Schedule:     schedule,
 			Status:       status,
 			ServiceDate:  servicedate.OffsetBase(serviceDate).UnixMilli(),
-			SituationIds: situations.add(alerts, api.GtfsManager.FirstStaticAgencyID()),
+			SituationIds: situations.addRefs(fallback.refs(ctx, alerts)),
 			TripId:       utils.FormCombinedID(agencyID, tripID),
 		}
 		result = append(result, entry)
+	}
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return nil, nil
 	}
 	return result, situations.refs
 }

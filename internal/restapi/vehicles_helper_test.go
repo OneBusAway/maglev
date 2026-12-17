@@ -491,6 +491,7 @@ func TestVehicleSituationRefs_InterlinedActiveRouteAlert(t *testing.T) {
 		tripRouteRef{tripID: "situ-active-trip", routeID: activeRoute},
 		tripRouteRef{tripID: "situ-nominal-trip", routeID: nominalRoute},
 		routeByID,
+		api.newSituationAgencyFallback(),
 	)
 
 	found := false

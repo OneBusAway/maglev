@@ -80,7 +80,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 	// farthest stops must sort last.
 	sortStopsByDistance(stops, params.Location)
 
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(api.newSituationAgencyFallback())
 	pending, err := api.arrivalsForStops(ctx, multiStopArrivalsInput{
 		Stops:           stops,
 		Agencies:        agencies,
@@ -132,8 +132,12 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 
 	// A route can serve a retained stop and still have every arrival fall
 	// outside the window. Those route alerts belong on the entry anyway.
-	if err := api.addRouteAlertsForStops(ctx, bareStopIDs(lists.stops), entrySituations); err != nil {
+	if err := api.addRouteAlertsForStops(ctx, bareStopIDs(lists.stops), entrySituations, acc.fallback); err != nil {
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
+		return
+	}
+	if err := acc.fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 
@@ -174,7 +178,7 @@ func (api *RestAPI) finishRetainedLocationArrivals(
 	if err := api.finishArrivalTripStatus(ctx, lists.arrivals, pending.Arrivals[:len(lists.arrivals)], acc); err != nil {
 		return err
 	}
-	return api.addStopLevelArrivalAlerts(ctx, stops, agencies, entrySituations)
+	return api.addStopLevelArrivalAlerts(ctx, stops, agencies, entrySituations, acc.fallback)
 }
 
 // locationLists holds the response lists and matched stop rows retained under
@@ -238,7 +242,7 @@ func retainedAccumulator(
 	entrySituations *situationCollector,
 	agencies *stopAgencyIndex,
 ) *arrivalsAccumulator {
-	refAcc := newArrivalsAccumulator()
+	refAcc := newArrivalsAccumulator(acc.fallback)
 	refAcc.situations = newSituationCollector()
 	refAcc.situations.addRefs(entrySituations.refs)
 	refAcc.situations.addRefs(acc.situations.refs)

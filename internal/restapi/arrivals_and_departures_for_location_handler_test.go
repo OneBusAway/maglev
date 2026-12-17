@@ -963,7 +963,7 @@ func TestAddRouteAlertsForStopsSkipsEmptyInput(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	require.NoError(t, api.addRouteAlertsForStops(ctx, nil, newSituationCollector()))
+	require.NoError(t, api.addRouteAlertsForStops(ctx, nil, newSituationCollector(), api.newSituationAgencyFallback()))
 }
 
 func TestAddRouteAlertsForStopsQueryError(t *testing.T) {
@@ -971,7 +971,7 @@ func TestAddRouteAlertsForStopsQueryError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := api.addRouteAlertsForStops(ctx, []string{testdata.Stop4062.Code}, newSituationCollector())
+	err := api.addRouteAlertsForStops(ctx, []string{testdata.Stop4062.Code}, newSituationCollector(), api.newSituationAgencyFallback())
 	require.Error(t, err)
 }
 
@@ -1046,7 +1046,7 @@ func TestAddRouteAlertsForStopsKeepsAgencyUnderscore(t *testing.T) {
 	})
 
 	situations := newSituationCollector()
-	require.NoError(t, api.addRouteAlertsForStops(context.Background(), []string{testdata.Stop4062.Code}, situations))
+	require.NoError(t, api.addRouteAlertsForStops(context.Background(), []string{testdata.Stop4062.Code}, situations, api.newSituationAgencyFallback()))
 
 	ids := situationIDsFromRefs(situations.refs)
 	assert.Contains(t, ids, utils.FormCombinedID(agencyID, alertID))
@@ -1054,8 +1054,8 @@ func TestAddRouteAlertsForStopsKeepsAgencyUnderscore(t *testing.T) {
 }
 
 func TestRetainRoute_AgencyWithUnderscore(t *testing.T) {
-	acc := newArrivalsAccumulator()
-	refAcc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
+	refAcc := newArrivalsAccumulator(nil)
 
 	route := gtfsdb.Route{
 		ID:       "ROUTE_100",
@@ -1069,13 +1069,13 @@ func TestRetainRoute_AgencyWithUnderscore(t *testing.T) {
 }
 
 func TestRetainRoute_RejectsOtherAgency(t *testing.T) {
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
 	acc.routes["ROUTE_100"] = &gtfsdb.Route{ID: "ROUTE_100", AgencyID: "OTHER"}
 
 	routeIndex := buildCombinedRouteIndex(acc, nil)
 	for _, combinedID := range []string{"AGENCY_ONE_ROUTE_100", "AGENCY_ROUTE_100"} {
 		t.Run(combinedID, func(t *testing.T) {
-			refAcc := newArrivalsAccumulator()
+			refAcc := newArrivalsAccumulator(nil)
 			retainRoute(refAcc, combinedID, routeIndex)
 			assert.Empty(t, refAcc.routes)
 		})
@@ -1083,8 +1083,8 @@ func TestRetainRoute_RejectsOtherAgency(t *testing.T) {
 }
 
 func TestRetainRoute_EmptyCombinedID(t *testing.T) {
-	acc := newArrivalsAccumulator()
-	refAcc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
+	refAcc := newArrivalsAccumulator(nil)
 	acc.routes["ROUTE_100"] = &gtfsdb.Route{ID: "ROUTE_100"}
 
 	retainRoute(refAcc, "", buildCombinedRouteIndex(acc, nil))
@@ -1156,11 +1156,11 @@ func TestArrivalsAndDeparturesForLocationRouteAlertUnderscoreAgency(t *testing.T
 	assert.Empty(t, model.Data.Entry.ArrivalsAndDepartures)
 	// The alert names no agency, so it takes the first static agency's prefix
 	// rather than the underscore agency that owns the stop.
-	assert.Contains(t, model.Data.Entry.SituationIDs, utils.FormCombinedID(api.GtfsManager.FirstStaticAgencyID(), alertID))
+	assert.Contains(t, model.Data.Entry.SituationIDs, utils.FormCombinedID(mustFirstAgencyID(t, api), alertID))
 }
 
 func TestStopReferenceAgencies_CanonicalStopWinsCombinedIDCollision(t *testing.T) {
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
 	acc.stopIDs["TWO_s3b"] = true
 	acc.stopIDs["s3b"] = true
 	recordStatusStop(acc, "AGENCY_TWO_s3b", "AGENCY_TWO")
@@ -1174,7 +1174,7 @@ func TestStopReferenceAgencies_CanonicalStopWinsCombinedIDCollision(t *testing.T
 }
 
 func TestRetainedAccumulator_UsesOnlyKeptTripStatus(t *testing.T) {
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(nil)
 	recordStatusStop(acc, "AGENCY_ONE_stop", "AGENCY_ONE")
 	recordStatusStop(acc, "AGENCY_TWO_stop", "AGENCY_TWO")
 	trip := &gtfsdb.Trip{ID: "active_trip", RouteID: "active_route"}
