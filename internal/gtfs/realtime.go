@@ -658,7 +658,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		for i := range vehicleData.Vehicles {
 			vehicleData.Vehicles[i].Position = sanitizeVehiclePosition(vehicleData.Vehicles[i].Position)
 		}
-		normalizeVehicleTimestamps(vehicleData.Vehicles, time.Now())
+		normalizeVehicleTimestamps(vehicleData, time.Now())
 		var ok bool
 		vehicleData.Vehicles, vehicleAgencies, ok = manager.attributeFeedVehicles(ctx, logger, feedCfg, vehicleData.Vehicles)
 		if !ok {
@@ -944,10 +944,7 @@ const maxPlausibleTimestampAge = 100 * 365 * 24 * time.Hour
 // the feed freezes. With no header it takes the fetch time. It returns that feed
 // time.
 func normalizeTripUpdateTimestamps(tripData *gtfs.Realtime, fetchedAt time.Time) time.Time {
-	feedTime := fetchedAt
-	if tripData.CreatedAt.Unix() > 0 {
-		feedTime = timestampInSeconds(tripData.CreatedAt, fetchedAt)
-	}
+	feedTime := feedDataTime(tripData.CreatedAt, fetchedAt)
 	for i := range tripData.Trips {
 		timestamp := tripData.Trips[i].Timestamp
 		normalized := feedTime
@@ -960,17 +957,33 @@ func normalizeTripUpdateTimestamps(tripData *gtfs.Realtime, fetchedAt time.Time)
 }
 
 // normalizeVehicleTimestamps corrects vehicle timestamps that a feed sent in
-// milliseconds, as Java's ensureMillis does for vehicle positions too. Each
-// vehicle gets a new pointer because the parsed feed may share the old one.
-func normalizeVehicleTimestamps(vehicles []gtfs.Vehicle, fetchedAt time.Time) {
-	for i := range vehicles {
-		timestamp := vehicles[i].Timestamp
+// milliseconds, as Java's ensureMillis does for vehicle positions too. A zero
+// timestamp takes the feed's time, as a trip update's does: go-gtfs reads it
+// as 1970, which would put the vehicle outside every age window, while Java
+// dates the vehicle's record by the feed (GtfsRealtimeTripLibrary.java:532).
+// Each vehicle gets a new pointer because the parsed feed may share the old one.
+func normalizeVehicleTimestamps(vehicleData *gtfs.Realtime, fetchedAt time.Time) {
+	feedTime := feedDataTime(vehicleData.CreatedAt, fetchedAt)
+	for i := range vehicleData.Vehicles {
+		timestamp := vehicleData.Vehicles[i].Timestamp
 		if timestamp == nil {
 			continue
 		}
-		normalized := timestampInSeconds(*timestamp, fetchedAt)
-		vehicles[i].Timestamp = &normalized
+		normalized := feedTime
+		if timestamp.Unix() != 0 {
+			normalized = timestampInSeconds(*timestamp, fetchedAt)
+		}
+		vehicleData.Vehicles[i].Timestamp = &normalized
 	}
+}
+
+// feedDataTime is when a feed's data was produced: its header time, corrected
+// from milliseconds, or the fetch time when the header is missing or zero.
+func feedDataTime(headerTime, fetchedAt time.Time) time.Time {
+	if headerTime.Unix() > 0 {
+		return timestampInSeconds(headerTime, fetchedAt)
+	}
+	return fetchedAt
 }
 
 // timestampInSeconds corrects a time parsed from a millisecond value as seconds.
