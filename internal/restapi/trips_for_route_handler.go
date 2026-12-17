@@ -1231,7 +1231,51 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 		reqLogger.Warn("trips-for-route: failed to fetch null-block trips", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
 	}
+	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day.sinceStartNs)
+	if err != nil {
+		reqLogger.Warn("trips-for-route: failed to check null-block trip schedules", "route_id", routeID, "error", err)
+		return blockIDs, nil, nil
+	}
 	return blockIDs, nullBlockTrips, nil
+}
+
+// nullBlockTripsRunning narrows the null-block trips found in the discovery
+// window to those that are actually running. The -30m/+10m window only finds
+// candidates: a blocked trip is kept only while sinceStartNs is inside its
+// scheduled span, so a trip with no block_id has to meet the same test. One with
+// a live vehicle stays for the whole window, since it may be running late or early.
+func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, sinceStartNs int64) ([]string, error) {
+	if len(tripIDs) == 0 {
+		return nil, nil
+	}
+	trips, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetch null-block trips: %w", err)
+	}
+	tripsByID := make(map[string]gtfsdb.Trip, len(trips))
+	for _, trip := range trips {
+		tripsByID[trip.ID] = trip
+	}
+
+	running := make([]string, 0, len(tripIDs))
+	for _, id := range tripIDs {
+		trip, found := tripsByID[id]
+		if !found {
+			continue
+		}
+		if scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) ||
+			api.GtfsManager.GetVehicleForTrip(ctx, id) != nil {
+			running = append(running, id)
+		}
+	}
+	return running, nil
+}
+
+// scheduledSpanCovers reports whether sinceStartNs, nanoseconds since the
+// service day's start, falls within a trip's first arrival and last departure.
+func scheduledSpanCovers(minArrival, maxDeparture sql.NullInt64, sinceStartNs int64) bool {
+	return minArrival.Valid && maxDeparture.Valid &&
+		minArrival.Int64 <= sinceStartNs && sinceStartNs <= maxDeparture.Int64
 }
 
 // tripWindowOverlapsRange reports whether the trip's scheduled window
