@@ -871,15 +871,57 @@ func TestSearchStopsHandlerRouteTypeExclusion(t *testing.T) {
 	require.Len(t, stopsResp.Data.List, 1, "Expected Double School Bus Stop to be included despite all routes being special")
 	assert.True(t, strings.HasSuffix(stopsResp.Data.List[0].ID, "two_school_routes_stop"))
 
-	// Test maxCount filtering scenario
+	// Test maxCount filtering scenario: the two single-route school-bus ghosts
+	// (RABA_limit_ghost_1, RABA_limit_ghost_2) sort ahead of RABA_limit_valid_3,
+	// so they must be excluded before maxCount=2 and limitExceeded are evaluated.
 	resp, stopsResp = callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"Limit Test"}, "maxCount": {"2"}}))
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.True(t, stopsResp.Data.LimitExceeded, "Expected LimitExceeded to be true because FTS query matched 3 limits")
-	// SearchStopsByName orders by combined ID, so the 3 matches are fetched as
-	// RABA_limit_ghost_1, RABA_limit_ghost_2, RABA_limit_valid_3; truncating to
-	// maxCount=2 leaves the two single-route school-bus ghosts, both of which the
-	// route-type filter drops.
-	assert.Empty(t, stopsResp.Data.List, "Expected no items after filtering truncated results")
+	assert.False(t, stopsResp.Data.LimitExceeded, "Expected LimitExceeded to be false because only 1 valid stop remains after filtering")
+	require.Len(t, stopsResp.Data.List, 1, "Expected RABA_limit_valid_3 to be returned instead of being displaced by ghost stops")
+	assert.True(t, strings.HasSuffix(stopsResp.Data.List[0].ID, "limit_valid_3"))
+}
+
+// TestSearchStopsHandlerMaxCountWithTrailingSpecialVehicleStop verifies that a
+// special-vehicle-only stop sorting at the (maxCount + 1)-th position does not
+// cause limitExceeded to be reported as true when no more valid stops exist.
+func TestSearchStopsHandlerMaxCountWithTrailingSpecialVehicleStop(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	db := api.GtfsManager.GtfsDB.DB
+
+	registerStopFixtureCleanup(t, db, `'trailing_valid_1', 'trailing_valid_2', 'trailing_zzz_ghost_3'`,
+		`DELETE FROM stop_times WHERE trip_id IN ('trailing_valid_trip', 'trailing_school_trip')`,
+		`DELETE FROM trips WHERE id IN ('trailing_valid_trip', 'trailing_school_trip')`,
+		`DELETE FROM routes WHERE id IN ('trailing_valid_route', 'trailing_school_route')`,
+		`DELETE FROM stops WHERE id IN ('trailing_valid_1', 'trailing_valid_2', 'trailing_zzz_ghost_3')`,
+	)
+
+	_, err := db.Exec(`
+		INSERT OR IGNORE INTO agencies (id, name, url, timezone) VALUES ('RABA', 'RABA', 'http://raba.com', 'America/Los_Angeles');
+		INSERT OR IGNORE INTO calendar (id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date) VALUES ('service_1', 1, 1, 1, 1, 1, 1, 1, '20230101', '20251231');
+		INSERT INTO routes (id, agency_id, short_name, type) VALUES ('trailing_valid_route', 'RABA', 'Valid Route', 3);
+		INSERT INTO routes (id, agency_id, short_name, type) VALUES ('trailing_school_route', 'RABA', 'School Route', 712);
+		INSERT INTO trips (id, route_id, service_id) VALUES ('trailing_valid_trip', 'trailing_valid_route', 'service_1');
+		INSERT INTO trips (id, route_id, service_id) VALUES ('trailing_school_trip', 'trailing_school_route', 'service_1');
+
+		-- Two valid stops followed lexicographically by a single-route school-bus stop
+		INSERT INTO stops (id, name, lat, lon, location_type) VALUES ('trailing_valid_1', 'Trailing Test Stop 1', 40.0, -120.0, 0);
+		INSERT INTO stops (id, name, lat, lon, location_type) VALUES ('trailing_valid_2', 'Trailing Test Stop 2', 40.0, -120.0, 0);
+		INSERT INTO stops (id, name, lat, lon, location_type) VALUES ('trailing_zzz_ghost_3', 'Trailing Test Ghost 3', 40.0, -120.0, 0);
+
+		INSERT INTO stop_times (trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES ('trailing_valid_trip', 'trailing_valid_1', 1, 28800, 28800);
+		INSERT INTO stop_times (trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES ('trailing_valid_trip', 'trailing_valid_2', 2, 28800, 28800);
+		INSERT INTO stop_times (trip_id, stop_id, stop_sequence, arrival_time, departure_time) VALUES ('trailing_school_trip', 'trailing_zzz_ghost_3', 1, 28800, 28800);
+	`)
+	require.NoError(t, err)
+
+	rebuildStopIndexes(t, api)
+
+	resp, stopsResp := callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"Trailing Test"}, "maxCount": {"2"}}))
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.False(t, stopsResp.Data.LimitExceeded, "Expected LimitExceeded to be false when the 3rd match is a special-vehicle-only stop")
+	require.Len(t, stopsResp.Data.List, 2)
 }
 
 func TestSearchStopsHandlerParentStationCrossAgencyReference(t *testing.T) {
