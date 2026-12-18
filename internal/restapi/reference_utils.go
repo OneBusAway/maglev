@@ -530,31 +530,6 @@ func mapAlertCauseToReason(cause gtfs.AlertCause) string {
 	return gtfs.UnknownCause.String()
 }
 
-func mapAlertEffectToSeverity(effect gtfs.AlertEffect) string {
-	switch effect {
-	case 1: // NO_SERVICE
-		return "severe"
-	case 2: // REDUCED_SERVICE
-		return "normal"
-	case 3: // SIGNIFICANT_DELAYS
-		return "severe"
-	case 4: // DETOUR
-		return "normal"
-	case 5: // ADDITIONAL_SERVICE
-		return "noImpact"
-	case 6: // MODIFIED_SERVICE
-		return "normal"
-	case 7: // OTHER_EFFECT
-		return "normal"
-	case 8: // UNKNOWN_EFFECT
-		return "noImpact"
-	case 9: // STOP_MOVED
-		return "normal"
-	default:
-		return "noImpact"
-	}
-}
-
 // ShouldIncludeReferences parses the "includeReferences" query parameter from the request.
 // Absent values default to true; empty values are false; invalid values append a field error.
 func ShouldIncludeReferences(r *http.Request, fieldErrors map[string][]string) (bool, map[string][]string) {

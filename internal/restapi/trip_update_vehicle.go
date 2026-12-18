@@ -569,8 +569,9 @@ func (api *RestAPI) statusBlockSnapshot(
 	if snap == nil {
 		return nil
 	}
-	year, month, day := input.serviceDate.Date()
-	blockStart := time.Date(year, month, day, 0, 0, int(snap.Stops[0].EffectiveStopSeconds), 0, input.serviceDate.Location())
+	loc := input.serviceDate.Location()
+	sdate := servicedate.FromInstant(input.serviceDate, loc)
+	blockStart := time.Date(sdate.Year, sdate.Month, sdate.Day, 0, 0, int(snap.Stops[0].EffectiveStopSeconds), 0, loc)
 	beforeBlockStart := effectiveTime.Before(blockStart) && !runsOwnSchedule(input.vehicle)
 
 	hasNoPosition := input.vehicle == nil || input.vehicle.Position == nil

@@ -800,7 +800,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"condition":"","conditionDetails":{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}}`, string(consequenceJSON))
 	assert.Equal(t, "TECHNICAL_PROBLEM", situations[0].Reason)
-	assert.Equal(t, "normal", situations[0].Severity)
+	assert.Equal(t, "noImpact", situations[0].Severity)
 
 	// Second alert: Already prefixed IDs should not be double-prefixed
 	require.Len(t, situations[1].AllAffects, 1)

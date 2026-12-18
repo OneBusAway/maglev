@@ -1289,7 +1289,7 @@ func BenchmarkBuildTripSchedule(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, &tripRow, loc)
+		_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, &tripRow, loc, serviceDate)
 	}
 }
 
@@ -1357,7 +1357,7 @@ func BenchmarkBuildTripSchedule_VaryingShapeSize(b *testing.B) {
 		b.Run(fmt.Sprintf("ShapePoints_%d", ti.shapePoints), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, ti.trip, loc)
+				_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, ti.trip, loc, serviceDate)
 			}
 		})
 	}
@@ -1645,6 +1645,35 @@ func TestInterpolateDistanceAtScheduledTime_AtStopBoundaries(t *testing.T) {
 	// At exact second arrival
 	d = interpolateDistanceAtScheduledTime(200, stopTimes, distances)
 	assert.InDelta(t, 500.0, d, 0.01, "at second stop should be distance 500")
+}
+
+func TestInterpolateDistanceAtScheduledTime_Dwell(t *testing.T) {
+	stopTimes := []gtfsdb.StopTime{
+		{ArrivalTime: secondsToNanos(100), DepartureTime: secondsToNanos(120)},
+		{ArrivalTime: secondsToNanos(200), DepartureTime: secondsToNanos(220)},
+		{ArrivalTime: secondsToNanos(300), DepartureTime: secondsToNanos(300)},
+	}
+	distances := []float64{50, 450, 1250}
+
+	for _, tt := range []struct {
+		name string
+		time int64
+		want float64
+	}{
+		{"before first arrival", 99, 0},
+		{"first arrival", 100, 50},
+		{"first dwell", 110, 50},
+		{"first departure", 120, 50},
+		{"approaching middle stop", 160, 250},
+		{"middle arrival", 200, 450},
+		{"middle dwell", 210, 450},
+		{"middle departure", 220, 450},
+		{"leaving middle stop", 260, 850},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, interpolateDistanceAtScheduledTime(tt.time, stopTimes, distances))
+		})
+	}
 }
 
 func TestInterpolateDistanceAtScheduledTime_BeforeFirstStop(t *testing.T) {
@@ -2289,12 +2318,14 @@ func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
 		slog.SetDefault(previousLogger)
 	})
 
+	now := time.Now().In(loc)
 	schedule, err := api.BuildTripSchedule(
 		ctx,
 		agency.ID,
-		time.Now().In(loc),
+		now,
 		&tripRow,
 		loc,
+		now,
 	)
 
 	require.NoError(t, err)
