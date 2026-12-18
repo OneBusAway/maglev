@@ -19,10 +19,10 @@ func TestPersistedGeometry_MatchesRuntimeFallbackAcrossEndpoints(t *testing.T) {
 	// Use isolated feed instances so clearing derived tables never mutates the
 	// package-wide shared testGtfsManager or apiPersisted.
 	apiPersisted := createTestApiWithFeed(t, "../../testdata/raba.zip")
-	defer apiPersisted.Shutdown()
+	t.Cleanup(func() { _ = apiPersisted.GtfsManager.Shutdown(context.Background()) })
 
 	apiFallback := createTestApiWithFeed(t, "../../testdata/raba.zip")
-	defer apiFallback.Shutdown()
+	t.Cleanup(func() { _ = apiFallback.GtfsManager.Shutdown(context.Background()) })
 
 	_, err := apiFallback.GtfsManager.GtfsDB.DB.ExecContext(ctx, `
 		DELETE FROM trip_stop_distances;
@@ -97,7 +97,7 @@ func BenchmarkPersistedVsFallback_ComputeScheduledBlockSnapshot(b *testing.B) {
 
 	run := func(b *testing.B, clearDerived bool) {
 		api := createTestApiWithFeed(b, "../../testdata/raba.zip")
-		defer api.Shutdown()
+		b.Cleanup(func() { _ = api.GtfsManager.Shutdown(context.Background()) })
 		if clearDerived {
 			_, err := api.GtfsManager.GtfsDB.DB.ExecContext(ctx, `
 				DELETE FROM trip_stop_distances;
