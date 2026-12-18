@@ -80,3 +80,60 @@ func TestScheduleETag_ExplicitDateKeepsValidator(t *testing.T) {
 	status, _ = scheduleGetWithETag(t, url, etag)
 	assert.Equal(t, http.StatusNotModified, status, "an explicit date validates on the static ETag")
 }
+
+// TestScheduleETag_DifferentExplicitDatesDoNotReturn304 verifies #2388:
+// schedule-for-stop and schedule-for-route must include the requested date in
+// their ETag so a conditional request for a different date does not return 304.
+func TestScheduleETag_DifferentExplicitDatesDoNotReturn304(t *testing.T) {
+	endpoints := []string{
+		"/api/where/schedule-for-stop/25_1033.json?key=TEST",
+		"/api/where/schedule-for-route/25_151.json?key=TEST",
+	}
+	for _, endpoint := range endpoints {
+		t.Run(endpoint, func(t *testing.T) {
+			api := createTestApi(t)
+			server := httptest.NewServer(api.SetupAPIRoutes())
+			defer server.Close()
+
+			status, day1ETag := scheduleGetWithETag(t, server.URL+endpoint+"&date=2025-06-13", "")
+			require.Equal(t, http.StatusOK, status)
+			require.Contains(t, day1ETag, "-20250613")
+
+			status, day2ETag := scheduleGetWithETag(t, server.URL+endpoint+"&date=2025-06-14", day1ETag)
+			assert.Equal(t, http.StatusOK, status, "validator from 2025-06-13 must not return 304 for 2025-06-14")
+			assert.NotEqual(t, day1ETag, day2ETag)
+			assert.Contains(t, day2ETag, "-20250614")
+		})
+	}
+}
+
+// TestStopsForRouteETag_DifferentServiceDaysDoNotReturn304 verifies #2388:
+// stops-for-route varies by the service day resolved from `time`, so requests
+// on different service days must produce distinct ETags and not return 304,
+// while two timestamps on the same service day still revalidate with 304.
+func TestStopsForRouteETag_DifferentServiceDaysDoNotReturn304(t *testing.T) {
+	la, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+
+	api := createTestApi(t)
+	server := httptest.NewServer(api.SetupAPIRoutes())
+	defer server.Close()
+
+	day1Morning := time.Date(2025, time.June, 13, 8, 0, 0, 0, la).UnixMilli()
+	day1Evening := time.Date(2025, time.June, 13, 20, 0, 0, 0, la).UnixMilli()
+	day2Morning := time.Date(2025, time.June, 14, 8, 0, 0, 0, la).UnixMilli()
+
+	base := server.URL + "/api/where/stops-for-route/25_151.json?key=TEST"
+
+	status, day1ETag := scheduleGetWithETag(t, fmt.Sprintf("%s&time=%d", base, day1Morning), "")
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, day1ETag, "-20250613")
+
+	status, _ = scheduleGetWithETag(t, fmt.Sprintf("%s&time=%d", base, day1Evening), day1ETag)
+	assert.Equal(t, http.StatusNotModified, status, "same service day should return 304")
+
+	status, day2ETag := scheduleGetWithETag(t, fmt.Sprintf("%s&time=%d", base, day2Morning), day1ETag)
+	assert.Equal(t, http.StatusOK, status, "validator from 2025-06-13 must not return 304 for 2025-06-14")
+	assert.NotEqual(t, day1ETag, day2ETag)
+	assert.Contains(t, day2ETag, "-20250614")
+}
