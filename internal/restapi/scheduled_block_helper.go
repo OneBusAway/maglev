@@ -94,6 +94,7 @@ type blockTripData struct {
 	shapeID                string
 	stopTimes              []gtfsdb.GetBlockStopTimesForTripIDsRow
 	persistedStopDistances []float64
+	persistedTotalDist     float64
 	hasPersistedGeometry   bool
 	hasShape               bool
 	shapeStart             *models.Location
@@ -103,6 +104,29 @@ type blockTripData struct {
 	totalDist              float64
 	firstSeconds           int64
 	lastSeconds            int64
+}
+
+type persistedTripMeta struct {
+	totalDist  float64
+	hasShape   bool
+	shapeStart *models.Location
+	shapeEnd   *models.Location
+}
+
+// applyPersistedGeometry populates persisted geometry fields on t. For
+// shapeless trips (hasShape == false), persistedTotalDist holds the haversine
+// length for advancing the block cursor in emitBlockStops, while totalDist
+// stays 0 so ActiveTripTotalDistance matches the runtime fallback.
+func (t *blockTripData) applyPersistedGeometry(g persistedTripMeta, stopDistances []float64) {
+	t.hasPersistedGeometry = true
+	t.hasShape = g.hasShape
+	t.persistedTotalDist = g.totalDist
+	if g.hasShape {
+		t.totalDist = g.totalDist
+	}
+	t.persistedStopDistances = stopDistances
+	t.shapeStart = g.shapeStart
+	t.shapeEnd = g.shapeEnd
 }
 
 // stopIDs returns the trip's stop IDs in stop_sequence order.
@@ -533,7 +557,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 		var tripLength float64
 		if t.hasPersistedGeometry && len(t.persistedStopDistances) == len(t.stopTimes) {
 			tripStopDistances = t.persistedStopDistances
-			tripLength = t.totalDist
+			tripLength = t.persistedTotalDist
 		} else if len(t.shapePoints) >= 2 {
 			if projections == nil {
 				projections = newBlockProjectionCache(stopByID)
@@ -1011,12 +1035,6 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 	if err != nil {
 		return nil
 	}
-	type persistedTripMeta struct {
-		totalDist  float64
-		hasShape   bool
-		shapeStart *models.Location
-		shapeEnd   *models.Location
-	}
 	stopTimesByTrip := make(map[string][]gtfsdb.GetBlockStopTimesForTripIDsRow, len(tripIDs))
 	persistedDistsByTrip := make(map[string][]float64, len(tripIDs))
 	persistedDistsValid := make(map[string]bool, len(tripIDs))
@@ -1086,12 +1104,7 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 			),
 		}
 		if g, hasGeom := geomByTrip[id]; hasGeom && persistedDistsValid[id] {
-			td.hasPersistedGeometry = true
-			td.hasShape = g.hasShape
-			td.totalDist = g.totalDist
-			td.persistedStopDistances = persistedDistsByTrip[id]
-			td.shapeStart = g.shapeStart
-			td.shapeEnd = g.shapeEnd
+			td.applyPersistedGeometry(g, persistedDistsByTrip[id])
 		} else {
 			shape := shapesByTrip[id]
 			td.shapePoints = shape.points

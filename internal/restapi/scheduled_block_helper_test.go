@@ -746,6 +746,95 @@ func TestEmitBlockStops_ShapelessTripFromStopTimesAlone(t *testing.T) {
 	assert.Positive(t, metrics[1].DistanceAlongTrip, "the second stop should be measured from the first")
 }
 
+// TestPersistedShapelessTrip_PreservesZeroStatusTotalAndBlockCursor checks that
+// persisted geometry for shapeless trips matches runtime fallback: the status-
+// facing ActiveTripTotalDistance stays 0 while the haversine trip length still
+// advances the block distance cursor for subsequent trips in the block.
+func TestPersistedShapelessTrip_PreservesZeroStatusTotalAndBlockCursor(t *testing.T) {
+	api := &RestAPI{Application: &app.Application{GtfsManager: newTestManagerNoData(t)}}
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+
+	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{ID: "agency", Name: "Agency", Url: "https://example.com", Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{ID: "route", AgencyID: "agency", Type: 3})
+	require.NoError(t, err)
+	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+		ID: "service", Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+		StartDate: "20250101", EndDate: "20251231",
+	})
+	require.NoError(t, err)
+
+	s1 := gtfsdb.CreateStopParams{ID: "s1", Name: sql.NullString{String: "Stop 1", Valid: true}, Lat: 40.58, Lon: -122.39}
+	s2 := gtfsdb.CreateStopParams{ID: "s2", Name: sql.NullString{String: "Stop 2", Valid: true}, Lat: 40.59, Lon: -122.38}
+	_, err = q.CreateStop(ctx, s1)
+	require.NoError(t, err)
+	_, err = q.CreateStop(ctx, s2)
+	require.NoError(t, err)
+
+	haversineLen := utils.Distance(s1.Lat, s1.Lon, s2.Lat, s2.Lon)
+	require.Positive(t, haversineLen)
+
+	blockID := sql.NullString{String: "blk", Valid: true}
+	for _, tc := range []struct {
+		id         string
+		start, end int64
+		from, to   string
+	}{
+		{"t1", int64(8 * time.Hour), int64(8*time.Hour + 10*time.Minute), "s1", "s2"},
+		{"t2", int64(8*time.Hour + 20*time.Minute), int64(8*time.Hour + 30*time.Minute), "s2", "s1"},
+	} {
+		_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID: tc.id, RouteID: "route", ServiceID: "service", BlockID: blockID,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tc.id, StopID: tc.from, StopSequence: 1, ArrivalTime: tc.start, DepartureTime: tc.start,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tc.id, StopID: tc.to, StopSequence: 2, ArrivalTime: tc.end, DepartureTime: tc.end,
+		})
+		require.NoError(t, err)
+		require.NoError(t, q.CreateTripGeometry(ctx, gtfsdb.CreateTripGeometryParams{
+			TripID: tc.id, TotalDistanceM: haversineLen, HasShape: 0,
+		}))
+		require.NoError(t, q.CreateTripStopDistance(ctx, gtfsdb.CreateTripStopDistanceParams{
+			TripID: tc.id, StopSequence: 1, DistanceAlongTripM: 0,
+		}))
+		require.NoError(t, q.CreateTripStopDistance(ctx, gtfsdb.CreateTripStopDistanceParams{
+			TripID: tc.id, StopSequence: 2, DistanceAlongTripM: haversineLen,
+		}))
+	}
+
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	midT1 := serviceDate.Add(8*time.Hour + 5*time.Minute)
+	midT2 := serviceDate.Add(8*time.Hour + 25*time.Minute)
+
+	persistedT1 := api.computeScheduledBlockSnapshot(ctx, "t1", midT1, serviceDate)
+	require.NotNil(t, persistedT1)
+	persistedT2 := api.computeScheduledBlockSnapshot(ctx, "t2", midT2, serviceDate)
+	require.NotNil(t, persistedT2)
+
+	require.NoError(t, q.ClearTripStopDistances(ctx))
+	require.NoError(t, q.ClearTripGeometry(ctx))
+
+	fallbackT1 := api.computeScheduledBlockSnapshot(ctx, "t1", midT1, serviceDate)
+	require.NotNil(t, fallbackT1)
+	fallbackT2 := api.computeScheduledBlockSnapshot(ctx, "t2", midT2, serviceDate)
+	require.NotNil(t, fallbackT2)
+
+	assert.Zero(t, fallbackT1.ActiveTripTotalDistance, "fallback shapeless trip should keep zero status total")
+	assert.Equal(t, fallbackT1.ActiveTripTotalDistance, persistedT1.ActiveTripTotalDistance,
+		"persisted shapeless trip must match fallback zero status total")
+	assert.InDelta(t, fallbackT1.DistanceAlongBlock, persistedT1.DistanceAlongBlock, 1e-6)
+	assert.Equal(t, fallbackT2.ActiveTripTotalDistance, persistedT2.ActiveTripTotalDistance,
+		"persisted second shapeless trip must match fallback zero status total")
+	assert.InDelta(t, fallbackT2.DistanceAlongBlock, persistedT2.DistanceAlongBlock, 1e-6,
+		"block cursor must advance by the first shapeless trip's haversine length")
+	assert.Greater(t, persistedT2.DistanceAlongBlock, haversineLen)
+}
+
 func TestLoadBlockTripData_SkipsTripsWithNoData(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
