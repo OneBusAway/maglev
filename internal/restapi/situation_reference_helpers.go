@@ -155,6 +155,11 @@ func situationConsequences(effect gtfs.AlertEffect) []models.SituationConsequenc
 	return consequences
 }
 
+// situationSeverityNoImpact is the severity of every GTFS-RT situation. Java
+// never copies a severity from a GTFS-RT alert, so it always serves its
+// default ("noImpact"), whatever the alert's effect.
+const situationSeverityNoImpact = "noImpact"
+
 // buildSituationReference constructs one situation without reordering selectors
 // or consulting the database again.
 func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAgencyLookup) models.Situation {
@@ -167,7 +172,7 @@ func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAge
 		Consequences:       situationConsequences(alert.Effect),
 		PublicationWindows: []any{},
 		Reason:             mapAlertCauseToReason(alert.Cause),
-		Severity:           mapAlertEffectToSeverity(alert.Effect),
+		Severity:           situationSeverityNoImpact,
 	}
 
 	situation.Summary = firstSituationTranslation(alert.Header)

@@ -672,7 +672,7 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 // neighbors, frequency) resolved around serviceDate in the agency's timezone.
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
-func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location) (*models.Schedule, error) {
+func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
 	var nextTripID, previousTripID string
 	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
@@ -730,7 +730,7 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 	}
 	if len(freqRows) > 0 {
 		serviceStart := servicedate.Of(serviceDate).Start(loc)
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, serviceStart), serviceStart)
+		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
 		scheduleFrequency = &converted
 	}
 
@@ -1520,6 +1520,10 @@ func interpolateDistanceAtScheduledTime(
 
 		fromTime := utils.NanosToSeconds(fromStop.DepartureTime)
 		toTime := utils.NanosToSeconds(toStop.ArrivalTime)
+
+		if scheduledTime < fromTime && scheduledTime >= utils.NanosToSeconds(fromStop.ArrivalTime) {
+			return cumulativeDistances[i]
+		}
 
 		if scheduledTime >= fromTime && scheduledTime <= toTime {
 			if toTime == fromTime {

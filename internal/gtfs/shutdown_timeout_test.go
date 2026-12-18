@@ -1,8 +1,10 @@
 package gtfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,9 +15,11 @@ import (
 	"time"
 
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/metrics"
 )
 
 // A worker that never returns must not be able to block Shutdown forever.
@@ -256,4 +260,102 @@ func TestShutdownCancelNilAndConfigured(t *testing.T) {
 	if !errors.Is(workerCtx.Err(), context.Canceled) {
 		t.Errorf("workerCtx.Err() after Shutdown = %v, want context.Canceled", workerCtx.Err())
 	}
+}
+
+func TestPollFeedTickShutdownCancellation(t *testing.T) {
+	t.Run("canceled workerCtx skips failure logging, backoff, and error metric", func(t *testing.T) {
+		fetchStarted := make(chan struct{})
+		var fetchOnce sync.Once
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fetchOnce.Do(func() { close(fetchStarted) })
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+
+		m := metrics.New()
+		manager := &Manager{
+			shutdownChan: make(chan struct{}),
+			Metrics:      m,
+		}
+		feedCfg := RTFeedConfig{
+			ID:             "slow-feed",
+			TripUpdatesURL: server.URL,
+			Enabled:        true,
+		}
+		state := &feedPollState{
+			baseInterval:        30 * time.Second,
+			maxInterval:         5 * time.Minute,
+			lastSuccessfulFetch: time.Now(),
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		workerCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		go func() {
+			<-fetchStarted
+			cancel()
+		}()
+
+		next := manager.pollFeedTick(workerCtx, feedCfg, logger, state)
+		if next != state.baseInterval {
+			t.Errorf("pollFeedTick returned %v, want baseInterval %v", next, state.baseInterval)
+		}
+		if state.consecutiveErrors != 0 {
+			t.Errorf("consecutiveErrors = %d, want 0", state.consecutiveErrors)
+		}
+		if got := testutil.ToFloat64(m.FeedConsecutiveErrors.WithLabelValues(feedCfg.ID)); got != 0 {
+			t.Errorf("FeedConsecutiveErrors = %v, want 0", got)
+		}
+		logs := logBuf.String()
+		if strings.Contains(logs, `"level":"ERROR"`) {
+			t.Errorf("unexpected ERROR log on shutdown cancellation: %s", logs)
+		}
+		if strings.Contains(logs, "feed update failed, applying backoff") {
+			t.Errorf("unexpected backoff warning on shutdown cancellation: %s", logs)
+		}
+	})
+
+	t.Run("feed HTTP error still logs error, applies backoff, and bumps metric", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "upstream down", http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		m := metrics.New()
+		manager := &Manager{
+			shutdownChan: make(chan struct{}),
+			Metrics:      m,
+		}
+		feedCfg := RTFeedConfig{
+			ID:             "failing-feed",
+			TripUpdatesURL: server.URL,
+			Enabled:        true,
+		}
+		state := &feedPollState{
+			baseInterval:        30 * time.Second,
+			maxInterval:         5 * time.Minute,
+			lastSuccessfulFetch: time.Now(),
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		manager.pollFeedTick(context.Background(), feedCfg, logger, state)
+		if state.consecutiveErrors != 1 {
+			t.Errorf("consecutiveErrors = %d, want 1", state.consecutiveErrors)
+		}
+		if got := testutil.ToFloat64(m.FeedConsecutiveErrors.WithLabelValues(feedCfg.ID)); got != 1 {
+			t.Errorf("FeedConsecutiveErrors = %v, want 1", got)
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, `"level":"ERROR"`) {
+			t.Errorf("expected ERROR log on HTTP failure, got: %s", logs)
+		}
+		if !strings.Contains(logs, "feed update failed, applying backoff") {
+			t.Errorf("expected backoff warning on HTTP failure, got: %s", logs)
+		}
+	})
 }

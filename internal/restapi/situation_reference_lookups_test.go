@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
@@ -260,5 +261,21 @@ func TestSituationReferenceTranslationFields(t *testing.T) {
 				require.Equal(t, want.URL, got[0].URL)
 			})
 		}
+	}
+}
+
+// TestSituationReferencesSeverityIsNoImpact pins severity to Java's value.
+// Java never sets a severity for a GTFS-RT alert, so it always serves the
+// default "noImpact", whatever the alert's effect.
+func TestSituationReferencesSeverityIsNoImpact(t *testing.T) {
+	api := &RestAPI{}
+	effects := []gtfs.AlertEffect{0, 99}
+	for value := range gtfsrt.Alert_Effect_name {
+		effects = append(effects, gtfs.AlertEffect(value))
+	}
+	for _, effect := range effects {
+		got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{Effect: effect}}))
+		require.Len(t, got, 1)
+		require.Equal(t, "noImpact", got[0].Severity, "effect %d", effect)
 	}
 }

@@ -165,6 +165,7 @@ func (manager *Manager) clearStaleTripUpdates(feedID string) bool {
 	delete(manager.feedUnattributedTrips, feedID)
 	delete(manager.feedTripAgency, feedID)
 	delete(manager.feedTripDataTime, feedID)
+	delete(manager.feedTripUpdateSeen, feedID)
 	manager.rebuildMergedRealtimeLocked()
 	return true
 }
