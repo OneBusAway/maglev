@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -61,6 +62,10 @@ func NewClient(config Config) (*Client, error) {
 	// The search-stop handler reads a stop's agency straight from this index with no
 	// fallback, so a missing or stale index yields an empty combined ID rather than a
 	// merely degraded one - this must succeed before the client is usable.
+	if err := client.dropCalendarDateOrderCheck(context.Background()); err != nil {
+		return nil, fmt.Errorf("unable to drop the calendar date order check: %w", err)
+	}
+
 	if err := client.backfillStopAgencyIndex(context.Background()); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("unable to backfill stop agency index: %w", err)
@@ -229,4 +234,88 @@ func (c *Client) Stats() sql.DBStats {
 		return sql.DBStats{}
 	}
 	return c.DB.Stats()
+}
+
+// dropCalendarDateOrderCheck removes the start_date <= end_date check from a calendar
+// table built before an inverted range was allowed. CREATE TABLE IF NOT EXISTS in
+// schema.sql cannot reshape an existing table, so a database created by an earlier
+// build keeps the check, and a feed whose calendar.txt holds one inverted row still
+// fails the whole import there. SQLite cannot drop a constraint, so the table is
+// rebuilt without it. Nothing else about the table changes.
+func (c *Client) dropCalendarDateOrderCheck(ctx context.Context) error {
+	var createSQL string
+	err := c.DB.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendar'`,
+	).Scan(&createSQL)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect calendar schema: %w", err)
+	}
+	if !strings.Contains(createSQL, "start_date <= end_date") {
+		return nil
+	}
+
+	slog.Default().Info("rebuilding calendar without the date order check")
+	return c.recreateCalendarTableWithoutDateOrderCheck(ctx)
+}
+
+// recreateCalendarTableWithoutDateOrderCheck rebuilds calendar without the date order
+// check, copying every row across. trips and calendar_dates hold foreign keys to
+// calendar, so foreign key enforcement is switched off on this one connection for the
+// duration of the rebuild and switched back on afterwards; the copy, the drop and the
+// rename commit together or not at all.
+func (c *Client) recreateCalendarTableWithoutDateOrderCheck(ctx context.Context) error {
+	conn, err := c.DB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to take a connection for the calendar rebuild: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("failed to disable foreign keys for the calendar rebuild: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin the calendar rebuild transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE calendar_rebuild (
+			id TEXT PRIMARY KEY,
+			monday INTEGER NOT NULL CHECK (monday IN (0, 1)),
+			tuesday INTEGER NOT NULL CHECK (tuesday IN (0, 1)),
+			wednesday INTEGER NOT NULL CHECK (wednesday IN (0, 1)),
+			thursday INTEGER NOT NULL CHECK (thursday IN (0, 1)),
+			friday INTEGER NOT NULL CHECK (friday IN (0, 1)),
+			saturday INTEGER NOT NULL CHECK (saturday IN (0, 1)),
+			sunday INTEGER NOT NULL CHECK (sunday IN (0, 1)),
+			start_date TEXT NOT NULL,
+			end_date TEXT NOT NULL
+		) STRICT
+	`); err != nil {
+		return fmt.Errorf("failed to create the replacement calendar table: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO calendar_rebuild (id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date)
+		SELECT id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date FROM calendar
+	`); err != nil {
+		return fmt.Errorf("failed to copy calendar rows: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DROP TABLE calendar"); err != nil {
+		return fmt.Errorf("failed to drop the old calendar table: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE calendar_rebuild RENAME TO calendar"); err != nil {
+		return fmt.Errorf("failed to rename the replacement calendar table: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit the calendar rebuild: %w", err)
+	}
+	return nil
 }

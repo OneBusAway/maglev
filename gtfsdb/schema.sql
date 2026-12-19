@@ -324,8 +324,7 @@ CREATE TABLE
         saturday INTEGER NOT NULL CHECK (saturday IN (0, 1)),
         sunday INTEGER NOT NULL CHECK (sunday IN (0, 1)),
         start_date TEXT NOT NULL,
-        end_date TEXT NOT NULL,
-        CHECK (start_date <= end_date)
+        end_date TEXT NOT NULL
     ) STRICT;
 
 -- migrate
