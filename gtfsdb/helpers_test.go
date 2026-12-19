@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -761,6 +762,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Do not overwrite hashes for existing versions.
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -771,4 +773,112 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 
 	require.Equal(t, expectedHash, actualHash,
 		"schema.sql changed: bump schemaVersion and add a new hash entry")
+}
+
+func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {
+	for _, startVersion := range []int{0, 1} {
+		t.Run(fmt.Sprintf("user_version_%d", startVersion), func(t *testing.T) {
+			ctx := context.Background()
+			dbPath := filepath.Join(t.TempDir(), fmt.Sprintf("v%d.db", startVersion))
+
+			db, err := sql.Open(DriverName, dbPath)
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			_, err = db.ExecContext(ctx, fmt.Sprintf(`
+				CREATE TABLE stops (
+					id TEXT PRIMARY KEY,
+					code TEXT,
+					name TEXT,
+					desc TEXT,
+					lat REAL NOT NULL,
+					lon REAL NOT NULL,
+					zone_id TEXT,
+					url TEXT,
+					location_type INTEGER DEFAULT 0,
+					timezone TEXT,
+					wheelchair_boarding INTEGER DEFAULT 0,
+					platform_code TEXT,
+					direction TEXT,
+					parent_station TEXT
+				) STRICT;
+				CREATE TABLE import_metadata (
+					id INTEGER PRIMARY KEY CHECK (id = 1),
+					file_hash TEXT NOT NULL,
+					import_time INTEGER NOT NULL,
+					file_source TEXT NOT NULL,
+					feed_expires_at INTEGER
+				) STRICT;
+				INSERT INTO import_metadata (id, file_hash, import_time, file_source)
+				VALUES (1, 'abc12345', 1000, 'https://example.com/gtfs.zip');
+				PRAGMA user_version = %d;
+			`, startVersion))
+			require.NoError(t, err)
+
+			require.NoError(t, performDatabaseMigration(ctx, db))
+
+			var userVersion int
+			require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+			assert.Equal(t, schemaVersion, userVersion)
+
+			var colCount int
+			require.NoError(t, db.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+			).Scan(&colCount))
+			assert.Equal(t, 1, colCount)
+
+			var fileHash, fileSource string
+			require.NoError(t, db.QueryRowContext(ctx,
+				`SELECT file_hash, file_source FROM import_metadata WHERE id = 1`,
+			).Scan(&fileHash, &fileSource))
+			assert.Equal(t, "abc12345", fileHash, "migration should preserve file_hash")
+			assert.Empty(t, fileSource, "migration should invalidate file_source to trigger re-import")
+
+			// Verify a subsequent StoreGtfsData re-imports cleanly without panicking on FileHash[:8].
+			require.NoError(t, db.Close())
+			client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+
+			rabaBytes, err := os.ReadFile("../testdata/raba.zip")
+			require.NoError(t, err)
+			parsed, err := ParseGtfsData(rabaBytes, "https://example.com/gtfs.zip")
+			require.NoError(t, err)
+			imported, err := client.StoreGtfsData(ctx, parsed)
+			require.NoError(t, err)
+			assert.True(t, imported)
+		})
+	}
+}
+
+func TestStopTTSStopNamePersistence(t *testing.T) {
+	ctx := context.Background()
+	client := newTestClient(t)
+
+	_, err := client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:          "s_tts",
+		Name:        nulls.String("MLK Jr Way"),
+		Lat:         47.6,
+		Lon:         -122.3,
+		TtsStopName: nulls.NonEmptyString("Martin Luther King Junior Way"),
+	})
+	require.NoError(t, err)
+
+	_, err = client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:          "s_no_tts",
+		Name:        nulls.String("Plain Stop"),
+		Lat:         47.61,
+		Lon:         -122.31,
+		TtsStopName: nulls.NonEmptyString(""),
+	})
+	require.NoError(t, err)
+
+	stopWithTTS, err := client.Queries.GetStop(ctx, "s_tts")
+	require.NoError(t, err)
+	assert.True(t, stopWithTTS.TtsStopName.Valid)
+	assert.Equal(t, "Martin Luther King Junior Way", stopWithTTS.TtsStopName.String)
+
+	stopWithoutTTS, err := client.Queries.GetStop(ctx, "s_no_tts")
+	require.NoError(t, err)
+	assert.False(t, stopWithoutTTS.TtsStopName.Valid)
 }
