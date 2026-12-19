@@ -2,6 +2,8 @@
 
 RABA (Redding Area Bus Authority) GTFS in `raba.zip` is used by the default test suite. It is committed to the repo.
 
+`alexandria-flex.zip`, `manistee-flex.zip` and `charlevoix-flex.zip` are real GTFS-Flex feeds: one zone; zone-to-zone plus a timed route; a location group. `flex-booking-vectors.json` holds booking-deadline cases shared with the iOS and Android apps. `openapi-ondemand.yml` describes `/api/ondemand` locally; `openapi.yml` stays synced with upstream.
+
 ## Performance testing (large dataset)
 
 Some benchmarks use a larger GTFS feed to measure behavior under load. That data is not committed.
