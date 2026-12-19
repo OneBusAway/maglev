@@ -785,6 +785,95 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		assert.Equal(t, expected, expiry)
 	})
 }
+
+// A failed calendar rebuild must leave the schema version where it was, so a
+// binary from the previous release can still open the database.
+func TestCalendarRebuildFailureKeepsSchemaVersion(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rebuild-fails.db")
+
+	db, err := sql.Open(DriverName, dbPath)
+	require.NoError(t, err)
+	// A calendar with the old check, plus a stray calendar_rebuild table so the
+	// rebuild's CREATE TABLE fails after the migration has already committed.
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE calendar (
+			id TEXT PRIMARY KEY,
+			start_date TEXT NOT NULL,
+			end_date TEXT NOT NULL,
+			CHECK (start_date <= end_date)
+		) STRICT;
+		CREATE TABLE calendar_rebuild (blocker TEXT);
+		PRAGMA user_version = 2;
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
+	require.Error(t, err, "the rebuild fails on the stray table")
+	assert.Contains(t, err.Error(), "replacement calendar table", "the failure comes from the rebuild")
+	require.Nil(t, client)
+
+	raw, err := sql.Open(DriverName, dbPath)
+	require.NoError(t, err)
+	defer func() { _ = raw.Close() }()
+
+	var userVersion int
+	require.NoError(t, raw.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+	assert.Equal(t, 2, userVersion, "a failed rebuild must not advance the schema version")
+
+	var createSQL string
+	require.NoError(t, raw.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendar'`).Scan(&createSQL))
+	assert.Contains(t, createSQL, "start_date <= end_date", "the old table is still there")
+}
+
+// A successful rebuild advances the schema version in the same transaction.
+func TestCalendarRebuildAdvancesSchemaVersion(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rebuild-succeeds.db")
+
+	db, err := sql.Open(DriverName, dbPath)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE calendar (
+			id TEXT PRIMARY KEY,
+			monday INTEGER NOT NULL CHECK (monday IN (0, 1)),
+			tuesday INTEGER NOT NULL CHECK (tuesday IN (0, 1)),
+			wednesday INTEGER NOT NULL CHECK (wednesday IN (0, 1)),
+			thursday INTEGER NOT NULL CHECK (thursday IN (0, 1)),
+			friday INTEGER NOT NULL CHECK (friday IN (0, 1)),
+			saturday INTEGER NOT NULL CHECK (saturday IN (0, 1)),
+			sunday INTEGER NOT NULL CHECK (sunday IN (0, 1)),
+			start_date TEXT NOT NULL,
+			end_date TEXT NOT NULL,
+			CHECK (start_date <= end_date)
+		) STRICT;
+		INSERT INTO calendar (id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date)
+		VALUES ('WK', 1, 1, 1, 1, 1, 0, 0, '20250101', '20251231');
+		PRAGMA user_version = 2;
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+	var userVersion int
+	require.NoError(t, client.DB.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+	assert.Equal(t, schemaVersion, userVersion)
+
+	var createSQL string
+	require.NoError(t, client.DB.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendar'`).Scan(&createSQL))
+	assert.NotContains(t, createSQL, "start_date <= end_date")
+
+	var rows int
+	require.NoError(t, client.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM calendar").Scan(&rows))
+	assert.Equal(t, 1, rows, "the rebuild keeps the rows")
+}
+
 func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Append a new entry when bumping schemaVersion.
 	// Do not overwrite hashes for existing versions.
@@ -792,6 +881,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
 		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
 		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
+		4: "9e8e62be4f45206612afab515966b96cbd502233ca011187fd9358a99fe18398",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

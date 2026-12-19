@@ -254,8 +254,9 @@ func (c *Client) dropCalendarDateOrderCheck(ctx context.Context) error {
 		}
 		return fmt.Errorf("failed to inspect calendar schema: %w", err)
 	}
-	if !strings.Contains(createSQL, "start_date <= end_date") {
-		return nil
+	if !strings.Contains(createSQL, calendarDateOrderCheck) {
+		// Nothing to rebuild. Stamp the version if the migration deferred it.
+		return c.stampSchemaVersionIfBehind(ctx)
 	}
 
 	slog.Default().Info("rebuilding calendar without the date order check")
@@ -315,8 +316,33 @@ func (c *Client) recreateCalendarTableWithoutDateOrderCheck(ctx context.Context)
 	if _, err := tx.ExecContext(ctx, "ALTER TABLE calendar_rebuild RENAME TO calendar"); err != nil {
 		return fmt.Errorf("failed to rename the replacement calendar table: %w", err)
 	}
+	// The version advances with the rebuild, in the same transaction: a rebuild
+	// that fails must leave the database at the version an older binary can
+	// still open.
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("failed to record the schema version: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit the calendar rebuild: %w", err)
+	}
+	return nil
+}
+
+// stampSchemaVersionIfBehind records the current schema version when a rebuild
+// has already happened but the version was never advanced, for example after an
+// interrupted startup.
+func (c *Client) stampSchemaVersionIfBehind(ctx context.Context) error {
+	var current int
+	if err := c.DB.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return fmt.Errorf("failed to read the schema version: %w", err)
+	}
+	if current >= schemaVersion {
+		return nil
+	}
+	if _, err := c.DB.ExecContext(ctx,
+		fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("failed to record the schema version: %w", err)
 	}
 	return nil
 }

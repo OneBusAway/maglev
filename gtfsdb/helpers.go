@@ -166,7 +166,28 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 3
+const schemaVersion = 4
+
+// calendarDateOrderCheck is the constraint the calendar rebuild removes. The
+// rebuild runs in NewClient, after this transaction commits, so the schema
+// version is only stamped here when there is no rebuild left to do.
+const calendarDateOrderCheck = "start_date <= end_date"
+
+// calendarRebuildPending reports whether the calendar table still carries the
+// date order check that dropCalendarDateOrderCheck removes.
+func calendarRebuildPending(ctx context.Context, q *sql.Tx) (bool, error) {
+	var createSQL string
+	err := q.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendar'`,
+	).Scan(&createSQL)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to inspect calendar schema: %w", err)
+	}
+	return strings.Contains(createSQL, calendarDateOrderCheck), nil
+}
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -242,12 +263,21 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			}
 		}
 
-		_, err = tx.ExecContext(
-			ctx,
-			fmt.Sprintf("PRAGMA user_version = %d", schemaVersion),
-		)
+		rebuildPending, err := calendarRebuildPending(ctx, tx)
 		if err != nil {
-			return fmt.Errorf("failed to update schema version: %w", err)
+			return err
+		}
+		// A database that still needs the calendar rebuild keeps its old
+		// version until that rebuild commits, because an older binary refuses
+		// to open a database that reports a version newer than it supports.
+		if !rebuildPending {
+			_, err = tx.ExecContext(
+				ctx,
+				fmt.Sprintf("PRAGMA user_version = %d", schemaVersion),
+			)
+			if err != nil {
+				return fmt.Errorf("failed to update schema version: %w", err)
+			}
 		}
 	}
 
