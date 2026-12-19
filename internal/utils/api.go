@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -122,6 +123,15 @@ func MapWheelchairBoarding(wheelchairBoarding gtfs.WheelchairBoarding) string {
 	default:
 		return models.UnknownValue
 	}
+}
+
+// MapTripWheelchairAccessible converts a nullable DB wheelchair_accessible value
+// to its API string, returning "" when unknown/unset so omitempty omits it.
+func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
+	if !wheelchairAccessible.Valid || wheelchairAccessible.Int64 == 0 {
+		return ""
+	}
+	return MapWheelchairBoarding(gtfs.WheelchairBoarding(wheelchairAccessible.Int64))
 }
 
 // ParseFloatParam retrieves a float64 value from the provided URL query parameters.
