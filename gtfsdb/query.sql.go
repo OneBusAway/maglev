@@ -3080,6 +3080,8 @@ FROM (
     FROM calendar
     WHERE id IN (SELECT service_id FROM svc)
       AND (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
+      -- An inverted row plans no regular service, so it must not stretch the span.
+      AND start_date <= end_date
     UNION ALL
     SELECT date, date
     FROM calendar_dates
