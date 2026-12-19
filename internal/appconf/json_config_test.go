@@ -935,9 +935,14 @@ func TestGtfsStaticFeedRedacted(t *testing.T) {
 	assert.Equal(t, "./feeds/100%.zip", percentPathFeed.Redacted().URL,
 		"local paths containing percent signs should remain readable")
 
+	upperSchemeFeed := GtfsStaticFeed{URL: "HTTP://user:password@example.com/feed.zip?key=TOKEN"}
+	assert.Equal(t, "http://user:xxxxx@example.com/feed.zip?"+RedactedValue,
+		upperSchemeFeed.Redacted().URL,
+		"URLs should have sensitive information redacted")
 	schemelessFeed := GtfsStaticFeed{
 		URL: "feeds.example.com/gtfs.zip?api_key=SECRET",
 	}
+
 	assert.Equal(
 		t,
 		"feeds.example.com/gtfs.zip?"+RedactedValue,
