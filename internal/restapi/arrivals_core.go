@@ -66,10 +66,7 @@ func newArrivalsAccumulator() *arrivalsAccumulator {
 type stopArrivalsResult struct {
 	Arrivals []models.ArrivalAndDeparture
 
-	// Matched reports whether any stop_time fell inside the window at all,
-	// which is distinct from Arrivals being empty (every matched row can still
-	// be dropped for a missing route or trip). The per-stop handler short-
-	// circuits reference and nearby-stop work when nothing matched.
+	// Matched reports whether the stop was registered in the accumulator.
 	Matched bool
 }
 
@@ -118,12 +115,6 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 		if len(lookups.frequencies[st.TripID]) > 0 {
 			before, after = in.FrequencyBefore, in.FrequencyAfter
 		}
-		if !api.stopTimeInArrivalWindow(ctx, ast, ast.Location, in.QueryTime, before, after) {
-			continue
-		}
-
-		result.Matched = true
-		acc.stopIDs[in.StopCode] = true
 
 		route, trip, reportable := lookups.resolveRouteAndTrip(st, in.RouteTypes, reqLogger)
 		if !reportable {
@@ -142,16 +133,19 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
-		if arrival == nil {
+		pending := api.arrivalInWindow(ctx, row, before, after, acc)
+		if pending == nil {
 			continue
 		}
 
+		result.Matched = true
+		acc.stopIDs[in.StopCode] = true
 		rCopy := route
 		acc.routes[route.ID] = &rCopy
 		tCopy := trip
 		acc.trips[trip.ID] = &tCopy
-		extras := api.attachTripStatus(ctx, arrival, &statusPendingArrival{input: row, vehicle: vehicle}, acc)
+		arrival := &pending.arrival
+		extras := api.attachTripStatus(ctx, arrival, pending, acc)
 		api.applyTripStatusPrediction(ctx, arrival, arrival.TripStatus, extras, row, acc.deviationSamples)
 
 		result.Arrivals = append(result.Arrivals, *arrival)
@@ -524,38 +518,28 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 		return result, err
 	}
 
-	return result, api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples)
+	return result, nil
 }
 
-// applyLocationArrivalPredictions resolves fallback times before sorting so
-// maxCount ranks the same arrival times that the response will publish.
-func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrivals []statusPendingArrival, samples deviationSampleCache) error {
-	if len(api.GtfsManager.GetAllTripUpdates()) == 0 {
-		return nil
+// prepareArrivalPrediction resolves the block prediction before filtering or
+// ranking. Keep the prepared record for trip status on retained arrivals.
+func (api *RestAPI) prepareArrivalPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache) {
+	if pending.arrival.Predicted || len(api.GtfsManager.GetAllTripUpdates()) == 0 {
+		return
 	}
-	for i := range arrivals {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		pending := &arrivals[i]
-		if pending.arrival.Predicted {
-			continue
-		}
-		// Without a vehicle, only the trip's own update can supply a deviation.
-		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
-			continue
-		}
-		prepared := api.prepareArrivalTripStatus(ctx, pending)
-		pending.prepared = prepared
-		if !prepared.extras.deviationResolved {
-			continue
-		}
-		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
-			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
-		}
-		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
+	// Without a vehicle, only the trip's own update can supply a deviation.
+	if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
+		return
 	}
-	return nil
+	prepared := api.prepareArrivalTripStatus(ctx, pending)
+	pending.prepared = prepared
+	if !prepared.extras.deviationResolved {
+		return
+	}
+	if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+		prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
+	}
+	api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
 }
 
 // finishArrivalTripStatus fills trip status on arrivals that survived maxCount.
@@ -781,9 +765,6 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 		if len(lookups.frequencies[st.TripID]) > 0 {
 			before, after = in.FrequencyBefore, in.FrequencyAfter
 		}
-		if !api.stopTimeInArrivalWindow(ctx, b.activeStopTime, b.Location, b.QueryTime, before, after) {
-			continue
-		}
 
 		row := arrivalInput{
 			stopTime:         st,
@@ -797,8 +778,8 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
-		if arrival == nil {
+		pending := api.arrivalInWindow(ctx, row, before, after, acc)
+		if pending == nil {
 			continue
 		}
 
@@ -806,11 +787,8 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 		acc.routes[route.ID] = &rCopy
 		tCopy := trip
 		acc.trips[trip.ID] = &tCopy
-		arrivals = append(arrivals, statusPendingArrival{
-			arrival: *arrival,
-			input:   row,
-			vehicle: vehicle,
-		})
+		api.prepareArrivalPrediction(ctx, pending, acc.deviationSamples)
+		arrivals = append(arrivals, *pending)
 	}
 	return arrivals, nil
 }
@@ -819,28 +797,10 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 // Java's getArrivalsAndDeparturesForStopInTimeRange, it pads the requested
 // window by runningLate before and runningEarly after, so a late or early bus
 // whose scheduled time falls outside the window still becomes a candidate.
-// stopTimeInArrivalWindow then applies the requested window to scheduled and
+// arrivalInWindow then applies the requested window to scheduled and
 // predicted times.
 func arrivalCandidateWindow(queryTime time.Time, before, after time.Duration) (start, end time.Time) {
 	return queryTime.Add(-before - runningLate), queryTime.Add(after + runningEarly)
-}
-
-// stopTimeInArrivalWindow checks scheduled and available predicted times against
-// the trip's window before expensive trip-status and reference construction.
-// Bounds are inclusive, matching the candidate queries and Java's range check.
-func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopTime, location *time.Location, queryTime time.Time, before, after time.Duration) bool {
-	start, end := queryTime.Add(-before), queryTime.Add(after)
-	inRange := func(t time.Time) bool {
-		return !t.IsZero() && !t.Before(start) && !t.After(end)
-	}
-	serviceStart := ast.ServiceDate.Start(location)
-	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
-	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
-	if inRange(arrival) || inRange(departure) {
-		return true
-	}
-	predictedArrival, predictedDeparture, predicted := api.getPredictedTimes(ctx, ast.TripID, ast.ServiceDate.Midnight(location), ast.StopID, int64(ast.StopSequence), arrival, departure)
-	return predicted && (inRange(predictedArrival) || inRange(predictedDeparture))
 }
 
 // convertStopsInWindowRow adapts the multi-stop window row to the single-stop
@@ -1026,31 +986,15 @@ type arrivalInput struct {
 	freqMap          map[string][]gtfsdb.Frequency
 }
 
-// buildScheduledArrival fills the schedule, prediction and vehicle fields an
-// arrival needs in order to be sorted and trimmed. Trip status stays empty, for
-// attachTripStatus to fill. The vehicle is returned so attachTripStatus does not
-// look it up again.
-//
-// A canceled trip's arrival is nil: Java hides it by default (hideCanceledTrips,
-// ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
-func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
+// arrivalInWindow checks scheduled and direct predictions before looking up
+// the vehicle. Only trips missing both can need a block prediction to qualify.
+func (api *RestAPI) arrivalInWindow(ctx context.Context, in arrivalInput, before, after time.Duration, acc *arrivalsAccumulator) *statusPendingArrival {
 	st := in.stopTime
 	route := in.route
 	serviceStart := in.serviceDate.Start(in.location)
 
 	scheduledArrivalTime := serviceStart.Add(time.Duration(st.ArrivalTime))
 	scheduledDepartureTime := serviceStart.Add(time.Duration(st.DepartureTime))
-
-	// Get vehicle if available. The response's top-level `vehicleId`
-	// is the combined {agencyId}_{vehicleId} form per spec, matching
-	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
-	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
-	// unchanged; the combined form is an output-only concern.
-	vehicle := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
-	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
-		return nil, nil
-	}
-	vehicleID := api.combinedVehicleID(ctx, vehicle, route.AgencyID, st.TripID)
 
 	// The raw feed stop_sequence, not in.stopPosition: GTFS-RT
 	// stop_time_update.stop_sequence refers to the feed's own numbering, so
@@ -1066,6 +1010,31 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 		scheduledArrivalTime,
 		scheduledDepartureTime,
 	)
+
+	start, end := in.queryTime.Add(-before), in.queryTime.Add(after)
+	inRange := func(t time.Time) bool {
+		return !t.IsZero() && !t.Before(start) && !t.After(end)
+	}
+	needsBlockPrediction := !inRange(scheduledArrivalTime) && !inRange(scheduledDepartureTime) &&
+		!inRange(predictedArrivalTime) && !inRange(predictedDepartureTime)
+	if needsBlockPrediction && (predicted || nulls.StringOrEmpty(st.BlockID) == "" ||
+		len(api.GtfsManager.GetAllTripUpdates()) == 0 || len(api.GtfsManager.GetTripUpdatesForTrip(st.TripID)) > 0) {
+		return nil
+	}
+
+	// Get vehicle if available. The response's top-level `vehicleId`
+	// is the combined {agencyId}_{vehicleId} form per spec, matching
+	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
+	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
+	// unchanged; the combined form is an output-only concern.
+	vehicle := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	if needsBlockPrediction && vehicle == nil {
+		return nil
+	}
+	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
+		return nil
+	}
+	vehicleID := api.combinedVehicleID(ctx, vehicle, route.AgencyID, st.TripID)
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 
@@ -1103,10 +1072,17 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 
 	applyFrequency(arrival, in.freqMap[st.TripID], serviceStart, in.queryTime)
 
-	return arrival, vehicle
+	pending := &statusPendingArrival{arrival: *arrival, input: in, vehicle: vehicle}
+	if needsBlockPrediction {
+		api.prepareArrivalPrediction(ctx, pending, acc.deviationSamples)
+		if !inRange(pending.arrival.PredictedArrivalTime.Time) && !inRange(pending.arrival.PredictedDepartureTime.Time) {
+			return nil
+		}
+	}
+	return pending
 }
 
-// attachTripStatus fills the block-derived fields buildScheduledArrival left
+// attachTripStatus fills the block-derived fields arrivalInWindow left
 // empty. Trip-scoped situations come from BuildTripStatus; route+stop and
 // trip+stop alerts are merged on here for this arrival's stop.
 func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.ArrivalAndDeparture, pending *statusPendingArrival, acc *arrivalsAccumulator) *tripStatusExtras {
