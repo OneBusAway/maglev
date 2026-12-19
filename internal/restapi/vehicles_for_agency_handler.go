@@ -17,6 +17,12 @@ import (
 
 // vehiclesForAgencyHandler returns real-time vehicle positions for all vehicles operated by a given agency.
 func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Request) {
+	reqLogger := logging.ForComponent(r.Context(), "http_server")
+	id, ok := api.extractAndValidateID(w, r)
+	if !ok {
+		return
+	}
+
 	includeReferences, fieldErrors := ShouldIncludeReferences(r, nil)
 
 	var ageInSeconds *int32
@@ -36,10 +42,16 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
 	}
-	reqLogger := logging.ForComponent(r.Context(), "http_server")
-	id, ok := api.extractAndValidateID(w, r)
-	if !ok {
-		return
+
+	// Format errors do not need the agency timezone. Catch them before FindAgency so
+	// an unknown ID still returns a field error instead of 200 (empty list). Localized parse
+	// stays after the lookup, where loc is available.
+	if timeParam := r.URL.Query().Get("time"); timeParam != "" {
+		_, _, fieldErrors, ok := utils.ParseTimeParameterOrNow(timeParam, time.UTC, api.Clock)
+		if !ok {
+			api.validationErrorResponse(w, r, fieldErrors)
+			return
+		}
 	}
 
 	// Vehicles frequently share a block, and BuildTripStatus resolves the whole
@@ -179,7 +191,12 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
 			// so it reflects the position of the trip actually being executed.
-			if seq, ok := api.blockTripSequence(ctx, activeTripID, referenceTime); ok {
+			// Pass the calendar service date (local midnight), not referenceTime:
+			// blockTripSequence uses servicedate.FromInstant, and on DST days that
+			// skip 00:00 the day's Start instant equals 23:00 of the previous
+			// calendar day — FromInstant would then look up the next day's
+			// services and miss a still-active previous-day trip.
+			if seq, ok := api.blockTripSequence(ctx, activeTripID, serviceDateTime); ok {
 				tripStatus.BlockTripSequence = seq
 			} else {
 				tripStatus.BlockTripSequence = -1

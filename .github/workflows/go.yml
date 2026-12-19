@@ -2,6 +2,20 @@ name: Go CI
 
 on:
   pull_request:
+    # Keep the template in CI: cmd/prtemplatecheck tests read it.
+    paths:
+      - '**'
+      - '!**.md'
+      - '!README.markdown'
+      - '!LICENSE'
+      - '!docs/**'
+      - '!.claude/**'
+      - '!.agents/**'
+      - '!.codex/**'
+      - '!.cursor/**'
+      - '!.pi/**'
+      - '!.gemini/**'
+      - '.github/pull_request_template.md'
 
 jobs:
   fmt:
@@ -12,7 +26,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: 'go.mod'
           cache: true
@@ -38,7 +52,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: 'go.mod'
           cache: true
@@ -93,7 +107,7 @@ jobs:
 
       - name: SonarQube Scan
         if: github.repository == 'OneBusAway/maglev' && env.SONAR_CI_ANALYSIS_ENABLED == 'true'
-        uses: SonarSource/sonarqube-scan-action@e805d875275f728fac1885b413934be6d7c63f65 # v8.4.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
@@ -106,7 +120,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: 'go.mod'
           cache: true

@@ -2,7 +2,6 @@ package restapi
 
 import (
 	"net/http"
-	"strconv"
 
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -63,7 +62,7 @@ func (api *RestAPI) tripHandler(w http.ResponseWriter, r *http.Request) {
 		ID:            utils.FormCombinedID(agencyID, trip.ID),
 		RouteID:       utils.FormCombinedID(agencyID, trip.RouteID),
 		ServiceID:     utils.FormCombinedID(agencyID, trip.ServiceID),
-		DirectionID:   strconv.FormatInt(trip.DirectionID.Int64, 10),
+		DirectionID:   nulls.DirectionIDString(trip.DirectionID),
 		BlockID:       blockID,
 		ShapeID:       shapeID,
 		TripHeadsign:  nulls.StringOrEmpty(trip.TripHeadsign),

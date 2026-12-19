@@ -6,10 +6,48 @@ import (
 	"io"
 	"iter"
 	"log/slog"
+	"slices"
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/logging"
 )
+
+// normalizeMissingAgencyIDs sets an agency's Id to its Name when go-gtfs left
+// it empty (agency_id cell blank) or synthesized "<name>_id" (column omitted).
+// That matches Java's GtfsReader and keeps Maglev's agency_code IDs resolvable
+// (#1607). An explicit agency_id that happens to equal name+"_id" is rewritten
+// too — go-gtfs does not distinguish that from a synthesized ID. Agency names
+// that contain "_" still break ExtractAgencyIDAndCodeID, same as in Java.
+//
+// Skip the rewrite when another agency already uses the target name as its Id:
+// CreateAgency is INSERT OR REPLACE, so a collision would silently overwrite
+// the explicit row and leave routes pointing at the wrong agency.
+func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
+	occupied := make(map[string]struct{}, len(agencies))
+	for i := range agencies {
+		if id := agencies[i].Id; id != "" {
+			occupied[id] = struct{}{}
+		}
+	}
+	for i := range agencies {
+		agency := &agencies[i]
+		if agency.Id != "" && agency.Id != agency.Name+"_id" {
+			continue
+		}
+		target := agency.Name
+		if target == "" {
+			continue
+		}
+		if _, taken := occupied[target]; taken && agency.Id != target {
+			continue
+		}
+		if agency.Id != "" {
+			delete(occupied, agency.Id)
+		}
+		agency.Id = target
+		occupied[target] = struct{}{}
+	}
+}
 
 // ParseGtfsStream parses the feed in r without its stop times and shape
 // points, and validates it. StoreGtfsData then reads those from r one trip or
@@ -21,12 +59,114 @@ func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, e
 	if err != nil {
 		return nil, fmt.Errorf("error parsing GTFS data: %w", err)
 	}
+	// go-gtfs synthesizes agency IDs that break Maglev's agency_code split when
+	// agency_id is omitted or empty. Use the agency name, matching Java's
+	// GtfsReader (#1607). Routes hold pointers into Agencies, so they pick this up.
+	normalizeMissingAgencyIDs(stream.Static.Agencies)
 
-	if err := validateAndFilterGTFSData(stream.Static, logger, streamedStopTimesProblem(stream)); err != nil {
+	stopTimesProblem, err := flexAwareStopTimesProblem(stream, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateAndFilterGTFSData(stream.Static, logger, stopTimesProblem); err != nil {
 		return nil, fmt.Errorf("GTFS validation failed: %w", err)
 	}
 
 	return &GtfsData{Static: stream.Static, Hash: feed.Hash, Source: feed.Source, stream: stream}, nil
+}
+
+// flexAwareStopTimesProblem returns the stop-times problem function for a
+// streamed feed. For plain feeds it checks the total stop-time count; for
+// feeds with Flex locations or coordinate-less stops it pre-counts stop times
+// that serve a storable stop and uses those counts instead, because stop times
+// without a storable stop are dropped.
+func flexAwareStopTimesProblem(stream *gtfs.StaticStream, logger *slog.Logger) (func(int) string, error) {
+	if !hasFlexLocations(stream.Static) && !hasCoordinatelessStops(stream.Static) {
+		return streamedStopTimesProblem(stream), nil
+	}
+	counts, flexSkipped, coordinatelessSkipped, err := stopTimeCountsAtStops(stream)
+	if err != nil {
+		return nil, fmt.Errorf("error reading stop times: %w", err)
+	}
+	if flexSkipped > 0 {
+		logger.Warn("skipping GTFS-Flex stop times that serve no stop; Flex import is not supported yet",
+			slog.Int("stop_times", flexSkipped))
+	}
+	if coordinatelessSkipped > 0 {
+		logger.Warn("skipping stop times referencing stops without coordinates",
+			slog.Int("stop_times", coordinatelessSkipped))
+	}
+	return stopTimesAtStopsProblem(counts), nil
+}
+
+// hasFlexLocations reports whether the feed has GTFS-Flex locations or
+// location groups, the only things a stop time can serve instead of a stop.
+func hasFlexLocations(static *gtfs.Static) bool {
+	return static.Locations != nil || static.LocationGroups != nil
+}
+
+// hasCoordinatelessStops reports whether the feed contains any stop missing
+// coordinates, which StoreGtfsData omits from the stops table.
+func hasCoordinatelessStops(static *gtfs.Static) bool {
+	for i := range static.Stops {
+		if !stopHasCoordinates(&static.Stops[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// stopTimeCountsAtStops counts each trip's stop times that serve a storable
+// stop, by index in Static.Trips, along with how many Flex and
+// coordinate-less stop times are skipped.
+func stopTimeCountsAtStops(stream *gtfs.StaticStream) (counts []int, flexSkipped, coordinatelessSkipped int, err error) {
+	counts = make([]int, len(stream.Static.Trips))
+	err = stream.EachTripStopTimes(func(tripIndex int, stopTimes []gtfs.ScheduledStopTime) error {
+		for _, stopTime := range stopTimes {
+			switch {
+			case stopTime.Stop == nil:
+				flexSkipped++
+			case !stopHasCoordinates(stopTime.Stop):
+				coordinatelessSkipped++
+			default:
+				counts[tripIndex]++
+			}
+		}
+		return nil
+	})
+	return counts, flexSkipped, coordinatelessSkipped, err
+}
+
+// stopTimesAtStopsProblem is streamedStopTimesProblem for a feed with Flex
+// locations or coordinate-less stops: a trip needs minStopTimesPerTrip stop
+// times at storable stops, because others aren't stored.
+func stopTimesAtStopsProblem(counts []int) func(tripIndex int) string {
+	return func(tripIndex int) string {
+		if counts[tripIndex] < minStopTimesPerTrip {
+			return tooFewStopTimesAtStopsProblem
+		}
+		return ""
+	}
+}
+
+// stopTimesAtStops returns the stop times that serve a storable stop, dropping
+// GTFS-Flex rows without a stop and rows referencing stops without coordinates.
+// It returns stopTimes itself when every row is kept.
+func stopTimesAtStops(stopTimes []gtfs.ScheduledStopTime) []gtfs.ScheduledStopTime {
+	for i := range stopTimes {
+		if stopHasCoordinates(stopTimes[i].Stop) {
+			continue
+		}
+		atStops := slices.Clone(stopTimes[:i])
+		for _, stopTime := range stopTimes[i+1:] {
+			if stopHasCoordinates(stopTime.Stop) {
+				atStops = append(atStops, stopTime)
+			}
+		}
+		return atStops
+	}
+	return stopTimes
 }
 
 // feedRows reads a feed's stop times and shape points from its stream for
@@ -62,6 +202,8 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 			if !r.storedTrips[trip.ID] {
 				return nil
 			}
+			// Validation already removed trips left with too few.
+			stopTimes = stopTimesAtStops(stopTimes)
 			r.tripEnds = append(r.tripEnds, newTripEnds(trip, stopTimes[0], stopTimes[len(stopTimes)-1]))
 			for _, stopTime := range stopTimes {
 				if !yield(stopTimeParams(trip.ID, stopTime)) {

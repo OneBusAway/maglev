@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -265,7 +264,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 			ID:           utils.FormCombinedID(agencyID, trip.ID),
 			RouteID:      utils.FormCombinedID(agencyID, trip.RouteID),
 			ServiceID:    utils.FormCombinedID(agencyID, trip.ServiceID),
-			DirectionID:  strconv.FormatInt(trip.DirectionID.Int64, 10),
+			DirectionID:  nulls.DirectionIDString(trip.DirectionID),
 			BlockID:      utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			ShapeID:      utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 			TripHeadsign: nulls.StringOrEmpty(trip.TripHeadsign),

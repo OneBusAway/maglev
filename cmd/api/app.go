@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -110,6 +111,30 @@ func cliProtectedAPIKeys(protectedAPIKeysFlag string, env string) []string {
 	return appconf.DefaultProtectedAPIKeys(env)
 }
 
+// flagVisited reports whether any of the named flags was set on the command
+// line. Used so defaults (for example -api-keys=test) are not treated as
+// explicit when distinguishing flag vs env precedence.
+func flagVisited(names ...string) bool {
+	wanted := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		wanted[name] = struct{}{}
+	}
+	visited := false
+	flag.Visit(func(f *flag.Flag) {
+		if _, ok := wanted[f.Name]; ok {
+			visited = true
+		}
+	})
+	return visited
+}
+
+// apiKeysFlagExplicit reports whether -api-keys was set on the command line.
+// The flag defaults to "test", so callers must use flag.Visit (not a non-empty
+// value check) to distinguish an explicit set from the default.
+func apiKeysFlagExplicit() bool {
+	return flagVisited("api-keys")
+}
+
 func parseLogLevel(level string) slog.Level {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug":
@@ -140,6 +165,10 @@ func BuildApplication(ctx context.Context, cfg appconf.Config, gtfsCfg gtfs.Conf
 	appMetrics := metrics.NewWithLogger(logger)
 	gtfsCfg.Metrics = appMetrics
 
+	// Select clock implementation based on environment
+	appClock := createClock(cfg.Env)
+	gtfsCfg.Clock = appClock
+
 	gtfsManager, err := gtfs.InitGTFSManager(ctx, gtfsCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize GTFS manager: %w", err)
@@ -152,9 +181,6 @@ func BuildApplication(ctx context.Context, cfg appconf.Config, gtfsCfg gtfs.Conf
 		// direction cache after every DB update.
 		gtfsManager.DirectionCalculator = directionCalculator
 	}
-
-	// Select clock implementation based on environment
-	appClock := createClock(cfg.Env)
 
 	coreApp := &app.Application{
 		Config:              cfg,
@@ -190,6 +216,22 @@ func createClock(env appconf.Environment) clock.Clock {
 	}
 }
 
+// wrapServerMiddleware applies the server-wide middleware around h.
+// Order, outermost first: request ID, request logging, metrics, panic
+// recovery, body size limit.
+//
+// Recovery sits inside the request ID, request logging and metrics layers,
+// so a recovered panic is logged with its request_id, written to the access
+// log and counted in the metrics like any other 500. Those three layers run
+// no handler code, and net/http still recovers a panic in them.
+func wrapServerMiddleware(h http.Handler, m *metrics.Metrics, logger *slog.Logger, c clock.Clock) http.Handler {
+	h = restapi.SizeLimitMiddleware(1 << 20)(h) // 1 MB limit
+	h = restapi.NewRecoveryMiddleware(logger, c)(h)
+	h = restapi.MetricsHandler(m)(h)
+	h = restapi.NewRequestLoggingMiddleware(logger)(h)
+	return restapi.RequestIDMiddleware(h)
+}
+
 // CreateServer creates and configures the HTTP server with routes and middleware.
 // Sets up both REST API routes and WebUI routes, applies security headers, and adds request logging.
 func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Logger) (*http.Server, *restapi.RestAPI) {
@@ -214,7 +256,7 @@ func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Log
 	// leaves web UI and other endpoints untouched.
 	// Order (innermost to outermost): expiry -> version.
 	var apiHandler http.Handler = mux
-	apiHandler = restapi.GtfsExpiryMiddleware(api.GtfsManager)(apiHandler)
+	apiHandler = restapi.GtfsExpiryMiddleware(api.GtfsManager, api.Clock)(apiHandler)
 	apiHandler = api.VersionValidationMiddleware(apiHandler)
 
 	// Apply compression around apiHandler (the mux plus API-specific middleware)
@@ -226,22 +268,9 @@ func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Log
 	// Wrap with security middleware
 	secureHandler := api.WithSecurityHeaders(freshnessHandler)
 
-	// Add metrics middleware
-	metricsHandler := restapi.MetricsHandler(coreApp.Metrics)(secureHandler)
-
-	// Add request logging middleware (outermost)
-	requestLogMiddleware := restapi.NewRequestLoggingMiddleware(logger)
-
-	sizeLimitMiddleware := restapi.SizeLimitMiddleware(1 << 20) // 1 MB limit
-
-	// Panic recovery outermost so all handler panics are caught
-	handler := restapi.NewRecoveryMiddleware(logger, coreApp.Clock)(
-		sizeLimitMiddleware(restapi.RequestIDMiddleware(requestLogMiddleware(metricsHandler))),
-	)
-
 	srv := &http.Server{
 		Addr:           net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
-		Handler:        handler,
+		Handler:        wrapServerMiddleware(secureHandler, coreApp.Metrics, logger, coreApp.Clock),
 		IdleTimeout:    time.Minute,
 		ReadTimeout:    5 * time.Second,
 		WriteTimeout:   10 * time.Second,

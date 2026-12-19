@@ -21,7 +21,7 @@ import (
 // - route_2 mixes frequency and fixed trips where the frequency headsign wins.
 // - route_3 mixes frequency and fixed trips where the fixed-trip headsign wins.
 // - route_4 runs an exact_times=1 frequency trip that expands into discrete stop times.
-func writeFrequencyFeed(t testing.TB) string {
+func writeFrequencyFeed(t testing.TB, exactFrequencyRow string) string {
 	t.Helper()
 
 	files := map[string]string{
@@ -75,14 +75,14 @@ func writeFrequencyFeed(t testing.TB) string {
 
 		// trip_freq_out runs every 10 minutes in the morning and every 15 in the evening;
 		// the evening window is listed first so the response's ordering is load-bearing.
-		// trip_exact is the only exact_times=1 trip: 06:00-08:00 every 30 minutes.
+		// trip_exact is the only exact_times=1 trip.
 		"frequencies.txt": "trip_id,start_time,end_time,headway_secs,exact_times\n" +
 			"trip_freq_out,16:00:00,19:00:00,900,0\n" +
 			"trip_freq_out,06:00:00,09:00:00,600,0\n" +
 			"trip_freq_in,07:00:00,10:00:00,720,0\n" +
 			"trip_freq_mixed,06:00:00,09:00:00,1800,0\n" +
 			"trip_freq_sparse,06:00:00,06:30:00,1800,0\n" +
-			"trip_exact,06:00:00,08:00:00,1800,1\n",
+			exactFrequencyRow + "\n",
 	}
 
 	feedPath := filepath.Join(t.TempDir(), "frequencies.zip")
@@ -127,7 +127,7 @@ func directionSchedulesByHeadsign(t testing.TB, entry map[string]any) map[string
 }
 
 func TestScheduleForStopHandlerFrequencies(t *testing.T) {
-	api := createTestApiWithFeed(t, writeFrequencyFeed(t))
+	api := createTestApiWithFeed(t, writeFrequencyFeed(t, "trip_exact,06:00:00,08:00:00,1800,1"))
 
 	// NOTE: Hardcoded date is a Thursday inside the fixture's service period.
 	endpoint := "/api/where/schedule-for-stop/1_stop_1.json?key=TEST&date=2025-06-12"
@@ -239,4 +239,60 @@ func TestScheduleForStopHandlerFrequencies(t *testing.T) {
 		// The stop is the last in the trip's block, so there is no onward departure.
 		assert.Equal(t, false, frequencies[0].(map[string]any)["departureEnabled"])
 	})
+}
+
+func TestScheduleForStopHandlerExactFrequencyLimit(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	serviceDay := time.Date(2025, 6, 12, 0, 0, 0, 0, loc)
+
+	tests := []struct {
+		name          string
+		frequencyRow  string
+		wantCount     int
+		lastDeparture time.Duration
+	}{
+		{
+			name:          "1,000 departures",
+			frequencyRow:  "trip_exact,06:00:00,22:39:30,60,1",
+			wantCount:     1000,
+			lastDeparture: 22*time.Hour + 39*time.Minute,
+		},
+		{
+			name:          "1,001 departures",
+			frequencyRow:  "trip_exact,06:00:00,22:40:30,60,1",
+			wantCount:     1001,
+			lastDeparture: 22*time.Hour + 40*time.Minute,
+		},
+		{
+			name:          "48 hours at one-minute intervals",
+			frequencyRow:  "trip_exact,00:00:00,48:00:00,60,1",
+			wantCount:     2880,
+			lastDeparture: 48*time.Hour - time.Minute,
+		},
+		{
+			name:          "very short intervals stay capped",
+			frequencyRow:  "trip_exact,06:00:00,07:00:00,1,1",
+			wantCount:     2880,
+			lastDeparture: 6*time.Hour + 47*time.Minute + 59*time.Second,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithFeed(t, writeFrequencyFeed(t, tt.frequencyRow))
+			// stop_2 is the first stop for trip_exact, so departures match the window offsets.
+			endpoint := "/api/where/schedule-for-stop/1_stop_2.json?key=TEST&date=2025-06-12"
+			resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			entry := model.Data.(map[string]any)["entry"].(map[string]any)
+			groups := directionSchedulesByHeadsign(t, entry)
+			require.Contains(t, groups, "Exact Express")
+			stopTimes := groups["Exact Express"]["scheduleStopTimes"].([]any)
+			require.Equal(t, tt.wantCount, len(stopTimes))
+			last := stopTimes[len(stopTimes)-1].(map[string]any)
+			assert.Equal(t, float64(serviceDay.Add(tt.lastDeparture).UnixMilli()), last["departureTime"])
+		})
+	}
 }
