@@ -161,6 +161,10 @@ func (m *Manager) MockAddVehicleWithOptions(vehicleID, tripID, routeID string, o
 	m.merged.Store(merged)
 }
 
+// MockAddTrip inserts a trip row, then refreshes cached trip time bounds as the
+// importer does, so a trip that already has timed stop_times keeps its bounds.
+// A trip with no stop_times gets NULL bounds and reads as flex-only, so the
+// fixed-route queries skip it until its stop_times exist and this runs again.
 func (m *Manager) MockAddTrip(tripID, agencyID, routeID string) {
 	ctx := context.Background()
 	_, _ = m.GtfsDB.Queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
@@ -168,6 +172,7 @@ func (m *Manager) MockAddTrip(tripID, agencyID, routeID string) {
 		RouteID:   routeID,
 		ServiceID: "",
 	})
+	_ = m.GtfsDB.Queries.BulkUpdateTripTimeBounds(ctx)
 }
 
 // MockAddDuplicatedVehicle adds a real-time vehicle carrying a DUPLICATED trip

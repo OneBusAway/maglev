@@ -648,6 +648,7 @@ func addLaterBlockTrip(t *testing.T, api *RestAPI, stopID, tripID string) string
 		})
 		require.NoError(t, err)
 	}
+	cacheTripTimeBounds(t, api, laterTripID)
 	return laterTripID
 }
 
