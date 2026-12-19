@@ -1439,9 +1439,11 @@ ORDER BY created_at DESC;
 
 
 -- name: GetFeedEndDate :one
+-- Inverted calendar rows (start_date after end_date) are stored now, but they
+-- plan no regular service, so they must not extend the feed's expiry.
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) AS max_date FROM calendar WHERE start_date <= end_date
     UNION ALL
     SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
 );

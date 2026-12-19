@@ -418,7 +418,7 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			lang TEXT, phone TEXT, fare_url TEXT, email TEXT
 		);
 		INSERT INTO agencies (id, name, url, timezone) VALUES ('1', 'Test', 'https://example.com', 'UTC');
-		CREATE TABLE calendar (end_date TEXT);
+		CREATE TABLE calendar (start_date TEXT NOT NULL, end_date TEXT NOT NULL);
 		CREATE TABLE calendar_dates (date TEXT, exception_type INTEGER);
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -465,7 +465,7 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	assert.False(t, readExpiresAt(t).Valid, "Should be NULL when no calendar dates exist")
 
 	// 2. Valid calendar end date → parse and persist.
-	_, err := db.Exec("INSERT INTO calendar (end_date) VALUES ('20260401')")
+	_, err := db.Exec("INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20260401')")
 	require.NoError(t, err)
 	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
 	expected, _ := time.Parse("20060102150405", "20260401235959")
@@ -480,7 +480,7 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	assert.False(t, readExpiresAt(t).Valid, "Should reset to NULL after empty re-import")
 
 	// 4. calendar_dates exception_type=1 with later date overrides calendar end_date.
-	_, err = db.Exec("INSERT INTO calendar (end_date) VALUES ('20260401')")
+	_, err = db.Exec("INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20260401')")
 	require.NoError(t, err)
 	_, err = db.Exec("INSERT INTO calendar_dates (date, exception_type) VALUES ('20260405', 1)")
 	require.NoError(t, err)
@@ -493,6 +493,33 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	got = readExpiresAt(t)
 	require.True(t, got.Valid)
 	assert.Equal(t, expected2.Unix(), got.Int64)
+}
+
+func TestUpdateFeedExpiresAtFromCalendar_IgnoresInvertedRows(t *testing.T) {
+	ctx := context.Background()
+	db, q := newFeedExpiryTestDB(t)
+
+	// A service that really ends in April 2026, next to an inverted row whose
+	// end_date is later. The inverted row plans no regular service, so it must
+	// not push the feed expiry out to 2028 and hide an expired feed.
+	_, err := db.Exec("INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20260401')")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO calendar (start_date, end_date) VALUES ('20290101', '20281231')")
+	require.NoError(t, err)
+
+	raw, err := q.GetFeedEndDate(ctx)
+	require.NoError(t, err)
+	endDate, err := CoalesceYYYYMMDD(raw)
+	require.NoError(t, err)
+	assert.Equal(t, "20260401", endDate, "GetFeedEndDate must skip the inverted row")
+
+	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
+	md, err := q.GetImportMetadata(ctx)
+	require.NoError(t, err)
+	require.True(t, md.FeedExpiresAt.Valid)
+	expected, _ := time.Parse("20060102150405", "20260401235959")
+	assert.Equal(t, expected.Unix(), md.FeedExpiresAt.Int64,
+		"the persisted expiry must come from the last valid service, not the inverted row")
 }
 
 func blocklessTripFeedZip(t *testing.T) []byte {
@@ -571,7 +598,7 @@ func TestUpdateFeedExpiresAtFromCalendar_Timezones(t *testing.T) {
 				_, err = db.Exec("INSERT INTO agencies (id, name, url, timezone) VALUES (?, 'Test', 'https://example.com', ?)", i, tz)
 				require.NoError(t, err)
 			}
-			_, err = db.Exec("INSERT INTO calendar (end_date) VALUES (?)", tt.date)
+			_, err = db.Exec("INSERT INTO calendar (start_date, end_date) VALUES ('20250101', ?)", tt.date)
 			require.NoError(t, err)
 			require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
 			metadata, err := q.GetImportMetadata(t.Context())
@@ -586,7 +613,7 @@ func TestUpdateFeedExpiresAtFromCalendar_InvalidTimezonePreservesExpiry(t *testi
 	for _, tz := range []string{"", "Invalid/Timezone"} {
 		t.Run(tz, func(t *testing.T) {
 			db, q := newFeedExpiryTestDB(t)
-			_, err := db.Exec("INSERT INTO calendar (end_date) VALUES ('20270313')")
+			_, err := db.Exec("INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20270313')")
 			require.NoError(t, err)
 			require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
 			before, err := q.GetImportMetadata(t.Context())
@@ -605,7 +632,7 @@ func TestStoreGtfsData_UnchangedFeedRefreshesExpiry(t *testing.T) {
 	db, q := newFeedExpiryTestDB(t)
 	_, err := db.Exec(`
 		UPDATE agencies SET timezone = 'America/New_York';
-		INSERT INTO calendar (end_date) VALUES ('20270313');
+		INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20270313');
 		UPDATE import_metadata SET file_hash = 'unchanged-hash', file_source = 'test',
 			import_time = 123;
 	`)
@@ -627,7 +654,7 @@ func TestStoreGtfsData_UnchangedFeedRefreshesExpiry(t *testing.T) {
 
 func TestUpdateFeedExpiresAtFromCalendar_MissingAgency(t *testing.T) {
 	db, q := newFeedExpiryTestDB(t)
-	_, err := db.Exec("DELETE FROM agencies; INSERT INTO calendar (end_date) VALUES ('20270313')")
+	_, err := db.Exec("DELETE FROM agencies; INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20270313')")
 	require.NoError(t, err)
 	require.ErrorContains(t, updateFeedExpiresAtFromCalendar(t.Context(), q), "without an agency timezone")
 }
@@ -637,7 +664,7 @@ func TestStoreGtfsData_UnchangedFeedExpiryFailure(t *testing.T) {
 	_, err := db.Exec(`
 		UPDATE import_metadata SET file_hash = 'unchanged-hash', file_source = 'test';
 		UPDATE agencies SET timezone = 'Invalid/Timezone';
-		INSERT INTO calendar (end_date) VALUES ('20270313');
+		INSERT INTO calendar (start_date, end_date) VALUES ('20250101', '20270313');
 	`)
 	require.NoError(t, err)
 	client := &Client{DB: db, Queries: q}

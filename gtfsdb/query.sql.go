@@ -2425,12 +2425,14 @@ func (q *Queries) GetCalendarDateExceptionsForServiceID(ctx context.Context, ser
 const getFeedEndDate = `-- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) AS max_date FROM calendar WHERE start_date <= end_date
     UNION ALL
     SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
 )
 `
 
+// Inverted calendar rows (start_date after end_date) are stored now, but they
+// plan no regular service, so they must not extend the feed's expiry.
 func (q *Queries) GetFeedEndDate(ctx context.Context) (interface{}, error) {
 	row := q.queryRow(ctx, q.getFeedEndDateStmt, getFeedEndDate)
 	var feed_end_date interface{}
