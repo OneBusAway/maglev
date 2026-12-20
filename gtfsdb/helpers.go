@@ -166,7 +166,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -205,6 +205,34 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 					trimmedStmt,
 					err,
 				)
+			}
+		}
+
+		var hasTTSStopName int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+		).Scan(&hasTTSStopName); err != nil {
+			return fmt.Errorf("failed to inspect stops schema: %w", err)
+		}
+		if hasTTSStopName == 0 {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
+				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+			}
+			// Invalidate file_source so the next startup re-imports the feed and
+			// populates tts_stop_name, while keeping file_hash intact (reimport logs
+			// slice FileHash[:8]).
+			var hasImportMetadata int
+			if err := tx.QueryRowContext(
+				ctx,
+				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
+			).Scan(&hasImportMetadata); err != nil {
+				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+			}
+			if hasImportMetadata > 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
+				}
 			}
 		}
 
@@ -442,6 +470,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			PlatformCode:       nulls.String(s.PlatformCode),
 			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
+			TtsStopName:        nulls.NonEmptyString(s.TtsName),
 		}
 
 		allStopParams = append(allStopParams, params)
@@ -892,10 +921,10 @@ func pickFirstAvailable(a, b string) string {
 var stopInsert = batchInsert[CreateStopParams]{
 	table: "stops",
 	columns: []string{"id", "code", "name", "\"desc\"", "lat", "lon", "zone_id", "url",
-		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station"},
+		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station", "tts_stop_name"},
 	appendArgs: func(args []any, s CreateStopParams) []any {
 		return append(args, s.ID, s.Code, s.Name, s.Desc, s.Lat, s.Lon, s.ZoneID, s.Url,
-			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation)
+			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation, s.TtsStopName)
 	},
 	progressInterval: 10_000,
 	insertPrefix:     "INSERT OR REPLACE INTO",

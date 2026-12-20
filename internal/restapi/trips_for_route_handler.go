@@ -1501,16 +1501,17 @@ func (s *tripReferenceSets) tripReferenceList(includeTrip bool) []models.Trip {
 			continue
 		}
 		tripsRefList = append(tripsRefList, models.Trip{
-			ID:            utils.FormCombinedID(route.AgencyID, trip.ID),
-			RouteID:       utils.FormCombinedID(route.AgencyID, trip.RouteID),
-			ServiceID:     utils.FormCombinedID(route.AgencyID, trip.ServiceID),
-			TripHeadsign:  trip.TripHeadsign,
-			TripShortName: trip.TripShortName,
-			DirectionID:   trip.DirectionID,
-			BlockID:       utils.FormBlockID(route.AgencyID, trip.BlockID, trip.ID),
-			ShapeID:       utils.FormCombinedID(route.AgencyID, trip.ShapeID),
-			PeakOffPeak:   0,
-			TimeZone:      "",
+			ID:                   utils.FormCombinedID(route.AgencyID, trip.ID),
+			RouteID:              utils.FormCombinedID(route.AgencyID, trip.RouteID),
+			ServiceID:            utils.FormCombinedID(route.AgencyID, trip.ServiceID),
+			TripHeadsign:         trip.TripHeadsign,
+			TripShortName:        trip.TripShortName,
+			DirectionID:          trip.DirectionID,
+			BlockID:              utils.FormBlockID(route.AgencyID, trip.BlockID, trip.ID),
+			ShapeID:              utils.FormCombinedID(route.AgencyID, trip.ShapeID),
+			PeakOffPeak:          0,
+			TimeZone:             "",
+			WheelchairAccessible: trip.WheelchairAccessible,
 		})
 	}
 	return tripsRefList
@@ -1528,14 +1529,15 @@ func (s *tripReferenceSets) routeList() []models.Route {
 
 func newTripReference(trip gtfsdb.Trip) models.Trip {
 	return models.Trip{
-		ID:            trip.ID,
-		RouteID:       trip.RouteID,
-		ServiceID:     trip.ServiceID,
-		TripHeadsign:  nulls.StringOrEmpty(trip.TripHeadsign),
-		TripShortName: nulls.StringOrEmpty(trip.TripShortName),
-		DirectionID:   nulls.DirectionIDString(trip.DirectionID),
-		BlockID:       nulls.StringOrEmpty(trip.BlockID),
-		ShapeID:       nulls.StringOrEmpty(trip.ShapeID),
+		ID:                   trip.ID,
+		RouteID:              trip.RouteID,
+		ServiceID:            trip.ServiceID,
+		TripHeadsign:         nulls.StringOrEmpty(trip.TripHeadsign),
+		TripShortName:        nulls.StringOrEmpty(trip.TripShortName),
+		DirectionID:          nulls.DirectionIDString(trip.DirectionID),
+		BlockID:              nulls.StringOrEmpty(trip.BlockID),
+		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
+		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
 	}
 }
 

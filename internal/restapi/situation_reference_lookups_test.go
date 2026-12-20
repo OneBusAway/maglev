@@ -185,6 +185,12 @@ func TestSituationReferencesWindowsAndTranslations(t *testing.T) {
 	}}))
 	require.Len(t, got, 1)
 	require.Equal(t, []models.ActiveWindow{{}, {}, {To: 3000}, {From: 2000, To: 3000}}, got[0].ActiveWindows)
+	// A missing end must be left out of the JSON, as Java does, not sent as 0
+	// (1 January 1970). A missing start is still sent as 0, because iOS
+	// requires "from".
+	windowsJSON, err := json.Marshal(got[0].ActiveWindows)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"from": 0}, {"from": 0}, {"from": 0, "to": 3000}, {"from": 2000, "to": 3000}]`, string(windowsJSON))
 	require.Equal(t, &models.TranslatedString{Value: "First", Lang: "en"}, got[0].Summary)
 	require.Nil(t, got[0].Description)
 	require.Equal(t, &models.TranslatedString{Value: "https://example.com", Lang: "en"}, got[0].URL)

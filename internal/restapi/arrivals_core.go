@@ -1338,13 +1338,16 @@ func isRouteTypeAllowed(routeType int64, allowed []int) bool {
 	return false
 }
 
-// arrivalsReferencesInput describes how to namespace the entities gathered in an
-// arrivalsAccumulator. stopAgencies maps a bare stop ID to its owning agency;
-// stops missing from it fall back to fallbackAgencyID.
+// stopRouteSets holds agency-prefixed route IDs per stop.
+type stopRouteSets map[string]map[string]bool
+
+// arrivalsReferencesInput supplies agency IDs and optional route filters for the
+// entities gathered in an arrivalsAccumulator.
 type arrivalsReferencesInput struct {
 	fallbackAgencyID string
 	stopAgencies     map[string]string
 	primaryAgency    *gtfsdb.Agency
+	stopRouteIDs     stopRouteSets // keyed by serialized stop ID; an empty set means no routes qualify
 }
 
 // buildArrivalsReferences assembles the references block for a set of arrivals:
@@ -1396,6 +1399,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
+		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 }
@@ -1445,7 +1449,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			continue
 		}
 
-		combinedRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
+		staticRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
 		stop := models.Stop{
 			Name:               nulls.StringOrEmpty(stopData.Name),
 			Lat:                stopData.Lat,
@@ -1453,12 +1457,13 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
+			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
-			RouteIDs:           combinedRouteIDs,
-			StaticRouteIDs:     combinedRouteIDs,
+			StaticRouteIDs:     staticRouteIDs,
 		}
 		for _, agencyID := range agencyIDs {
 			stop.ID = utils.FormCombinedID(agencyID, stopID)
+			stop.RouteIDs = filterStopRouteIDs(staticRouteIDs, in.stopRouteIDs, stop.ID)
 			stop.Parent = parentStationID(agencyID, stopData)
 			if stop.Parent != "" {
 				agenciesByReferenceID[stop.ID] = agencyID
@@ -1476,6 +1481,21 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 	collectStopRoutes(parentRoutes, acc)
 
 	return nil
+}
+
+func filterStopRouteIDs(staticRouteIDs []string, stopRouteIDs stopRouteSets, stopID string) []string {
+	eligibleRoutes, filtered := stopRouteIDs[stopID]
+	if !filtered {
+		return staticRouteIDs
+	}
+
+	routeIDs := make([]string, 0, len(eligibleRoutes))
+	for _, routeID := range staticRouteIDs {
+		if eligibleRoutes[routeID] {
+			routeIDs = append(routeIDs, routeID)
+		}
+	}
+	return routeIDs
 }
 
 // loadStopReferenceData batch-fetches the stops and their routes in one shot

@@ -169,6 +169,7 @@ CREATE TABLE
         platform_code TEXT,
         direction TEXT,
         parent_station TEXT,
+        tts_stop_name TEXT,
         -- Add DEFERRABLE so that we don't get constraint violations during bulk inserts.
         FOREIGN KEY (parent_station) REFERENCES stops (id) DEFERRABLE INITIALLY DEFERRED
     ) STRICT;

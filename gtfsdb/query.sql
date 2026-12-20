@@ -81,10 +81,11 @@ OR REPLACE INTO stops (
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 )
 VALUES
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: CreateCalendar :one
 INSERT
@@ -331,7 +332,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -356,7 +358,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -383,7 +386,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stops
     JOIN stop_times ON stops.id = stop_times.stop_id
@@ -800,7 +804,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stop_times
     JOIN trips ON stop_times.trip_id = trips.id
@@ -931,18 +936,6 @@ WHERE
     AND r.agency_id = sqlc.arg(agency_id)
 ORDER BY
     t.id, st.stop_sequence;
-
--- name: GetTripIDsForStops :many
--- GetTripIDsForStops returns the IDs of the trips serving any of these stops.
--- DISTINCT on trip_id alone so the existing (stop_id, trip_id) index covers it:
--- the caller only needs to know which trips touch these stops, and the stop set
--- can be every stop inside a 20 km box.
-SELECT DISTINCT
-    trip_id
-FROM
-    stop_times
-WHERE
-    stop_id IN (sqlc.slice('stop_ids'));
 
 -- name: GetInServiceTripIDsForStops :many
 -- Blockless trips that serve one of the given stops, run on one of the given

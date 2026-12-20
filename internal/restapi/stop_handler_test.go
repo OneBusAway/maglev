@@ -3,6 +3,7 @@ package restapi
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -723,4 +724,182 @@ func TestStopHandler_WrongAgency(t *testing.T) {
 	respInvalid, modelInvalid = callAPIHandler[StopEntryResponse](t, api, stopURL(utils.FormCombinedID(invalidAgency, stopID))+"&includeReferences=false")
 	require.Equal(t, http.StatusNotFound, respInvalid.StatusCode)
 	assert.Equal(t, http.StatusNotFound, modelInvalid.Code)
+}
+
+func TestStopHandler_TTSStopName(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+
+	const (
+		agencyID      = "TTSAgency"
+		stopWithTTS   = "StopWithTTS"
+		stopNoTTS     = "StopNoTTS"
+		routeID       = "TTSRoute"
+		tripID        = "TTSTrip"
+		serviceID     = "TTSService"
+		expectedTTS   = "Second Avenue and Main Street"
+		stopLat       = 40.5865
+		stopLon       = -122.3917
+		stopWithCode  = "2NDMAIN"
+		stopPlainCode = "3RDMAIN"
+	)
+
+	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID: agencyID, Name: "TTS Transit", Url: "http://tts.example.com", Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID:          stopWithTTS,
+		Code:        nulls.String(stopWithCode),
+		Name:        nulls.String("2nd Av & Main St"),
+		Lat:         stopLat,
+		Lon:         stopLon,
+		TtsStopName: nulls.String(expectedTTS),
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID:   stopNoTTS,
+		Code: nulls.String(stopPlainCode),
+		Name: nulls.String("3rd Av & Main St"),
+		Lat:  stopLat + 0.001,
+		Lon:  stopLon + 0.001,
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+		ID: routeID, AgencyID: agencyID, ShortName: nulls.String("1"), Type: 3,
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+		ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+		StartDate: "20250101", EndDate: "20251231",
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: routeID, ServiceID: serviceID,
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripID, StopID: stopWithTTS, StopSequence: 1, ArrivalTime: 28800, DepartureTime: 28800,
+	})
+	require.NoError(t, err)
+
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripID, StopID: stopNoTTS, StopSequence: 2, ArrivalTime: 29100, DepartureTime: 29100,
+	})
+	require.NoError(t, err)
+
+	rebuildStopIndexes(t, api)
+
+	t.Run("stop endpoint returns ttsStopName when set", func(t *testing.T) {
+		resp, model := callAPIHandler[StopEntryResponse](t, api, stopURL(utils.FormCombinedID(agencyID, stopWithTTS)))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, expectedTTS, model.Data.Entry.TTSStopName)
+	})
+
+	t.Run("stop endpoint leaves ttsStopName empty when unset", func(t *testing.T) {
+		resp, model := callAPIHandler[StopEntryResponse](t, api, stopURL(utils.FormCombinedID(agencyID, stopNoTTS)))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Empty(t, model.Data.Entry.TTSStopName)
+	})
+
+	type stopsListEnvelope struct {
+		Data struct {
+			List       []models.Stop `json:"list"`
+			References struct {
+				Stops []models.Stop `json:"stops"`
+			} `json:"references"`
+		} `json:"data"`
+	}
+
+	t.Run("stops-for-route includes ttsStopName", func(t *testing.T) {
+		resp, model := callAPIHandler[stopsListEnvelope](t, api,
+			"/api/where/stops-for-route/"+utils.FormCombinedID(agencyID, routeID)+".json?key=TEST")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		byID := make(map[string]models.Stop)
+		for _, s := range model.Data.References.Stops {
+			byID[s.ID] = s
+		}
+		assert.Equal(t, expectedTTS, byID[utils.FormCombinedID(agencyID, stopWithTTS)].TTSStopName)
+		assert.Empty(t, byID[utils.FormCombinedID(agencyID, stopNoTTS)].TTSStopName)
+	})
+
+	t.Run("stops-for-agency includes ttsStopName", func(t *testing.T) {
+		resp, model := callAPIHandler[stopsListEnvelope](t, api,
+			"/api/where/stops-for-agency/"+agencyID+".json?key=TEST")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		byID := make(map[string]models.Stop)
+		for _, s := range model.Data.List {
+			byID[s.ID] = s
+		}
+		assert.Equal(t, expectedTTS, byID[utils.FormCombinedID(agencyID, stopWithTTS)].TTSStopName)
+		assert.Empty(t, byID[utils.FormCombinedID(agencyID, stopNoTTS)].TTSStopName)
+	})
+
+	t.Run("stops-for-location includes ttsStopName", func(t *testing.T) {
+		resp, model := callAPIHandler[stopsListEnvelope](t, api,
+			fmt.Sprintf("/api/where/stops-for-location.json?key=TEST&lat=%f&lon=%f&query=%s", stopLat, stopLon, stopWithCode))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		byID := make(map[string]models.Stop)
+		for _, s := range model.Data.List {
+			byID[s.ID] = s
+		}
+		assert.Equal(t, expectedTTS, byID[utils.FormCombinedID(agencyID, stopWithTTS)].TTSStopName)
+	})
+
+	t.Run("search-stop includes ttsStopName", func(t *testing.T) {
+		// Wait/reset rate limit by using a fresh test API with the same stop.
+		api2 := createTestApi(t)
+		defer api2.Shutdown()
+		q2 := api2.GtfsManager.GtfsDB.Queries
+		_, err := q2.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+			ID: agencyID, Name: "TTS Transit", Url: "http://tts.example.com", Timezone: "America/Los_Angeles",
+		})
+		require.NoError(t, err)
+		_, err = q2.CreateStop(ctx, gtfsdb.CreateStopParams{
+			ID: stopWithTTS, Code: nulls.String(stopWithCode), Name: nulls.String("2nd Av & Main St"),
+			Lat: stopLat, Lon: stopLon, TtsStopName: nulls.String(expectedTTS),
+		})
+		require.NoError(t, err)
+		_, err = q2.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+			ID: routeID, AgencyID: agencyID, ShortName: nulls.String("1"), Type: 3,
+		})
+		require.NoError(t, err)
+		_, err = q2.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+			ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+			StartDate: "20250101", EndDate: "20251231",
+		})
+		require.NoError(t, err)
+		_, err = q2.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID: tripID, RouteID: routeID, ServiceID: serviceID,
+		})
+		require.NoError(t, err)
+		_, err = q2.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tripID, StopID: stopWithTTS, StopSequence: 1, ArrivalTime: 28800, DepartureTime: 28800,
+		})
+		require.NoError(t, err)
+		rebuildStopIndexes(t, api2)
+
+		resp, model := callAPIHandler[stopsListEnvelope](t, api2,
+			"/api/where/search/stop.json?key=TEST&input=2nd")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.NotEmpty(t, model.Data.List)
+
+		byID := make(map[string]models.Stop)
+		for _, s := range model.Data.List {
+			byID[s.ID] = s
+		}
+		assert.Equal(t, expectedTTS, byID[utils.FormCombinedID(agencyID, stopWithTTS)].TTSStopName)
+	})
 }

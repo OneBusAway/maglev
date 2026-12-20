@@ -449,18 +449,14 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		api.sendResponse(w, r, response)
 		return
 	}
+	agencyIDSet := make(map[string]struct{})
 
 	// Add Stop Agency Reference
-	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
+	agencyIDSet[stopAgency.ID] = struct{}{}
 
 	// Add Route Agency Reference if different from Stop Agency
 	if route.AgencyID != stopAgency.ID {
-		routeAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
-		if err == nil {
-			references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&routeAgency))
-		} else {
-			reqLogger.Warn("failed to fetch route agency for reference", "agencyID", route.AgencyID, "error", err)
-		}
+		agencyIDSet[route.AgencyID] = struct{}{}
 	}
 
 	tripRef := models.NewTripReference(
@@ -473,6 +469,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
+	tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 	references.Trips = append(references.Trips, *tripRef)
 
 	// Include active trip if it's different from the parameter trip and trip status is not null
@@ -495,6 +492,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
+					activeTripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(activeTrip.WheelchairAccessible)
 					references.Trips = append(references.Trips, *activeTripRef)
 				}
 			}
@@ -553,6 +551,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	routesByStopID := make(map[string][]gtfsdb.GetRoutesForStopsRow)
 	for _, routeRow := range batchedRoutesForStops {
+		agencyIDSet[routeRow.AgencyID] = struct{}{}
 		routesByStopID[routeRow.StopID] = append(routesByStopID[routeRow.StopID], routeRow)
 	}
 
@@ -585,6 +584,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			RouteIDs:           combinedRouteIDs,
 			StaticRouteIDs:     combinedRouteIDs,
+			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
 		}
 		references.Stops = append(references.Stops, stopRef)
 	}
@@ -595,6 +595,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	} else {
 		references.Stops = append(references.Stops, addedParents...)
 		for _, route := range parentRoutes {
+			agencyIDSet[route.AgencyID] = struct{}{}
 			if _, exists := routeIDSet[route.ID]; exists {
 				continue
 			}
@@ -622,6 +623,19 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	situationRefs := api.situationReferences(ctx, mergedSituations)
 	references.Situations = append(references.Situations, situationRefs...)
+
+	agencyIDs := make([]string, 0)
+	for agencyID := range agencyIDSet {
+		agencyIDs = append(agencyIDs, agencyID)
+	}
+
+	agencies, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesByIDs(ctx, agencyIDs)
+	if err != nil {
+		reqLogger.Warn("failed to batch fetch agencies", "error", err)
+		references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
+	} else {
+		references.Agencies = buildAgencyReferences(agencies)
+	}
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)
 	api.sendResponse(w, r, response)

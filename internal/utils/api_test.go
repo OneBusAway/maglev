@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -384,6 +385,25 @@ func TestMapWheelchairBoarding(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result := MapWheelchairBoarding(tt.input)
 			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func TestMapTripWheelchairAccessible(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    sql.NullInt64
+		expected string
+	}{
+		{name: "Null", input: sql.NullInt64{}, expected: ""},
+		{name: "Zero", input: sql.NullInt64{Int64: 0, Valid: true}, expected: ""},
+		{name: "Accessible", input: sql.NullInt64{Int64: 1, Valid: true}, expected: models.Accessible},
+		{name: "Not accessible", input: sql.NullInt64{Int64: 2, Valid: true}, expected: models.NotAccessible},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, MapTripWheelchairAccessible(tt.input))
 		})
 	}
 }
