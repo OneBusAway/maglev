@@ -626,6 +626,10 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	if skippedFrequencies > 0 {
 		logging.LogOperation(logger, "frequencies_skipped",
 			slog.Int("count", skippedFrequencies))
+		// LogOperation writes at debug level, so the count is also reported at
+		// warning level where a default configuration keeps it.
+		logger.Warn("skipped frequency rows the frequencies table cannot store",
+			slog.Int("count", skippedFrequencies))
 	}
 	if len(allFrequencyParams) > 0 {
 		if err := c.bulkInsertFrequencies(ctx, slices.Values(allFrequencyParams), tx); err != nil {

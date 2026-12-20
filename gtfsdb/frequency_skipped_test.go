@@ -58,3 +58,43 @@ func TestFrequencyRowTheTableCannotStoreIsReported(t *testing.T) {
 		t.Fatalf("the skipped row was not identified by trip; logs:\n%s", out)
 	}
 }
+
+// The count of skipped rows has to reach an operator running with the default
+// log level, not only one who turned debug logging on.
+func TestFrequencySkipSummaryIsVisibleAtDefaultLevel(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	files := map[string]string{
+		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\na,A,http://a,America/Los_Angeles\n",
+		"routes.txt":     "route_id,agency_id,route_type\nr,a,3\n",
+		"calendar.txt":   "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\ns,1,1,1,1,1,1,1,20260101,20271231\n",
+		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nst1,One,47.6,-122.3\nst2,Two,47.7,-122.4\n",
+		"trips.txt":      "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,06:00:00,06:00:00,st1,1\nt1,06:20:00,06:20:00,st2,2\n",
+		"frequencies.txt": "trip_id,start_time,end_time,headway_secs\n" +
+			"t1,06:00:00,09:00:00,600\n" +
+			"t1,10:00:00,12:00:00,0\n",
+	}
+
+	feed := zipFiles(t, files)
+	data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("7", 64), Source: "source"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	client := newTestClient(t)
+	if _, err := client.StoreGtfsData(t.Context(), data); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	out := logs.String()
+	if !strings.Contains(out, "skipped frequency rows the frequencies table cannot store") {
+		t.Fatalf("the skipped-row count was not logged at warning level; logs:\n%s", out)
+	}
+	if !strings.Contains(out, `"count":1`) {
+		t.Fatalf("the warning did not carry the count; logs:\n%s", out)
+	}
+}
