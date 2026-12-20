@@ -213,6 +213,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getFeedEndDateStmt, err = db.PrepareContext(ctx, getFeedEndDate); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFeedEndDate: %w", err)
 	}
+	if q.getFirstStopDepartureTimesForTripsStmt, err = db.PrepareContext(ctx, getFirstStopDepartureTimesForTrips); err != nil {
+		return nil, fmt.Errorf("error preparing query GetFirstStopDepartureTimesForTrips: %w", err)
+	}
 	if q.getFirstStopOfNextTripInBlockStmt, err = db.PrepareContext(ctx, getFirstStopOfNextTripInBlock); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFirstStopOfNextTripInBlock: %w", err)
 	}
@@ -350,9 +353,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getTripStmt, err = db.PrepareContext(ctx, getTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTrip: %w", err)
-	}
-	if q.getTripIDsForStopsStmt, err = db.PrepareContext(ctx, getTripIDsForStops); err != nil {
-		return nil, fmt.Errorf("error preparing query GetTripIDsForStops: %w", err)
 	}
 	if q.getTripSpansForBlocksStmt, err = db.PrepareContext(ctx, getTripSpansForBlocks); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTripSpansForBlocks: %w", err)
@@ -734,6 +734,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getFeedEndDateStmt: %w", cerr)
 		}
 	}
+	if q.getFirstStopDepartureTimesForTripsStmt != nil {
+		if cerr := q.getFirstStopDepartureTimesForTripsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getFirstStopDepartureTimesForTripsStmt: %w", cerr)
+		}
+	}
 	if q.getFirstStopOfNextTripInBlockStmt != nil {
 		if cerr := q.getFirstStopOfNextTripInBlockStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getFirstStopOfNextTripInBlockStmt: %w", cerr)
@@ -964,11 +969,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTripStmt: %w", cerr)
 		}
 	}
-	if q.getTripIDsForStopsStmt != nil {
-		if cerr := q.getTripIDsForStopsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getTripIDsForStopsStmt: %w", cerr)
-		}
-	}
 	if q.getTripSpansForBlocksStmt != nil {
 		if cerr := q.getTripSpansForBlocksStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getTripSpansForBlocksStmt: %w", cerr)
@@ -1171,6 +1171,7 @@ type Queries struct {
 	getCalendarByServiceIDStmt                *sql.Stmt
 	getCalendarDateExceptionsForServiceIDStmt *sql.Stmt
 	getFeedEndDateStmt                        *sql.Stmt
+	getFirstStopDepartureTimesForTripsStmt    *sql.Stmt
 	getFirstStopOfNextTripInBlockStmt         *sql.Stmt
 	getFrequenciesForTripStmt                 *sql.Stmt
 	getFrequenciesForTripsStmt                *sql.Stmt
@@ -1217,7 +1218,6 @@ type Queries struct {
 	getStopsWithShapeContextByIDsStmt         *sql.Stmt
 	getStopsWithTripContextStmt               *sql.Stmt
 	getTripStmt                               *sql.Stmt
-	getTripIDsForStopsStmt                    *sql.Stmt
 	getTripSpansForBlocksStmt                 *sql.Stmt
 	getTripTimeBoundsByIDsStmt                *sql.Stmt
 	getTripsByBlockIDStmt                     *sql.Stmt
@@ -1307,6 +1307,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getCalendarByServiceIDStmt:                q.getCalendarByServiceIDStmt,
 		getCalendarDateExceptionsForServiceIDStmt: q.getCalendarDateExceptionsForServiceIDStmt,
 		getFeedEndDateStmt:                        q.getFeedEndDateStmt,
+		getFirstStopDepartureTimesForTripsStmt:    q.getFirstStopDepartureTimesForTripsStmt,
 		getFirstStopOfNextTripInBlockStmt:         q.getFirstStopOfNextTripInBlockStmt,
 		getFrequenciesForTripStmt:                 q.getFrequenciesForTripStmt,
 		getFrequenciesForTripsStmt:                q.getFrequenciesForTripsStmt,
@@ -1353,7 +1354,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getStopsWithShapeContextByIDsStmt:         q.getStopsWithShapeContextByIDsStmt,
 		getStopsWithTripContextStmt:               q.getStopsWithTripContextStmt,
 		getTripStmt:                               q.getTripStmt,
-		getTripIDsForStopsStmt:                    q.getTripIDsForStopsStmt,
 		getTripSpansForBlocksStmt:                 q.getTripSpansForBlocksStmt,
 		getTripTimeBoundsByIDsStmt:                q.getTripTimeBoundsByIDsStmt,
 		getTripsByBlockIDStmt:                     q.getTripsByBlockIDStmt,

@@ -122,7 +122,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var schedule *models.Schedule
 	if params.IncludeSchedule {
 		var scheduleErr error
-		schedule, scheduleErr = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc)
+		schedule, scheduleErr = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
 		if scheduleErr != nil {
 			api.serverErrorResponse(w, r, scheduleErr)
 			return
@@ -224,6 +224,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 			utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 		)
+		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 

@@ -76,6 +76,31 @@ type preparedTripStatus struct {
 	err    error
 }
 
+// activeTripAgencyID returns the agency that owns bareTripID in the static
+// GTFS (the agency of its route). That is the agency references emit the trip
+// under, so combined active-trip IDs built with it always resolve — matching
+// Java, which sets activeTripId from the active TripBean's own agency
+// (BeanFactoryV2.getTripStatus). Falls back to fallbackAgency when the trip
+// or its route is unknown.
+func (api *RestAPI) activeTripAgencyID(ctx context.Context, bareTripID, fallbackAgency string) string {
+	memo := api.GtfsManager.GtfsDB.Queries.Memo(ctx)
+	trip, err := memo.GetTrip(ctx, bareTripID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Debug("failed to query trip for active trip agency", "trip_id", bareTripID, "error", err)
+		}
+		return fallbackAgency
+	}
+	route, err := memo.GetRoute(ctx, trip.RouteID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Debug("failed to query route for active trip agency", "route_id", trip.RouteID, "error", err)
+		}
+		return fallbackAgency
+	}
+	return route.AgencyID
+}
+
 // BuildTripStatus builds a TripStatus for the given trip.
 //
 // Pass a non-nil vehicle when it is already known (e.g. DUPLICATED trips, or when
@@ -440,11 +465,13 @@ func (api *RestAPI) applySnapshotToStatus(
 	if !snapshotLocatesActiveTrip(snap) {
 		return
 	}
-	status.ActiveTripID = utils.FormCombinedID(input.agencyID, snap.ActiveTripID)
-	// Java's TripStatusBeanServiceImpl reports the active trip's sequence.
+	activeAgency := input.agencyID
 	if snap.ActiveTripID != input.tripID {
+		activeAgency = api.activeTripAgencyID(ctx, snap.ActiveTripID, input.agencyID)
+		// Java's TripStatusBeanServiceImpl reports the active trip's sequence.
 		status.BlockTripSequence = api.activeTripBlockSequence(ctx, snap.ActiveTripID, input.serviceDate)
 	}
+	status.ActiveTripID = utils.FormCombinedID(activeAgency, snap.ActiveTripID)
 	status.ScheduledDistanceAlongTrip = snap.ActiveTripScheduledDistance
 	if snap.ActiveTripTotalDistance > 0 {
 		status.TotalDistanceAlongTrip = snap.ActiveTripTotalDistance
@@ -671,7 +698,7 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 // neighbors, frequency) resolved around serviceDate in the agency's timezone.
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
-func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location) (*models.Schedule, error) {
+func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
 	if err != nil {
 		return nil, err
@@ -723,7 +750,7 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 	}
 	if len(freqRows) > 0 {
 		serviceStart := servicedate.Of(serviceDate).Start(loc)
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, serviceStart), serviceStart)
+		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
 		scheduleFrequency = &converted
 	}
 
@@ -1529,6 +1556,10 @@ func interpolateDistanceAtScheduledTime(
 
 		fromTime := utils.NanosToSeconds(fromStop.DepartureTime)
 		toTime := utils.NanosToSeconds(toStop.ArrivalTime)
+
+		if scheduledTime < fromTime && scheduledTime >= utils.NanosToSeconds(fromStop.ArrivalTime) {
+			return cumulativeDistances[i]
+		}
 
 		if scheduledTime >= fromTime && scheduledTime <= toTime {
 			if toTime == fromTime {

@@ -255,7 +255,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	// that date. Per the wiki spec: "serviceDate is provided but no
 	// block instance exists for that service date → HTTP 404".
 	if params.ServiceDate != nil {
-		serviceActive, svcErr := api.serviceActiveOn(ctx, trip.ServiceID, serviceDate)
+		serviceActive, svcErr := api.serviceActiveOn(ctx, trip.ServiceID, date)
 		if svcErr != nil {
 			api.serverErrorResponse(w, r, svcErr)
 			return
@@ -306,7 +306,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 			// The serviceDate check above already returned 404 unless the
 			// trip's service runs that day.
 			serviceConfirmed := params.ServiceDate != nil
-			scheduled, schedErr := api.tripScheduledToRunAt(ctx, trip, freqRows, serviceDate, currentTime.Sub(serviceStart), serviceConfirmed)
+			scheduled, schedErr := api.tripScheduledToRunAt(ctx, trip, freqRows, date, currentTime.Sub(serviceStart), serviceConfirmed)
 			if schedErr != nil {
 				api.serverErrorResponse(w, r, schedErr)
 				return
@@ -321,7 +321,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if params.IncludeSchedule {
-		schedule, err = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc)
+		schedule, err = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
 		if err != nil {
 			reqLogger.Warn("BuildTripSchedule failed",
 				"trip_id", trip.ID,
@@ -336,10 +336,8 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
-		// TripDetails has only one frequency field, but GetFrequenciesForTrip query can return multiple rows
-		// when there are multiple frequency entries for the same trip. In order to adhere to the API contract,
-		// we take the first row which gives us the frequency with the earliest start_time
-		converted := models.NewFrequencyFromServiceStart(freqRows[0], serviceStart)
+		// TripDetails has one frequency field; take the window-matched row.
+		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
 		frequency = &converted
 	}
 
@@ -424,8 +422,8 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.
-func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, serviceDate time.Time) (bool, error) {
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
+func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, serviceDate servicedate.Date) (bool, error) {
+	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.String())
 	if err != nil {
 		return false, err
 	}
@@ -436,7 +434,7 @@ func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, servi
 // scheduleOffset after the start of serviceDate: scheduleOffset falls within
 // its scheduled span and its service runs that day. serviceConfirmed skips the
 // calendar query when the caller has already checked the service.
-func (api *RestAPI) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, serviceDate time.Time, scheduleOffset time.Duration, serviceConfirmed bool) (bool, error) {
+func (api *RestAPI) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, serviceDate servicedate.Date, scheduleOffset time.Duration, serviceConfirmed bool) (bool, error) {
 	if !tripSpanCovers(trip, freqs, scheduleOffset) {
 		return false, nil
 	}
@@ -550,17 +548,18 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 		blockID := utils.FormBlockID(agencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
 
 		refTripModel := &models.Trip{
-			ID:             entry.combinedID,
-			RouteID:        utils.FormCombinedID(refRoute.AgencyID, refTrip.RouteID),
-			ServiceID:      utils.FormCombinedID(agencyID, refTrip.ServiceID),
-			ShapeID:        utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
-			TripHeadsign:   nulls.StringOrEmpty(refTrip.TripHeadsign),
-			TripShortName:  nulls.StringOrEmpty(refTrip.TripShortName),
-			DirectionID:    nulls.DirectionIDString(refTrip.DirectionID),
-			BlockID:        blockID,
-			RouteShortName: "",
-			TimeZone:       "",
-			PeakOffPeak:    0,
+			ID:                   entry.combinedID,
+			RouteID:              utils.FormCombinedID(refRoute.AgencyID, refTrip.RouteID),
+			ServiceID:            utils.FormCombinedID(agencyID, refTrip.ServiceID),
+			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
+			TripHeadsign:         nulls.StringOrEmpty(refTrip.TripHeadsign),
+			TripShortName:        nulls.StringOrEmpty(refTrip.TripShortName),
+			DirectionID:          nulls.DirectionIDString(refTrip.DirectionID),
+			BlockID:              blockID,
+			RouteShortName:       "",
+			TimeZone:             "",
+			PeakOffPeak:          0,
+			WheelchairAccessible: utils.MapTripWheelchairAccessible(refTrip.WheelchairAccessible),
 		}
 
 		referencedTrips = append(referencedTrips, refTripModel)

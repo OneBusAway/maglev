@@ -173,6 +173,7 @@ func (api *RestAPI) buildStopsListForAgency(ctx context.Context, agencyID string
 			Direction:          nulls.StringOrEmpty(stop.Direction),
 			ID:                 utils.FormCombinedID(agencyID, stop.ID),
 			Lat:                stop.Lat,
+			TTSStopName:        nulls.StringOrEmpty(stop.TtsStopName),
 			LocationType:       int(stop.LocationType.Int64),
 			Lon:                stop.Lon,
 			Name:               nulls.StringOrEmpty(stop.Name),

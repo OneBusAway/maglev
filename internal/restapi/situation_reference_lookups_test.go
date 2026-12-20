@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
@@ -184,6 +185,12 @@ func TestSituationReferencesWindowsAndTranslations(t *testing.T) {
 	}}))
 	require.Len(t, got, 1)
 	require.Equal(t, []models.ActiveWindow{{}, {}, {To: 3000}, {From: 2000, To: 3000}}, got[0].ActiveWindows)
+	// A missing end must be left out of the JSON, as Java does, not sent as 0
+	// (1 January 1970). A missing start is still sent as 0, because iOS
+	// requires "from".
+	windowsJSON, err := json.Marshal(got[0].ActiveWindows)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"from": 0}, {"from": 0}, {"from": 0, "to": 3000}, {"from": 2000, "to": 3000}]`, string(windowsJSON))
 	require.Equal(t, &models.TranslatedString{Value: "First", Lang: "en"}, got[0].Summary)
 	require.Nil(t, got[0].Description)
 	require.Equal(t, &models.TranslatedString{Value: "https://example.com", Lang: "en"}, got[0].URL)
@@ -260,5 +267,21 @@ func TestSituationReferenceTranslationFields(t *testing.T) {
 				require.Equal(t, want.URL, got[0].URL)
 			})
 		}
+	}
+}
+
+// TestSituationReferencesSeverityIsNoImpact pins severity to Java's value.
+// Java never sets a severity for a GTFS-RT alert, so it always serves the
+// default "noImpact", whatever the alert's effect.
+func TestSituationReferencesSeverityIsNoImpact(t *testing.T) {
+	api := &RestAPI{}
+	effects := []gtfs.AlertEffect{0, 99}
+	for value := range gtfsrt.Alert_Effect_name {
+		effects = append(effects, gtfs.AlertEffect(value))
+	}
+	for _, effect := range effects {
+		got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{Effect: effect}}))
+		require.Len(t, got, 1)
+		require.Equal(t, "noImpact", got[0].Severity, "effect %d", effect)
 	}
 }
