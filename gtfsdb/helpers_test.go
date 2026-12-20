@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -763,7 +764,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
 		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
-		3: "e521d0bad6d188eeed4c23aa6d1a8f33c1be8d1c557d7f95eaa8e364a9c22494",
+		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -835,14 +836,35 @@ func TestStoreGtfsDataTranslationsImportAndReimport(t *testing.T) {
 	assert.Equal(t, "stop_1", gotAfter[0].RecordID.String)
 }
 
-func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
-	ctx := t.Context()
+func setupMigrationTestDB(t *testing.T, ctx context.Context, version int, extraDDL string) *sql.DB {
+	t.Helper()
 
 	db, err := sql.Open(DriverName, DSN(":memory:"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	_, err = db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, fmt.Sprintf(`
+		%s
+		CREATE TABLE stop_times (
+			trip_id TEXT NOT NULL,
+			arrival_time INTEGER NOT NULL,
+			departure_time INTEGER NOT NULL,
+			stop_id TEXT NOT NULL,
+			stop_sequence INTEGER NOT NULL CHECK (stop_sequence >= 0),
+			stop_headsign TEXT,
+			pickup_type INTEGER DEFAULT 0 CHECK (
+				pickup_type IS NULL
+				OR pickup_type BETWEEN 0 AND 3
+			),
+			drop_off_type INTEGER DEFAULT 0 CHECK (
+				drop_off_type IS NULL
+				OR drop_off_type BETWEEN 0 AND 3
+			),
+			shape_dist_traveled REAL,
+			timepoint INTEGER DEFAULT 1 CHECK (timepoint IN (0, 1)),
+			CHECK (arrival_time <= departure_time),
+			PRIMARY KEY (trip_id, stop_sequence)
+		);
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			file_hash TEXT NOT NULL,
@@ -851,15 +873,36 @@ func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
 			feed_expires_at INTEGER
 		);
 		INSERT INTO import_metadata (id, file_hash, import_time, file_source) VALUES (1, 'old-hash', 0, 'old-source');
-		PRAGMA user_version = 1;
-	`)
+		PRAGMA user_version = %d;
+	`, extraDDL, version))
 	require.NoError(t, err)
 
-	err = performDatabaseMigration(ctx, db)
+	return db
+}
+
+func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
+	ctx := t.Context()
+	db := setupMigrationTestDB(t, ctx, 1, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT);`)
+
+	err := performDatabaseMigration(ctx, db)
+	require.NoError(t, err)
+
+	var fileHash, fileSource string
+	err = db.QueryRowContext(ctx, `SELECT file_hash, file_source FROM import_metadata`).Scan(&fileHash, &fileSource)
+	require.NoError(t, err)
+	assert.Empty(t, fileHash)
+	assert.Empty(t, fileSource)
+}
+
+func TestMigrationClearsImportMetadataFromV2(t *testing.T) {
+	ctx := t.Context()
+	db := setupMigrationTestDB(t, ctx, 2, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT);`)
+
+	err := performDatabaseMigration(ctx, db)
 	require.NoError(t, err)
 
 	var fileHash string
 	err = db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
 	require.NoError(t, err)
-	assert.Equal(t, "", fileHash)
+	assert.Empty(t, fileHash)
 }
