@@ -61,6 +61,9 @@ func (api *RestAPI) scheduleETag(r *http.Request) string {
 // handler returns stops across all service dates, so the static ETag is already
 // the whole story. With a time, the response is filtered to that service day.
 func (api *RestAPI) stopsForRouteETag(r *http.Request) string {
+	if api.GtfsManager == nil {
+		return ""
+	}
 	staticETag := api.GtfsManager.GetSystemETag(r.Context())
 	timeParam := r.URL.Query().Get("time")
 	if staticETag == "" || timeParam == "" {
