@@ -480,6 +480,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			PlatformCode:       nulls.String(s.PlatformCode),
 			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
+			TtsStopName:        nulls.NonEmptyString(s.TtsName),
 		}
 
 		allStopParams = append(allStopParams, params)
@@ -951,10 +952,10 @@ func pickFirstAvailable(a, b string) string {
 var stopInsert = batchInsert[CreateStopParams]{
 	table: "stops",
 	columns: []string{"id", "code", "name", "\"desc\"", "lat", "lon", "zone_id", "url",
-		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station"},
+		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station", "tts_stop_name"},
 	appendArgs: func(args []any, s CreateStopParams) []any {
 		return append(args, s.ID, s.Code, s.Name, s.Desc, s.Lat, s.Lon, s.ZoneID, s.Url,
-			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation)
+			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation, s.TtsStopName)
 	},
 	progressInterval: 10_000,
 	insertPrefix:     "INSERT OR REPLACE INTO",
