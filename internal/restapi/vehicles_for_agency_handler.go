@@ -87,9 +87,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		referenceTime = parsedTime
 	}
 
-	// Service date is midnight of the reference date in the agency timezone.
-	serviceDate := models.NewModelTime(utils.CalculateServiceDate(referenceTime))
-
 	vehiclesForAgency, err := api.GtfsManager.VehiclesForAgencyID(ctx, id)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
@@ -140,10 +137,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	// references.stops, otherwise those IDs point at nothing.
 	var stopIDs []string
 
-	// serviceDate above is the response-shaped value; BuildTripStatus wants the
-	// underlying time.
-	serviceDateTime := utils.CalculateServiceDate(referenceTime)
-
 	// Populated lazily by frequencyForEntry, so trips shared by several vehicles
 	// are queried once per request rather than once per vehicle.
 	freqMap := make(map[string][]gtfsdb.Frequency)
@@ -186,7 +179,9 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			tripStatus := models.NewTripStatus()
 			// Resolve the executing trip; may differ from the nominal trip when interlining.
-			activeTripID := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
+			// serviceDateTime is the local midnight of the service day the active
+			// trip runs on: the previous day's for a trip running past 24:00.
+			activeTripID, serviceDateTime := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
 			// so it reflects the position of the trip actually being executed.
@@ -229,7 +224,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				tripStatus.LastLocationUpdateTime = ts
 			}
 
-			tripStatus.ServiceDate = serviceDate
+			tripStatus.ServiceDate = models.NewModelTime(serviceDateTime)
 
 			// Propagate occupancy status from GTFS-RT to both TripStatus and VehicleStatus.
 			// Neither SQLite nor GTFS-RT provides occupancyCapacity or occupancyCount,

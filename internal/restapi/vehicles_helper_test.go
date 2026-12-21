@@ -337,28 +337,30 @@ func TestResolveActiveTripID(t *testing.T) {
 		midWindowNs := (active.EarliestTime.Int64 + active.LatestTime.Int64) / 2
 		refTime := serviceDate.Add(time.Duration(midWindowNs))
 
-		got := api.resolveActiveTripID(ctx, nominal.ID, refTime)
+		got, gotDate := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, active.ID, got,
 			"expected the trip whose scheduled window contains the reference time")
+		assert.True(t, serviceDate.Equal(gotDate),
+			"a same-day match keeps the reference date, got %v", gotDate)
 	})
 
 	t.Run("returns nominal trip within its own window", func(t *testing.T) {
 		midWindowNs := (nominal.EarliestTime.Int64 + nominal.LatestTime.Int64) / 2
 		refTime := serviceDate.Add(time.Duration(midWindowNs))
 
-		got := api.resolveActiveTripID(ctx, nominal.ID, refTime)
+		got, _ := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, nominal.ID, got)
 	})
 
 	t.Run("falls back to nominal when no window matches", func(t *testing.T) {
 		// A time before any block trip starts.
 		refTime := serviceDate.Add(-1 * time.Hour)
-		got := api.resolveActiveTripID(ctx, nominal.ID, refTime)
+		got, _ := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, nominal.ID, got)
 	})
 
 	t.Run("falls back to nominal for unknown trip", func(t *testing.T) {
-		got := api.resolveActiveTripID(ctx, "nonexistent-trip", serviceDate)
+		got, _ := api.resolveActiveTripID(ctx, "nonexistent-trip", serviceDate)
 		assert.Equal(t, "nonexistent-trip", got)
 	})
 
@@ -396,9 +398,11 @@ func TestResolveActiveTripID(t *testing.T) {
 		// 01:15 on the day after the service date falls inside the 25:00-25:30 window
 		// of the previous service day.
 		refTime := serviceDate.AddDate(0, 0, 1).Add(75 * time.Minute)
-		got := api.resolveActiveTripID(ctx, "rollover-nominal", refTime)
+		got, gotDate := api.resolveActiveTripID(ctx, "rollover-nominal", refTime)
 		assert.Equal(t, "rollover-past-midnight", got,
 			"a trip whose window exceeds 24:00 must match a reference time on the next calendar day")
+		assert.True(t, serviceDate.Equal(gotDate),
+			"the matched trip runs on the previous service day, got %v", gotDate)
 	})
 
 	t.Run("matches wall-clock window across a DST transition", func(t *testing.T) {
@@ -438,7 +442,7 @@ func TestResolveActiveTripID(t *testing.T) {
 		require.NoError(t, err)
 
 		refTime := time.Date(2024, 11, 3, 10, 15, 0, 0, loc)
-		got := api.resolveActiveTripID(ctx, "dst-nominal", refTime)
+		got, _ := api.resolveActiveTripID(ctx, "dst-nominal", refTime)
 		assert.Equal(t, "dst-active", got,
 			"GTFS windows are wall-clock and must match across a DST transition")
 	})
