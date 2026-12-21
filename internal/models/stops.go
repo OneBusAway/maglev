@@ -11,6 +11,7 @@ type Stop struct {
 	Parent             string   `json:"parent"`
 	RouteIDs           []string `json:"routeIds"`
 	StaticRouteIDs     []string `json:"staticRouteIds"`
+	TTSStopName        string   `json:"ttsStopName,omitempty"`
 	WheelchairBoarding string   `json:"wheelchairBoarding"`
 }
 

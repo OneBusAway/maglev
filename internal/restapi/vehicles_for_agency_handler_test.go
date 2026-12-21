@@ -645,7 +645,7 @@ func TestVehiclesForAgencyHandler_AgeInSecondsAbsentNoFilter(t *testing.T) {
 func TestVehiclesForAgencyHandler_AgeInSecondsValidation(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
-	api.rateLimiter = NewRateLimitMiddleware(10000, time.Second, nil)
+	api.rateLimiter = NewRateLimitMiddleware(10000, time.Second, nil, api.Clock)
 
 	tests := []struct {
 		name       string
@@ -823,6 +823,63 @@ func TestVehiclesForAgencyHandler_TimeParameterInvalid(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, model.Code)
 }
 
+// TestVehiclesForAgencyHandlerParamValidationPrecedesLookup verifies that format
+// errors are caught before the agency lookup, so an unknown agency with an invalid
+// time parameter returns a field error (400) instead of 200 (empty list).
+func TestVehiclesForAgencyHandlerParamValidationPrecedesLookup(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	tests := []struct {
+		name           string
+		agencyID       string
+		query          string
+		expectedStatus int
+		expectFieldKey string
+	}{
+		{
+			name:           "unknown agency with an invalid time",
+			agencyID:       "99_nonesuch",
+			query:          "time=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "time",
+		},
+		{
+			name:           "known agency with an invalid time",
+			agencyID:       testdata.Raba.ID,
+			query:          "time=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "time",
+		},
+		{
+			name:           "unknown agency with a valid time",
+			agencyID:       "99_nonesuch",
+			query:          "time=0",
+			expectedStatus: http.StatusOK,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := vehiclesForAgencyURL(tt.agencyID)
+			if tt.query != "" {
+				u += "&" + tt.query
+			}
+			resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, u)
+
+			assert.Equal(t, tt.expectedStatus, resp.StatusCode)
+			assert.Equal(t, tt.expectedStatus, model.Code)
+
+			if tt.expectFieldKey == "" {
+				return
+			}
+
+			assert.Contains(t, model.Data.FieldErrors, tt.expectFieldKey)
+			assert.NotEmpty(t, model.Data.FieldErrors[tt.expectFieldKey])
+		})
+	}
+}
+
 // TestVehiclesForAgencyHandler_ServiceDateIsMidnight verifies tripStatus.serviceDate
 // is midnight of the reference date in the agency timezone, not the reference time.
 func TestVehiclesForAgencyHandler_ServiceDateIsMidnight(t *testing.T) {
@@ -944,6 +1001,14 @@ func TestVehiclesForAgencyHandlerWithRealTimeData(t *testing.T) {
 // createTestApiWithRealTimeData creates a test API with real-time GTFS-RT data served
 // from local .pb files.
 func createTestApiWithRealTimeData(t testing.TB, c clock.Clock) (*RestAPI, func()) {
+	t.Helper()
+	tripUpdates, err := os.ReadFile(filepath.Join("../../testdata", "raba-trip-updates.pb"))
+	require.NoError(t, err)
+	return createTestApiWithTripUpdates(t, c, tripUpdates)
+}
+
+func createTestApiWithTripUpdates(t testing.TB, c clock.Clock, tripUpdates []byte) (*RestAPI, func()) {
+	t.Helper()
 	ctx := context.Background()
 
 	mux := http.NewServeMux()
@@ -959,14 +1024,8 @@ func createTestApiWithRealTimeData(t testing.TB, c clock.Clock) (*RestAPI, func(
 		require.NoError(t, err)
 	})
 	mux.HandleFunc("/trip-updates", func(w http.ResponseWriter, r *http.Request) {
-		data, err := os.ReadFile(filepath.Join("../../testdata", "raba-trip-updates.pb"))
-		if err != nil {
-			t.Logf("Failed to read trip updates file: %v", err)
-			http.Error(w, "File not found", http.StatusNotFound)
-			return
-		}
 		w.Header().Set("Content-Type", "application/x-protobuf")
-		_, err = w.Write(data)
+		_, err := w.Write(tripUpdates)
 		require.NoError(t, err)
 	})
 

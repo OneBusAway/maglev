@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -59,15 +58,12 @@ func (api *RestAPI) blockHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *RestAPI) getBlockRows(ctx context.Context, agencyID, blockID string) ([]gtfsdb.GetBlockDetailsRow, error) {
-	hasTrip, err := api.GtfsManager.GtfsDB.Queries.BlockHasTripForAgency(ctx, gtfsdb.BlockHasTripForAgencyParams{
+	blockRows, err := api.GtfsManager.GtfsDB.Queries.GetBlockDetails(ctx, gtfsdb.GetBlockDetailsParams{
 		BlockID:  nulls.String(blockID),
 		AgencyID: agencyID,
 	})
-	if err != nil {
-		return nil, err
-	}
-	if hasTrip > 0 {
-		return api.GtfsManager.GtfsDB.Queries.GetBlockDetails(ctx, nulls.String(blockID))
+	if err != nil || len(blockRows) > 0 {
+		return blockRows, err
 	}
 
 	tripRows, err := api.GtfsManager.GtfsDB.Queries.GetBlockDetailsForTrip(ctx, gtfsdb.GetBlockDetailsForTripParams{
@@ -246,6 +242,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 			Lat:            stop.Lat,
 			Lon:            stop.Lon,
 			Direction:      api.DirectionCalculator.CalculateStopDirection(ctx, stop.ID, stop.Direction),
+			TTSStopName:    nulls.StringOrEmpty(stop.TtsStopName),
 			RouteIDs:       []string{},
 			StaticRouteIDs: []string{},
 		})
@@ -265,13 +262,14 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 	trips := make([]models.Trip, 0)
 	for _, trip := range batchedTrips {
 		trips = append(trips, models.Trip{
-			ID:           utils.FormCombinedID(agencyID, trip.ID),
-			RouteID:      utils.FormCombinedID(agencyID, trip.RouteID),
-			ServiceID:    utils.FormCombinedID(agencyID, trip.ServiceID),
-			DirectionID:  strconv.FormatInt(trip.DirectionID.Int64, 10),
-			BlockID:      utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
-			ShapeID:      utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
-			TripHeadsign: nulls.StringOrEmpty(trip.TripHeadsign),
+			ID:                   utils.FormCombinedID(agencyID, trip.ID),
+			RouteID:              utils.FormCombinedID(agencyID, trip.RouteID),
+			ServiceID:            utils.FormCombinedID(agencyID, trip.ServiceID),
+			DirectionID:          nulls.DirectionIDString(trip.DirectionID),
+			BlockID:              utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
+			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
+			TripHeadsign:         nulls.StringOrEmpty(trip.TripHeadsign),
+			WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
 		})
 	}
 

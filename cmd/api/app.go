@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -28,7 +29,10 @@ import (
 
 // gtfsShutdownTimeout bounds how long we wait for GTFS background workers
 // during shutdown before closing the database anyway.
-const gtfsShutdownTimeout = 30 * time.Second
+const (
+	gtfsShutdownTimeout   = 30 * time.Second
+	serverShutdownTimeout = 30 * time.Second
+)
 
 func gtfsConfigFromData(gtfsCfgData appconf.GtfsConfigData) gtfs.Config {
 	gtfsCfg := gtfs.Config{
@@ -110,6 +114,30 @@ func cliProtectedAPIKeys(protectedAPIKeysFlag string, env string) []string {
 	return appconf.DefaultProtectedAPIKeys(env)
 }
 
+// flagVisited reports whether any of the named flags was set on the command
+// line. Used so defaults (for example -api-keys=test) are not treated as
+// explicit when distinguishing flag vs env precedence.
+func flagVisited(names ...string) bool {
+	wanted := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		wanted[name] = struct{}{}
+	}
+	visited := false
+	flag.Visit(func(f *flag.Flag) {
+		if _, ok := wanted[f.Name]; ok {
+			visited = true
+		}
+	})
+	return visited
+}
+
+// apiKeysFlagExplicit reports whether -api-keys was set on the command line.
+// The flag defaults to "test", so callers must use flag.Visit (not a non-empty
+// value check) to distinguish an explicit set from the default.
+func apiKeysFlagExplicit() bool {
+	return flagVisited("api-keys")
+}
+
 func parseLogLevel(level string) slog.Level {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug":
@@ -140,6 +168,10 @@ func BuildApplication(ctx context.Context, cfg appconf.Config, gtfsCfg gtfs.Conf
 	appMetrics := metrics.NewWithLogger(logger)
 	gtfsCfg.Metrics = appMetrics
 
+	// Select clock implementation based on environment
+	appClock := createClock(cfg.Env)
+	gtfsCfg.Clock = appClock
+
 	gtfsManager, err := gtfs.InitGTFSManager(ctx, gtfsCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize GTFS manager: %w", err)
@@ -152,9 +184,6 @@ func BuildApplication(ctx context.Context, cfg appconf.Config, gtfsCfg gtfs.Conf
 		// direction cache after every DB update.
 		gtfsManager.DirectionCalculator = directionCalculator
 	}
-
-	// Select clock implementation based on environment
-	appClock := createClock(cfg.Env)
 
 	coreApp := &app.Application{
 		Config:              cfg,
@@ -190,6 +219,22 @@ func createClock(env appconf.Environment) clock.Clock {
 	}
 }
 
+// wrapServerMiddleware applies the server-wide middleware around h.
+// Order, outermost first: request ID, request logging, metrics, panic
+// recovery, body size limit.
+//
+// Recovery sits inside the request ID, request logging and metrics layers,
+// so a recovered panic is logged with its request_id, written to the access
+// log and counted in the metrics like any other 500. Those three layers run
+// no handler code, and net/http still recovers a panic in them.
+func wrapServerMiddleware(h http.Handler, m *metrics.Metrics, logger *slog.Logger, c clock.Clock) http.Handler {
+	h = restapi.SizeLimitMiddleware(1 << 20)(h) // 1 MB limit
+	h = restapi.NewRecoveryMiddleware(logger, c)(h)
+	h = restapi.MetricsHandler(m)(h)
+	h = restapi.NewRequestLoggingMiddleware(logger)(h)
+	return restapi.RequestIDMiddleware(h)
+}
+
 // CreateServer creates and configures the HTTP server with routes and middleware.
 // Sets up both REST API routes and WebUI routes, applies security headers, and adds request logging.
 func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Logger) (*http.Server, *restapi.RestAPI) {
@@ -214,7 +259,7 @@ func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Log
 	// leaves web UI and other endpoints untouched.
 	// Order (innermost to outermost): expiry -> version.
 	var apiHandler http.Handler = mux
-	apiHandler = restapi.GtfsExpiryMiddleware(api.GtfsManager)(apiHandler)
+	apiHandler = restapi.GtfsExpiryMiddleware(api.GtfsManager, api.Clock)(apiHandler)
 	apiHandler = api.VersionValidationMiddleware(apiHandler)
 
 	// Apply compression around apiHandler (the mux plus API-specific middleware)
@@ -226,22 +271,9 @@ func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Log
 	// Wrap with security middleware
 	secureHandler := api.WithSecurityHeaders(freshnessHandler)
 
-	// Add metrics middleware
-	metricsHandler := restapi.MetricsHandler(coreApp.Metrics)(secureHandler)
-
-	// Add request logging middleware (outermost)
-	requestLogMiddleware := restapi.NewRequestLoggingMiddleware(logger)
-
-	sizeLimitMiddleware := restapi.SizeLimitMiddleware(1 << 20) // 1 MB limit
-
-	// Panic recovery outermost so all handler panics are caught
-	handler := restapi.NewRecoveryMiddleware(logger, coreApp.Clock)(
-		sizeLimitMiddleware(restapi.RequestIDMiddleware(requestLogMiddleware(metricsHandler))),
-	)
-
 	srv := &http.Server{
 		Addr:           net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
-		Handler:        handler,
+		Handler:        wrapServerMiddleware(secureHandler, coreApp.Metrics, logger, coreApp.Clock),
 		IdleTimeout:    time.Minute,
 		ReadTimeout:    5 * time.Second,
 		WriteTimeout:   10 * time.Second,
@@ -284,6 +316,16 @@ func Run(ctx context.Context, srv *http.Server, coreApp *app.Application, api *r
 	// Wait for either shutdown signal/context cancellation or server error
 	select {
 	case err := <-serverErrors:
+		// The application may already own background workers when
+		// ListenAndServe returns an error. Drain active handlers before closing
+		// application dependencies.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serverShutdownTimeout)
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			logger.Error("server shutdown after serve failure did not complete", "error", shutdownErr)
+		} else {
+			shutdownApplicationResources(coreApp, api, logger)
+		}
+		cancel()
 		return fmt.Errorf("server failed to start: %w", err)
 	case <-ctx.Done():
 		logger.Info("shutting down server...")
@@ -299,27 +341,35 @@ func Run(ctx context.Context, srv *http.Server, coreApp *app.Application, api *r
 		return fmt.Errorf("server forced to shutdown: %w", err)
 	}
 
-	// Shutdown API rate limiter first (stops background goroutines for request handling)
+	shutdownApplicationResources(coreApp, api, logger)
+
+	logger.Info("server exited")
+	return nil
+}
+
+// shutdownApplicationResources stops application-owned background workers in
+// dependency order. Callers must stop HTTP serving before invoking this helper
+// so active handlers cannot access dependencies after they are closed.
+func shutdownApplicationResources(coreApp *app.Application, api *restapi.RestAPI, logger *slog.Logger) {
+	// Stop API-owned resources before shutting down their dependencies.
 	if api != nil {
 		api.Shutdown()
 	}
 
-	// Shutdown metrics collector (blocks until goroutine exits)
+	// Stop the DB stats collector before the GTFS manager closes the database
+	// that supplies its connection-pool statistics.
 	if coreApp.Metrics != nil {
 		coreApp.Metrics.Shutdown()
 	}
 
-	// Then shutdown GTFS manager (stops data fetching - the lowest-level dependency)
+	// Stop GTFS polling and static-update workers, then close the database.
 	if coreApp.GtfsManager != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), gtfsShutdownTimeout)
+		defer cancel()
 		if err := coreApp.GtfsManager.Shutdown(shutdownCtx); err != nil {
 			logger.Error("GTFS manager shutdown did not complete cleanly", "error", err)
 		}
-		cancel()
 	}
-
-	logger.Info("server exited")
-	return nil
 }
 
 // dumpConfigJSON converts current configuration to JSON and prints it to stdout
@@ -360,9 +410,9 @@ func dumpConfigJSON(cfg appconf.Config, gtfsCfg gtfs.Config) {
 	for _, feedCfg := range gtfsCfg.RTFeeds {
 		feed := map[string]any{
 			"id":                    feedCfg.ID,
-			"trip-updates-url":      feedCfg.TripUpdatesURL,
-			"vehicle-positions-url": feedCfg.VehiclePositionsURL,
-			"service-alerts-url":    feedCfg.ServiceAlertsURL,
+			"trip-updates-url":      appconf.RedactURL(feedCfg.TripUpdatesURL),
+			"vehicle-positions-url": appconf.RedactURL(feedCfg.VehiclePositionsURL),
+			"service-alerts-url":    appconf.RedactURL(feedCfg.ServiceAlertsURL),
 			"refresh-interval":      feedCfg.RefreshInterval,
 			"enabled":               feedCfg.Enabled,
 		}
@@ -388,8 +438,9 @@ func dumpConfigJSON(cfg appconf.Config, gtfsCfg gtfs.Config) {
 }
 
 // dumpStaticFeeds returns the static feeds with their secrets redacted.
-// GtfsStaticFeed carries the config-file keys, so the dump loads again
-// through appconf.LoadFromFile.
+// The redacted values still allow the dump to be parsed by
+// appconf.LoadFromFile, but the redacted URLs and auth values cannot be used
+// to fetch the configured feeds.
 func dumpStaticFeeds(feeds []appconf.GtfsStaticFeed) []appconf.GtfsStaticFeed {
 	dumped := make([]appconf.GtfsStaticFeed, 0, len(feeds))
 	for _, feed := range feeds {

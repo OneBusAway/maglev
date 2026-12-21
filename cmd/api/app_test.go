@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,11 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
+	"maglev.onebusaway.org/internal/metrics"
+	"maglev.onebusaway.org/internal/restapi"
 )
 
 func TestParseAPIKeys(t *testing.T) {
@@ -99,6 +104,7 @@ func TestBuildApplicationWithMemoryDB(t *testing.T) {
 	// BuildApplication injects the metrics client into the config.
 	// We sync the injected Metrics over to our local copy so the assertion passes.
 	gtfsCfg.Metrics = coreApp.GtfsConfig.Metrics
+	gtfsCfg.Clock = coreApp.GtfsConfig.Clock
 	assert.Equal(t, gtfsCfg, coreApp.GtfsConfig, "GtfsConfig should match input")
 }
 
@@ -242,6 +248,63 @@ func TestCreateServerHandlerResponds(t *testing.T) {
 
 	// The current-time endpoint should respond (even if GTFS data isn't loaded)
 	assert.NotEqual(t, http.StatusNotFound, w.Code, "Handler should be configured and respond to requests")
+}
+
+func TestHealthzDataExpiredMatchesHeader(t *testing.T) {
+	ctx := context.Background()
+
+	testDataPath := filepath.Join("..", "..", "testdata", "raba.zip")
+	if _, err := os.Stat(testDataPath); os.IsNotExist(err) {
+		t.Skip("Test data not available, skipping test")
+	}
+
+	fakeTimeStr := "2099-06-15T12:00:00Z"
+	t.Setenv("FAKETIME", fakeTimeStr)
+	fixedTime, err := time.Parse(time.RFC3339, fakeTimeStr)
+	require.NoError(t, err)
+
+	cfg := appconf.Config{
+		Env:       appconf.Test,
+		ApiKeys:   []string{"test"},
+		RateLimit: 100,
+	}
+
+	gtfsCfg := gtfs.Config{
+		GTFSDataPath: ":memory:",
+		GtfsURL:      testDataPath,
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	coreApp, err := BuildApplication(ctx, cfg, gtfsCfg, logger)
+	require.NoError(t, err, "BuildApplication should not fail")
+	assert.Equal(t, coreApp.Clock, coreApp.GtfsConfig.Clock)
+
+	expiredTime := fixedTime.Add(-24 * time.Hour)
+	coreApp.GtfsManager.SetFeedExpiresAtForTest(ctx, expiredTime)
+
+	srv, api := CreateServer(coreApp, cfg, logger)
+	defer api.Shutdown()
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	healthRec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(healthRec, healthReq)
+	require.Equal(t, http.StatusOK, healthRec.Code)
+
+	var healthResp restapi.HealthResponse
+
+	err = json.Unmarshal(healthRec.Body.Bytes(), &healthResp)
+	require.NoError(t, err, "should unmarshal /healthz response")
+
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/where/agencies-with-coverage.json?key=test", nil)
+	apiRec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(apiRec, apiReq)
+
+	headerExpiredVal := apiRec.Header().Get("X-Data-Expired")
+	headerExpired := headerExpiredVal == "true"
+
+	require.Equal(t, http.StatusOK, apiRec.Code)
+	assert.Equal(t, healthResp.DataExpired, headerExpired, "/healthz data_expired must match X-Data-Expired header")
+	assert.True(t, healthResp.DataExpired, "feed should be marked as expired")
 }
 
 // The web UI's "/" route and the API's /api/ fallback share one mux in
@@ -612,6 +675,53 @@ func TestBuildApplicationWithConfigFile(t *testing.T) {
 	})
 }
 
+func TestRun_ServerStartFailureCleansUpApplication(t *testing.T) {
+	testDataPath := filepath.Join("..", "..", "testdata", "raba.zip")
+	if _, err := os.Stat(testDataPath); os.IsNotExist(err) {
+		t.Skip("Test data not available, skipping test")
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	coreApp, err := BuildApplication(context.Background(), appconf.Config{
+		Env:       appconf.Test,
+		ApiKeys:   []string{"test"},
+		RateLimit: 100,
+	}, gtfs.Config{
+		GTFSDataPath: ":memory:",
+		GtfsURL:      testDataPath,
+	}, logger)
+	require.NoError(t, err)
+	require.NotNil(t, coreApp.GtfsManager)
+	require.NotNil(t, coreApp.GtfsManager.GtfsDB)
+
+	// Keep a fallback cleanup for test failures. The production path under
+	// test should already have stopped both resources before these callbacks run.
+	t.Cleanup(func() {
+		if coreApp.Metrics != nil {
+			coreApp.Metrics.Shutdown()
+		}
+		if coreApp.GtfsManager != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), gtfsShutdownTimeout)
+			defer cancel()
+			_ = coreApp.GtfsManager.Shutdown(shutdownCtx)
+		}
+	})
+
+	// Keep the port occupied so ListenAndServe fails before it can accept
+	// requests. Run must still release the resources created by BuildApplication.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	srv := &http.Server{Addr: listener.Addr().String()}
+	err = Run(context.Background(), srv, coreApp, nil, logger)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "server failed to start")
+	require.Error(t, coreApp.GtfsManager.GtfsDB.Ping(context.Background()),
+		"the GTFS database should be closed after the server fails to start")
+}
+
 func TestRun_GracefulShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -721,6 +831,52 @@ func TestDumpConfigJSON_WithNoProtectedAPIKeys(t *testing.T) {
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(output, &parsed))
 	assert.Equal(t, appconf.RedactedValue+" (0 keys)", parsed["protected-api-keys"])
+}
+
+func TestDumpConfigJSON_RedactsStaticAndRealtimeFeedURLs(t *testing.T) {
+	gtfsCfg := gtfs.Config{
+		StaticFeeds: []appconf.GtfsStaticFeed{{
+			ID:  "metro",
+			URL: "https://user:static-password@example.com/metro.zip?api_key=STATIC_SECRET",
+		}},
+		RTFeeds: []gtfs.RTFeedConfig{{
+			ID:                  "metro-realtime",
+			TripUpdatesURL:      "https://example.com/trip-updates.pb?token=TRIP_UPDATES_SECRET",
+			VehiclePositionsURL: "https://example.com/vehicle-positions.pb?token=VEHICLE_POSITIONS_SECRET",
+			ServiceAlertsURL:    "https://example.com/service-alerts.pb?token=SERVICE_ALERTS_SECRET",
+		}},
+	}
+
+	output := captureDumpConfig(t, appconf.Config{}, gtfsCfg)
+
+	for _, secret := range []string{
+		"static-password",
+		"STATIC_SECRET",
+		"TRIP_UPDATES_SECRET",
+		"VEHICLE_POSITIONS_SECRET",
+		"SERVICE_ALERTS_SECRET",
+	} {
+		assert.NotContains(t, string(output), secret)
+	}
+
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(output, &parsed))
+
+	staticFeeds, ok := parsed["gtfs-static-feeds"].([]any)
+	require.True(t, ok)
+	require.Len(t, staticFeeds, 1)
+	staticFeed, ok := staticFeeds[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "https://xxxxx@example.com/metro.zip?"+appconf.RedactedValue, staticFeed["url"])
+
+	realtimeFeeds, ok := parsed["gtfs-rt-feeds"].([]any)
+	require.True(t, ok)
+	require.Len(t, realtimeFeeds, 1)
+	realtimeFeed, ok := realtimeFeeds[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "https://example.com/trip-updates.pb?"+appconf.RedactedValue, realtimeFeed["trip-updates-url"])
+	assert.Equal(t, "https://example.com/vehicle-positions.pb?"+appconf.RedactedValue, realtimeFeed["vehicle-positions-url"])
+	assert.Equal(t, "https://example.com/service-alerts.pb?"+appconf.RedactedValue, realtimeFeed["service-alerts-url"])
 }
 
 func TestDumpConfigJSON_StaticFeedsRoundTrip(t *testing.T) {
@@ -945,4 +1101,52 @@ func TestDumpConfigJSON_OmitsEmptyBundleInputsURL(t *testing.T) {
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(output, &parsed))
 	assert.NotContains(t, parsed, "gtfs-bundle-inputs-url")
+}
+
+// A recovered panic must be as observable as any other 500: its log entry
+// carries the request_id the client received, it gets an access-log line,
+// and it is counted in the request metrics.
+func TestWrapServerMiddlewareRecordsRecoveredPanic(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	// main sets the default logger too, and recovery falls back to it.
+	previous := slog.Default()
+	slog.SetDefault(logger)
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	m := metrics.New()
+	t.Cleanup(m.Shutdown)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /panic", func(http.ResponseWriter, *http.Request) { panic("boom") })
+
+	req := httptest.NewRequest(http.MethodGet, "/panic", nil)
+	req.Header.Set("X-Request-ID", "panic-request-1")
+	rec := httptest.NewRecorder()
+	wrapServerMiddleware(mux, m, logger, clock.RealClock{}).ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "panic-request-1", rec.Header().Get("X-Request-ID"))
+
+	var panicLog, accessLog map[string]any
+	for _, line := range bytes.Split(logs.Bytes(), []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal(line, &entry))
+		switch entry["msg"] {
+		case "handler panic recovered":
+			panicLog = entry
+		case "http_request":
+			accessLog = entry
+		}
+	}
+	require.NotNil(t, panicLog, "the panic must be logged")
+	assert.Equal(t, "panic-request-1", panicLog["request_id"])
+	require.NotNil(t, accessLog, "the panicking request must have an access-log line")
+	assert.Equal(t, "panic-request-1", accessLog["request_id"])
+	assert.EqualValues(t, http.StatusInternalServerError, accessLog["status"])
+
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.HTTPRequestsTotal.WithLabelValues(http.MethodGet, "GET /panic", "500")),
+		"the panicking request must be counted as a 500")
 }

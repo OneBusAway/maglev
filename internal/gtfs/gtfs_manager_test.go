@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +17,9 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 )
 
@@ -155,12 +159,12 @@ func TestManager_GetVehicleByID(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	vehicle, err := manager.GetVehicleByID("vehicle1")
+	vehicle, err := manager.GetVehicleByID("", "vehicle1")
 	assert.Nil(t, err)
 	assert.NotNil(t, vehicle)
 	assert.Equal(t, "vehicle1", vehicle.ID.ID)
 
-	notFound, err := manager.GetVehicleByID("nonexistent")
+	notFound, err := manager.GetVehicleByID("", "nonexistent")
 	assert.NotNil(t, err)
 	assert.Nil(t, notFound)
 }
@@ -545,6 +549,58 @@ func TestInitGTFSManager_RetryLogic(t *testing.T) {
 	assert.Less(t, duration, 2*time.Second, "Retry logic should respect the configured backoff schedule")
 }
 
+type cancelOnNowClock struct {
+	now    time.Time
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+var _ clock.Clock = (*cancelOnNowClock)(nil)
+
+func (c *cancelOnNowClock) Now() time.Time {
+	c.once.Do(c.cancel)
+	return c.now
+}
+
+func TestInitGTFSManager_ClosesDBOnListAgencyIdsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "gtfs.db")
+	resolvedDir, err := filepath.EvalSymlinks(tempDir)
+	require.NoError(t, err)
+	resolvedDBPath := filepath.Join(resolvedDir, "gtfs.db")
+
+	manager, err := InitGTFSManager(ctx, Config{
+		GtfsURL:      models.GetFixturePath(t, "raba.zip"),
+		GTFSDataPath: dbPath,
+		Env:          appconf.Development,
+		Clock: &cancelOnNowClock{
+			now:    time.Date(2025, time.June, 15, 0, 0, 0, 0, time.UTC),
+			cancel: cancel,
+		},
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, manager)
+
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err == nil {
+		var leaked []string
+		for _, entry := range entries {
+			target, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+			if linkErr != nil {
+				continue
+			}
+			if strings.HasPrefix(target, resolvedDBPath) {
+				leaked = append(leaked, fmt.Sprintf("fd %s -> %s", entry.Name(), target))
+			}
+		}
+		assert.Empty(t, leaked, "gtfs.db file descriptors leaked after InitGTFSManager failure")
+	}
+}
+
 func TestManager_DataFreshnessTracking(t *testing.T) {
 	ctx := context.Background()
 
@@ -676,4 +732,51 @@ func TestGetVehicleForTrip_BlocklessTripTreatedAsOwnBlock(t *testing.T) {
 	v3 := manager.GetVehicleForTrip(context.Background(), "T4")
 	require.NotNil(t, v3)
 	assert.Equal(t, "V3", v3.ID.ID)
+}
+
+// queryCountingDB counts the queries an unprepared gtfsdb.Queries issues.
+type queryCountingDB struct {
+	gtfsdb.DBTX
+	count int
+}
+
+func (db *queryCountingDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	db.count++
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+func (db *queryCountingDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	db.count++
+	return db.DBTX.QueryRowContext(ctx, query, args...)
+}
+
+// TestGetVehicleForTrip_UsesReadMemo verifies the block fallback reuses a trip
+// row the request already read, rather than querying it again.
+func TestGetVehicleForTrip_UsesReadMemo(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"TEST,Test Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,TEST,1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"S1,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"STOP1,Stop 1,37.77,-122.41\n" +
+			"STOP2,Stop 2,37.78,-122.40\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+			"R1,S1,T1,Headsign 1,0,B1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"T1,10:00:00,10:00:00,STOP1,1\n" +
+			"T1,10:30:00,10:30:00,STOP2,2\n",
+	}
+	manager := createTestManagerWithGTFSFiles(t, files)
+	counter := &queryCountingDB{DBTX: manager.GtfsDB.DB}
+	manager.GtfsDB.Queries = gtfsdb.New(counter)
+	ctx := gtfsdb.WithReadMemo(context.Background())
+
+	_, err := manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, "T1")
+	require.NoError(t, err)
+	assert.Nil(t, manager.GetVehicleForTrip(ctx, "T1"))
+
+	assert.Equal(t, 2, counter.count, "the trip once, then its block's trips")
 }

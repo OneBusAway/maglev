@@ -18,6 +18,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/compass"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/nulls"
 )
@@ -165,17 +166,89 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
+const schemaVersion = 2
+
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
-	statements := strings.Split(ddl, "-- migrate") // Split DDL into individual statements
-	for _, stmt := range statements {
-		trimmedStmt := strings.TrimSpace(stmt)
-		if trimmedStmt == "" {
-			continue // Skip empty statements
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin migration transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var currentVersion int
+	err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&currentVersion)
+	if err != nil {
+		return fmt.Errorf("failed to get current schema version: %w", err)
+	}
+
+	// Do not attempt to downgrade a newer database.
+	if currentVersion > schemaVersion {
+		return fmt.Errorf(
+			"database schema version (%d) is newer than supported version (%d)",
+			currentVersion,
+			schemaVersion,
+		)
+	}
+
+	if currentVersion < schemaVersion {
+		statements := strings.Split(ddl, "-- migrate")
+
+		for _, stmt := range statements {
+			trimmedStmt := strings.TrimSpace(stmt)
+			if trimmedStmt == "" {
+				continue
+			}
+
+			if _, err := tx.ExecContext(ctx, trimmedStmt); err != nil {
+				return fmt.Errorf(
+					"error executing DDL statement [%s]: %w",
+					trimmedStmt,
+					err,
+				)
+			}
 		}
-		if _, err := db.ExecContext(ctx, trimmedStmt); err != nil {
-			return fmt.Errorf("error executing DDL statement [%s]: %w", trimmedStmt, err)
+
+		var hasTTSStopName int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+		).Scan(&hasTTSStopName); err != nil {
+			return fmt.Errorf("failed to inspect stops schema: %w", err)
+		}
+		if hasTTSStopName == 0 {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
+				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+			}
+			// Invalidate file_source so the next startup re-imports the feed and
+			// populates tts_stop_name, while keeping file_hash intact (reimport logs
+			// slice FileHash[:8]).
+			var hasImportMetadata int
+			if err := tx.QueryRowContext(
+				ctx,
+				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
+			).Scan(&hasImportMetadata); err != nil {
+				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+			}
+			if hasImportMetadata > 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
+				}
+			}
+		}
+
+		_, err = tx.ExecContext(
+			ctx,
+			fmt.Sprintf("PRAGMA user_version = %d", schemaVersion),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to update schema version: %w", err)
 		}
 	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit database migration: %w", err)
+	}
+
 	return nil
 }
 
@@ -260,7 +333,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 		logging.LogOperation(logger, "gtfs_data_import_completed",
 			slog.Duration("duration_ms", c.importRuntime),
-			slog.String("source", data.Source))
+			slog.String("source", appconf.RedactURL(data.Source)))
 	}()
 
 	// 1. Check if we already have this data imported
@@ -372,7 +445,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		//
 		// Future: If pathways or station accessibility features are needed, consider
 		// making lat/lon nullable in the schema and updating handlers accordingly.
-		if s.Latitude == nil || s.Longitude == nil {
+		if !stopHasCoordinates(&s) {
 			continue
 		}
 		parentStation := ""
@@ -395,8 +468,9 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Timezone:           nulls.String(s.Timezone),
 			WheelchairBoarding: toNullInt64(int64(s.WheelchairBoarding)),
 			PlatformCode:       nulls.String(s.PlatformCode),
-			Direction:          sql.NullString{}, // Will be computed later
+			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
+			TtsStopName:        nulls.NonEmptyString(s.TtsName),
 		}
 
 		allStopParams = append(allStopParams, params)
@@ -449,7 +523,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			TripHeadsign:         nulls.String(t.Headsign),
 			TripShortName:        nulls.String(t.ShortName),
 			DirectionID:          gtfsDirectionIDToDB(t.DirectionId),
-			BlockID:              nulls.String(t.BlockID),
+			BlockID:              nulls.NonEmptyString(t.BlockID),
 			ShapeID:              nulls.NonEmptyString(shapeID),
 			WheelchairAccessible: toNullInt64(int64(t.WheelchairAccessible)),
 			BikesAllowed:         toNullInt64(int64(t.BikesAllowed)),
@@ -497,7 +571,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 	logging.LogOperation(logger, "updating_import_metadata",
 		slog.String("hash", data.Hash[:8]),
-		slog.String("source", data.Source))
+		slog.String("source", appconf.RedactURL(data.Source)))
 
 	_, err = qtx.UpsertImportMetadata(ctx, UpsertImportMetadataParams{
 		FileHash:   data.Hash,
@@ -555,12 +629,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("failed to bulk update trip time bounds: %w", err)
 	}
 
-	logging.LogOperation(logger, "building_stop_agency_index")
-	if err := buildStopAgencyIndex(ctx, qtx); err != nil {
-		logging.LogError(logger, "Unable to build stop agency index", err)
+	logging.LogOperation(logger, "building_stop_indexes")
+	if err := buildStopIndexes(ctx, qtx); err != nil {
+		logging.LogError(logger, "Unable to build stop indexes", err)
 		return false, err
 	}
-	logging.LogOperation(logger, "stop_agency_index_built")
+	logging.LogOperation(logger, "stop_indexes_built")
 
 	logging.LogOperation(logger, "building_block_layover_index")
 	if err := c.buildBlockLayoverIndex(ctx, allTripEnds, tx); err != nil {
@@ -624,9 +698,19 @@ func shapePointParams(shapeID string, idx int, pt gtfs.ShapePoint) CreateShapePa
 	}
 }
 
+// buildStopIndexes rebuilds the stop indexes derived from stop_times: stop_routes, then
+// stop_agencies, which is built from it.
+func buildStopIndexes(ctx context.Context, qtx *Queries) error {
+	if err := buildStopRouteIndex(ctx, qtx); err != nil {
+		return err
+	}
+	return buildStopAgencyIndex(ctx, qtx)
+}
+
 // buildStopAgencyIndex repopulates stop_agencies from the routes currently serving each
-// stop. The table is rebuilt rather than updated in place because an import replaces the
-// whole feed, and a stop can change agency or lose its routes between feed versions.
+// stop, read from stop_routes, which must already be built. The table is rebuilt rather
+// than updated in place because an import replaces the whole feed, and a stop can change
+// agency or lose its routes between feed versions.
 func buildStopAgencyIndex(ctx context.Context, qtx *Queries) error {
 	if err := qtx.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("failed to clear stop agencies: %w", err)
@@ -635,6 +719,33 @@ func buildStopAgencyIndex(ctx context.Context, qtx *Queries) error {
 		return fmt.Errorf("failed to build stop agencies: %w", err)
 	}
 	return nil
+}
+
+// buildStopRouteIndex repopulates stop_routes from the trips currently serving each stop,
+// rebuilt rather than updated in place for the same reason as buildStopAgencyIndex.
+func buildStopRouteIndex(ctx context.Context, qtx *Queries) error {
+	if err := qtx.ClearStopRoutes(ctx); err != nil {
+		return fmt.Errorf("failed to clear stop routes: %w", err)
+	}
+	if err := qtx.BuildStopRoutes(ctx); err != nil {
+		return fmt.Errorf("failed to build stop routes: %w", err)
+	}
+	return nil
+}
+
+// CoalesceYYYYMMDD normalizes a sqlc interface{} SQLite TEXT date column
+// (string, []byte, or NULL) to a YYYYMMDD string. Empty means no value.
+func CoalesceYYYYMMDD(v interface{}) (string, error) {
+	switch d := v.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return d, nil
+	case []byte:
+		return string(d), nil
+	default:
+		return "", fmt.Errorf("unexpected type for YYYYMMDD column: %T", v)
+	}
 }
 
 // updateFeedExpiresAtFromCalendar persists the end of the latest service date
@@ -646,16 +757,9 @@ func updateFeedExpiresAtFromCalendar(ctx context.Context, qtx *Queries) error {
 		return fmt.Errorf("failed to get feed end date: %w", err)
 	}
 
-	var dateStr string
-	switch v := val.(type) {
-	case nil:
-		// No calendar data — feed_expires_at will be NULL.
-	case string:
-		dateStr = v
-	case []byte:
-		dateStr = string(v)
-	default:
-		return fmt.Errorf("unexpected type from GetFeedEndDate: %T", val)
+	dateStr, err := CoalesceYYYYMMDD(val)
+	if err != nil {
+		return fmt.Errorf("GetFeedEndDate: %w", err)
 	}
 
 	var expires sql.NullInt64
@@ -715,6 +819,9 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
 	if err := q.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing stop_agencies: %w", err)
+	}
+	if err := q.ClearStopRoutes(ctx); err != nil {
+		return fmt.Errorf("error clearing stop_routes: %w", err)
 	}
 	if err := q.ClearBlockLayovers(ctx); err != nil {
 		return fmt.Errorf("error clearing block_layover: %w", err)
@@ -814,10 +921,10 @@ func pickFirstAvailable(a, b string) string {
 var stopInsert = batchInsert[CreateStopParams]{
 	table: "stops",
 	columns: []string{"id", "code", "name", "\"desc\"", "lat", "lon", "zone_id", "url",
-		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station"},
+		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station", "tts_stop_name"},
 	appendArgs: func(args []any, s CreateStopParams) []any {
 		return append(args, s.ID, s.Code, s.Name, s.Desc, s.Lat, s.Lon, s.ZoneID, s.Url,
-			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation)
+			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation, s.TtsStopName)
 	},
 	progressInterval: 10_000,
 	insertPrefix:     "INSERT OR REPLACE INTO",
@@ -1076,7 +1183,7 @@ func (c *Client) buildBlockTripIndex(ctx context.Context, trips []tripEnds, tx *
 				err = qtx.CreateBlockTripEntry(ctx, CreateBlockTripEntryParams{
 					BlockTripIndexID:  indexID,
 					TripID:            trip.tripID,
-					BlockID:           nulls.String(trip.blockID),
+					BlockID:           nulls.NonEmptyString(trip.blockID),
 					ServiceID:         trip.serviceID,
 					BlockTripSequence: int64(sequence),
 				})
@@ -1213,9 +1320,22 @@ const minStopTimesPerTrip = 2
 // minStopTimesPerTrip.
 const tooFewStopTimesProblem = "trip has fewer than two stop times"
 
+// tooFewStopTimesAtStopsProblem describes a Flex trip whose stop times at
+// stops (excluding location/location-group rows) are fewer than
+// minStopTimesPerTrip.
+const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
+
+// stopHasCoordinates reports whether s is non-nil and has both Latitude and
+// Longitude set. StoreGtfsData skips stops without coordinates, so references
+// to them cannot satisfy database foreign keys.
+func stopHasCoordinates(s *gtfs.Stop) bool {
+	return s != nil && s.Latitude != nil && s.Longitude != nil
+}
+
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,
-// which may have been built by hand. A parsed feed never has a stop time
-// without a stop: go-gtfs drops the rows whose stop is unknown.
+// which may have been built by hand. A streamed feed's GTFS-Flex stop times
+// without a stop and stop times referencing stops without coordinates are
+// dropped by stopTimesAtStops instead.
 func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	if len(stopTimes) < minStopTimesPerTrip {
 		return tooFewStopTimesProblem
@@ -1223,6 +1343,9 @@ func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	for _, stopTime := range stopTimes {
 		if stopTime.Stop == nil || stopTime.Stop.Id == "" {
 			return "stop time for trip references missing stop"
+		}
+		if !stopHasCoordinates(stopTime.Stop) {
+			return "stop time for trip references stop without coordinates"
 		}
 	}
 	return ""
@@ -1284,10 +1407,13 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
 	}
 
-	// Validate parent_station references: clear any that point to a non-existent stop.
+	// Validate parent_station references: clear any that point to a non-existent
+	// or unstored (coordinate-less) stop.
 	stopIDs := make(map[string]struct{}, len(data.Stops))
-	for _, s := range data.Stops {
-		stopIDs[s.Id] = struct{}{}
+	for i := range data.Stops {
+		if stopHasCoordinates(&data.Stops[i]) {
+			stopIDs[data.Stops[i].Id] = struct{}{}
+		}
 	}
 	orphanedParentRefs := 0
 	for i := range data.Stops {

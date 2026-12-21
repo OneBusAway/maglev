@@ -1,17 +1,18 @@
 package models
 
 type Trip struct {
-	BlockID        string `json:"blockId"`
-	DirectionID    string `json:"directionId"`
-	ID             string `json:"id"`
-	RouteID        string `json:"routeId"`
-	ServiceID      string `json:"serviceId"`
-	ShapeID        string `json:"shapeId"`
-	TripHeadsign   string `json:"tripHeadsign"`
-	TripShortName  string `json:"tripShortName"`
-	RouteShortName string `json:"routeShortName"`
-	PeakOffPeak    int64  `json:"peakOffpeak"`
-	TimeZone       string `json:"timeZone"`
+	BlockID              string `json:"blockId"`
+	DirectionID          string `json:"directionId"`
+	ID                   string `json:"id"`
+	RouteID              string `json:"routeId"`
+	ServiceID            string `json:"serviceId"`
+	ShapeID              string `json:"shapeId"`
+	TripHeadsign         string `json:"tripHeadsign"`
+	TripShortName        string `json:"tripShortName"`
+	RouteShortName       string `json:"routeShortName"`
+	PeakOffPeak          int64  `json:"peakOffpeak"`
+	TimeZone             string `json:"timeZone"`
+	WheelchairAccessible string `json:"wheelchairAccessible,omitempty"`
 }
 
 type TripResponse struct {
@@ -31,7 +32,7 @@ func NewTripReference(id, routeID, serviceID, headSign, shortName string, direct
 		ID:             id,
 		PeakOffPeak:    0,
 		RouteID:        routeID,
-		RouteShortName: shortName,
+		RouteShortName: "",
 		ServiceID:      serviceID,
 		ShapeID:        shapeID,
 		TimeZone:       "",

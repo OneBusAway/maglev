@@ -272,6 +272,16 @@ func TestSituationHandler_ParityAllAffectsAndConsequences(t *testing.T) {
 		Header: []gtfs.AlertText{{Text: "Trip route fallback", Language: "en"}},
 	})
 
+	api.GtfsManager.MockAddAlert("feed-a", gtfs.Alert{
+		ID:     "alert-direction",
+		Effect: 4, // DETOUR
+		InformedEntities: []gtfs.AlertInformedEntity{
+			{AgencyID: &agency40, RouteID: &route2Line, DirectionID: gtfs.DirectionID_False},
+			{AgencyID: &agency40, RouteID: &route2Line, DirectionID: gtfs.DirectionID_True},
+		},
+		Header: []gtfs.AlertText{{Text: "One direction only", Language: "en"}},
+	})
+
 	t.Run("prefixes routeId and stopId with agency and sets consequence condition", func(t *testing.T) {
 		resp, model := callAPIHandler[SituationResponse](t, api, "/api/where/situation/40_20770.json?key=TEST")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -282,6 +292,7 @@ func TestSituationHandler_ParityAllAffectsAndConsequences(t *testing.T) {
 		assert.Equal(t, "40", affect.AgencyID)
 		assert.Equal(t, "40_2LINE", affect.RouteID, "routeId must be prefixed with agencyId")
 		assert.Equal(t, "40_20770", affect.StopID, "stopId must be prefixed with agencyId")
+		assert.Empty(t, affect.DirectionID, "directionId must be empty, not \"UNSPECIFIED\"")
 
 		require.Len(t, model.Data.Entry.Consequences, 1)
 		assert.Equal(t, "", model.Data.Entry.Consequences[0].Condition)
@@ -342,6 +353,18 @@ func TestSituationHandler_ParityAllAffectsAndConsequences(t *testing.T) {
 		consequenceJSON, err := json.Marshal(model.Data.Entry.Consequences[0].ConditionDetails)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(consequenceJSON))
+	})
+
+	t.Run("leaves directionId empty even when the selector has a direction", func(t *testing.T) {
+		// Java's GtfsRealtimeAlertLibrary never copies a selector's direction_id.
+		resp, model := callAPIHandler[SituationResponse](t, api, "/api/where/situation/40_alert-direction.json?key=TEST")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		require.Len(t, model.Data.Entry.AllAffects, 2)
+		for _, affect := range model.Data.Entry.AllAffects {
+			assert.Equal(t, "40_2LINE", affect.RouteID)
+			assert.Empty(t, affect.DirectionID, "directionId must be empty, not \"FALSE\" or \"TRUE\"")
+		}
 	})
 
 	t.Run("populates routeId from trip route_id when trip_id is empty", func(t *testing.T) {

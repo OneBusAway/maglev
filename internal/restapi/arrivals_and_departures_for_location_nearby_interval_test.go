@@ -128,3 +128,43 @@ func TestArrivalsAndDeparturesForLocationNearbyStopsRequireVisitInServiceInterva
 		})
 	}
 }
+
+func TestNearbyStopAtSearchBoundary(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\nab,Test,http://example.com,UTC\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20260101,20261231\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nbus,ab,B,Bus,3\n",
+		"trips.txt":  "route_id,service_id,trip_id\nbus,svc,trip\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"inner,Inner,37.179684175,-122\nouter,Outer,37.180223767,-122\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"trip,12:00:00,12:00:00,inner,1\ntrip,12:02:00,12:02:00,outer,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(nearbyIntervalClock), "nearby-boundary.zip", files)
+	const endpoint = "/api/where/arrivals-and-departures-for-location.json?key=TEST&lon=-122&time=1794225600000"
+
+	// These requests share a northern edge between the two stops, 60 m apart.
+	tests := []struct {
+		name     string
+		query    string
+		distance float64
+	}{
+		{"radius below cap", "&lat=37.008993202&radius=19000", 19040},
+		{"radius at cap", "&lat=37&radius=20000", 20040},
+		{"radius above cap", "&lat=37&radius=21000", 20040},
+		{"latitude span above cap", "&lat=37&latSpan=0.36&lonSpan=0.36", 20040},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, endpoint+tt.query)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			entry := model.Data.Entry
+			assert.False(t, entry.LimitExceeded)
+			assert.Equal(t, []string{"ab_inner"}, entry.StopIDs)
+			require.Len(t, entry.NearbyStopIDs, 1)
+			assert.Equal(t, "ab_outer", entry.NearbyStopIDs[0].StopID)
+			assert.InDelta(t, tt.distance, entry.NearbyStopIDs[0].DistanceFromQuery, 1)
+		})
+	}
+}

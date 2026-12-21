@@ -1,6 +1,8 @@
 package restapi
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -146,4 +148,38 @@ func TestStopsForAgencyInvalidAgency(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 	assert.Equal(t, http.StatusNotFound, model.Code)
 	assert.Equal(t, "resource not found", model.Text)
+}
+
+func TestStopsForAgencyIncludeReferencesFalse(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	params := url.Values{"includeReferences": {"false"}}
+	resp, model := callAPIHandler[StopsResponse](t, api, stopsForAgencyURL(testdata.Raba.ID, params))
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotEmpty(t, model.Data.List, "stop list must not be empty")
+	assert.Empty(t, model.Data.References.Agencies, "references.agencies must be empty when includeReferences=false")
+	assert.Empty(t, model.Data.References.Routes, "references.routes must be empty when includeReferences=false")
+	assert.Empty(t, model.Data.References.Stops, "references.stops must be empty when includeReferences=false")
+}
+
+func TestStopsForAgencyBuildStopsListPastSQLiteLimit(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	const pastSQLiteLimit = 32767
+	stopIDs := make([]string, pastSQLiteLimit)
+	for i := range stopIDs {
+		stopIDs[i] = fmt.Sprintf("synthetic_stop_%05d", i)
+	}
+
+	ctx := context.Background()
+	stops, err := api.buildStopsListForAgency(ctx, testdata.Raba.ID, stopIDs)
+	require.NoError(t, err)
+	assert.Empty(t, stops)
+
+	refStops, _, err := stopModelsByIDs(api, ctx, testdata.Raba.ID, stopIDs)
+	require.NoError(t, err)
+	assert.Empty(t, refStops)
 }
