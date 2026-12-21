@@ -1616,3 +1616,35 @@ func TestParseBoolParamStrictGrammar(t *testing.T) {
 		assert.NotEmpty(t, errors["flag"])
 	}
 }
+
+func TestParseRouteTypesParam(t *testing.T) {
+	t.Run("repeated parameters", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 3}, got)
+	})
+
+	t.Run("mixed repeated and comma-separated", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0,1", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 1, 3}, got)
+	})
+
+	t.Run("invalid second parameter", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"3", "garbage"}}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Len(t, errs["routeType"], 1)
+	})
+
+	t.Run("token limit across repeated parameters", func(t *testing.T) {
+		values := make([]string, MaxRouteTypeTokens+1)
+		for i := range values {
+			values[i] = "3"
+		}
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": values}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Contains(t, errs["routeType"][0], "too many route types")
+	})
+}

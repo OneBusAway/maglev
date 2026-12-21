@@ -590,6 +590,28 @@ func TestStopsForLocationHandlerRouteTypeValidMultiple(t *testing.T) {
 	assert.NotEmpty(t, model.Data.References.Routes)
 }
 
+func TestStopsForLocationHandlerRepeatedRouteType(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2025, 12, 26, 14, 0, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+
+	// RABA is a bus agency (route_type=3), so routeType=0 alone returns no stops,
+	// whereas repeated routeType=0&routeType=3 must include the bus stops.
+	resp0, model0 := callAPIHandler[StopsResponse](t, api,
+		"/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=2500&routeType=0")
+	require.Equal(t, http.StatusOK, resp0.StatusCode)
+	require.Empty(t, model0.Data.List)
+
+	respBoth, modelBoth := callAPIHandler[StopsResponse](t, api,
+		"/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=2500&routeType=0&routeType=3")
+	require.Equal(t, http.StatusOK, respBoth.StatusCode)
+	assert.NotEmpty(t, modelBoth.Data.List, "repeated routeType params should be combined")
+
+	respBad, modelBad := callAPIHandler[StopsResponse](t, api,
+		"/api/where/stops-for-location.json?key=TEST&lat=40.583321&lon=-122.426966&radius=2500&routeType=3&routeType=garbage")
+	assert.Equal(t, http.StatusBadRequest, respBad.StatusCode)
+	assert.NotEmpty(t, modelBad.Data.FieldErrors["routeType"])
+}
+
 // Stop 2042 runs Thu/Fri/Sat only, so a Monday leaves it with no active service.
 func TestStopsForLocationQueryIgnoresActiveService(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2025, 6, 16, 14, 0, 0, 0, time.UTC))
