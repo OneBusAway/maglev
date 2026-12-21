@@ -159,9 +159,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		vid := vehicle.ID.ID
-		vehicleStatus := models.VehicleStatus{
-			VehicleID: vid,
-		}
+		vehicleStatus := models.NewVehicleStatus()
+		vehicleStatus.VehicleID = vid
 
 		// Update times default to 0 when no real update exists.
 		if vehicle.Timestamp != nil {
@@ -233,8 +232,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			tripStatus.ServiceDate = serviceDate
 
 			// Propagate occupancy status from GTFS-RT to both TripStatus and VehicleStatus.
-			// There is no source for occupancyCapacity or occupancyCount anywhere in maglev — not in the SQLite DB,
-			// not in GTFS-RT. Those fields will remain omitted.
+			// Neither SQLite nor GTFS-RT provides occupancyCapacity or occupancyCount,
+			// so both remain at their -1 constructor defaults.
 			if vehicle.OccupancyStatus != nil {
 				occupancy := vehicle.OccupancyStatus.String()
 				tripStatus.OccupancyStatus = occupancy
