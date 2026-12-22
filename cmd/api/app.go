@@ -398,6 +398,10 @@ func dumpConfigJSON(cfg appconf.Config, gtfsCfg gtfs.Config) {
 		"exempt-api-keys":    fmt.Sprintf("%s (%d keys)", appconf.RedactedValue, len(cfg.ExemptApiKeys)),
 		"protected-api-keys": fmt.Sprintf("%s (%d keys)", appconf.RedactedValue, len(cfg.ProtectedApiKeys)),
 		"rate-limit":         cfg.RateLimit,
+		"log-level":          cfg.LogLevel,
+		"log-format":         cfg.LogFormat,
+		"tls-cert-path":      cfg.TLSCertPath,
+		"tls-key-path":       cfg.TLSKeyPath,
 		"data-path":          gtfsCfg.GTFSDataPath,
 	}
 

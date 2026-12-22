@@ -827,6 +827,22 @@ func TestDumpConfigJSON_WithExampleFile(t *testing.T) {
 	assert.Equal(t, gtfsCfg.GTFSDataPath, parsed["data-path"])
 }
 
+func TestDumpConfigJSON_IncludesLoggingAndTLS(t *testing.T) {
+	output := captureDumpConfig(t, appconf.Config{
+		LogLevel:    "debug",
+		LogFormat:   "json",
+		TLSCertPath: "cert.pem",
+		TLSKeyPath:  "key.pem",
+	}, gtfs.Config{})
+
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(output, &parsed))
+	assert.Equal(t, "debug", parsed["log-level"])
+	assert.Equal(t, "json", parsed["log-format"])
+	assert.Equal(t, "cert.pem", parsed["tls-cert-path"])
+	assert.Equal(t, "key.pem", parsed["tls-key-path"])
+}
+
 func TestDumpConfigJSON_WithNoProtectedAPIKeys(t *testing.T) {
 	output := captureDumpConfig(t, appconf.Config{}, gtfs.Config{})
 
