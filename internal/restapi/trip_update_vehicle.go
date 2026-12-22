@@ -2,6 +2,8 @@ package restapi
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -265,6 +267,27 @@ func (api *RestAPI) arrivalCanceled(ctx context.Context, tripID string, vehicle 
 	return found
 }
 
+// vehicleServiceDate returns the service date the vehicle is running tripID on.
+// A position vehicle names it with its trip's start_date; without one it is the
+// date of the trip's instance running at the given time. A nil positionVehicle
+// means the vehicle is known only from a trip update.
+func (api *RestAPI) vehicleServiceDate(ctx context.Context, positionVehicle *gtfs.Vehicle, tripID string, at time.Time, location *time.Location) (servicedate.Date, error) {
+	if positionVehicle == nil {
+		return api.tripUpdateVehicleServiceDate(ctx, tripID, at, location), nil
+	}
+	if positionVehicle.Trip.ID.HasStartDate {
+		return servicedate.Of(positionVehicle.Trip.ID.StartDate), nil
+	}
+	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return servicedate.FromInstant(at, location), nil
+	}
+	if err != nil {
+		return servicedate.Date{}, err
+	}
+	return api.runningServiceDateForTrip(ctx, trip, at, location)
+}
+
 // tripUpdateVehicleServiceDate returns the service date a vehicle known only from
 // a trip update is running tripID on. A trip past midnight belongs to the previous
 // date, which is the only case that differs from the date of at.
@@ -303,9 +326,21 @@ func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, ag
 }
 
 // requestedPositionVehicle finds an eligible position vehicle by its
-// agency-qualified ID and applies its record, or returns nil. The ID is read after
-// agencyID's prefix, since an agency ID can itself contain an underscore.
+// agency-qualified ID and applies its record, or returns nil.
 func (api *RestAPI) requestedPositionVehicle(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+	vehicle := api.positionVehicleByID(requestedID, agencyID)
+	if vehicle == nil ||
+		!api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) ||
+		!api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate) {
+		return nil
+	}
+	return api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
+}
+
+// positionVehicleByID returns the position vehicle with an agency-qualified ID,
+// or nil when there is none or it has no trip. The ID is read after agencyID's
+// prefix, since an agency ID can itself contain an underscore.
+func (api *RestAPI) positionVehicleByID(requestedID, agencyID string) *gtfs.Vehicle {
 	rawVehicleID, hasAgencyPrefix := strings.CutPrefix(requestedID, agencyID+"_")
 	if !hasAgencyPrefix {
 		return nil
@@ -314,11 +349,7 @@ func (api *RestAPI) requestedPositionVehicle(ctx context.Context, requestedID, a
 	if err != nil || vehicle == nil || vehicle.Trip == nil || isTripUpdateVehicle(vehicle) {
 		return nil
 	}
-	if !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) ||
-		!api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate) {
-		return nil
-	}
-	return api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
+	return vehicle
 }
 
 func (api *RestAPI) positionMatchesRequestedTrip(ctx context.Context, vehicle *gtfs.Vehicle, tripID string, serviceDate time.Time) bool {
