@@ -157,3 +157,31 @@ func TestPositionVehicleServiceDate(t *testing.T) {
 		}
 	}
 }
+
+// TestTripDetailsHandler_VehicleOnLaterBlockTrip checks a vehicle without a
+// start_date that already reports the next trip of its block. That trip runs only
+// on the query day, so the vehicle is on that day's block, even though the
+// previous day's instance of the requested trip is still running.
+func TestTripDetailsHandler_VehicleOnLaterBlockTrip(t *testing.T) {
+	now := time.Date(2025, 6, 13, 0, 20, 0, 0, time.UTC) // a Friday
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "night-block-fixture.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\nn,Night,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,n,N1,Night Owl,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"daily,1,1,1,1,1,1,1,20240101,20991231\nfriday,0,0,0,0,1,0,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\nr,daily,a,b1\nr,friday,b,b1\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,Downtown,47.60,-122.33\ns2,Northgate,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"a,23:30:00,23:30:00,s1,1\na,24:40:00,24:40:00,s2,2\n" +
+			"b,24:45:00,24:45:00,s2,1\nb,25:30:00,25:30:00,s1,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("night-feed", "n", []gtfs.Vehicle{{
+		ID:        &gtfs.VehicleID{ID: "v1"},
+		Trip:      &gtfs.Trip{ID: gtfs.TripID{ID: "b", RouteID: "r"}},
+		Timestamp: &now,
+	}})
+
+	resp, model := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-details/n_a.json?key=TEST&vehicleId=n_v1")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, time.Date(2025, 6, 13, 0, 0, 0, 0, time.UTC).UnixMilli(), model.Data.Entry.ServiceDate.UnixMilli())
+}
