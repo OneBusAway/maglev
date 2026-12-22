@@ -427,6 +427,21 @@ CREATE TABLE
 
 -- migrate
 CREATE TABLE
+    IF NOT EXISTS feed_info (
+        feed_id TEXT NOT NULL PRIMARY KEY, -- Configured static feed ID, so rows stay distinct once several feeds are imported
+        publisher_name TEXT NOT NULL,
+        publisher_url TEXT NOT NULL,
+        lang TEXT NOT NULL,
+        default_lang TEXT,
+        start_date TEXT, -- YYYYMMDD
+        end_date TEXT, -- YYYYMMDD
+        version TEXT,
+        contact_email TEXT,
+        contact_url TEXT
+    ) STRICT;
+
+-- migrate
+CREATE TABLE
     IF NOT EXISTS block_trip_index (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         index_key TEXT NOT NULL UNIQUE, -- Hash or canonical key: service_ids + stop_sequence

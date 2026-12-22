@@ -85,6 +85,15 @@ func (config Config) feedAgencyFilters() map[string]map[string]bool {
 	return filters
 }
 
+// staticFeedID is the ID of the static feed the importer loads, or "" when
+// the config lists no static feeds.
+func (config Config) staticFeedID() string {
+	if len(config.StaticFeeds) == 0 {
+		return ""
+	}
+	return config.StaticFeeds[0].ID
+}
+
 func (config Config) isLocalFile() bool {
 	return !appconf.IsHTTPURL(config.GtfsURL)
 }

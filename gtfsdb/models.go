@@ -66,6 +66,19 @@ type CalendarDate struct {
 	ExceptionType int64
 }
 
+type FeedInfo struct {
+	FeedID        string
+	PublisherName string
+	PublisherUrl  string
+	Lang          string
+	DefaultLang   sql.NullString
+	StartDate     sql.NullString
+	EndDate       sql.NullString
+	Version       sql.NullString
+	ContactEmail  sql.NullString
+	ContactUrl    sql.NullString
+}
+
 type Frequency struct {
 	TripID      string
 	StartTime   int64

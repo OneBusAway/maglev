@@ -34,6 +34,8 @@ type GtfsData struct {
 	Static *gtfs.Static
 	Hash   string
 	Source string
+	// FeedID is the configured static feed ID that feed_info is stored under.
+	FeedID string
 
 	// stream reads the stop times and shape points, which Static lacks.
 	stream *gtfs.StaticStream
@@ -44,10 +46,12 @@ type GtfsData struct {
 var errNotParsed = errors.New("GTFS data to import must come from ParseGtfsStream or ParseGtfsData")
 
 // FeedIdentity names a feed in import_metadata: the hash it is stored under
-// and the source it came from.
+// and the source it came from. FeedID is the configured static feed ID; it
+// does not take part in deciding whether a feed is already imported.
 type FeedIdentity struct {
 	Hash   string
 	Source string
+	FeedID string
 }
 
 // ParseGtfsData hashes, parses, and structurally validates GTFS zip bytes.
@@ -166,7 +170,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -191,6 +195,11 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	}
 
 	if currentVersion < schemaVersion {
+		hasFeedInfo, err := tableExists(ctx, tx, "feed_info")
+		if err != nil {
+			return fmt.Errorf("failed to inspect feed_info schema: %w", err)
+		}
+
 		statements := strings.Split(ddl, "-- migrate")
 
 		for _, stmt := range statements {
@@ -219,20 +228,13 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
 				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
 			}
-			// Invalidate file_source so the next startup re-imports the feed and
-			// populates tts_stop_name, while keeping file_hash intact (reimport logs
-			// slice FileHash[:8]).
-			var hasImportMetadata int
-			if err := tx.QueryRowContext(
-				ctx,
-				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
-			).Scan(&hasImportMetadata); err != nil {
-				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+			if err := invalidateImportSource(ctx, tx); err != nil {
+				return err
 			}
-			if hasImportMetadata > 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
-					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
-				}
+		}
+		if !hasFeedInfo {
+			if err := invalidateImportSource(ctx, tx); err != nil {
+				return err
 			}
 		}
 
@@ -249,6 +251,35 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("failed to commit database migration: %w", err)
 	}
 
+	return nil
+}
+
+// tableExists reports whether the database has a table with this name.
+func tableExists(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	var count int
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+		name,
+	).Scan(&count)
+	return count > 0, err
+}
+
+// invalidateImportSource clears file_source so the next startup re-imports
+// the feed and fills what a migration added, while keeping file_hash intact
+// (reimport logs slice FileHash[:8]). A database with no import_metadata
+// table yet has nothing to invalidate.
+func invalidateImportSource(ctx context.Context, tx *sql.Tx) error {
+	hasImportMetadata, err := tableExists(ctx, tx, "import_metadata")
+	if err != nil {
+		return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+	}
+	if !hasImportMetadata {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+		return fmt.Errorf("failed to invalidate import metadata source: %w", err)
+	}
 	return nil
 }
 
@@ -569,6 +600,10 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to read shapes: %w", err)
 	}
 
+	if err := storeFeedInfo(ctx, qtx, data); err != nil {
+		return false, err
+	}
+
 	logging.LogOperation(logger, "updating_import_metadata",
 		slog.String("hash", data.Hash[:8]),
 		slog.String("source", appconf.RedactURL(data.Source)))
@@ -814,9 +849,45 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 	return latest, nil
 }
 
+// storeFeedInfo stores the feed's feed_info.txt row under its configured feed
+// ID. A feed without feed_info.txt stores nothing.
+func storeFeedInfo(ctx context.Context, q *Queries, data *GtfsData) error {
+	info := data.Static.FeedInfo
+	if info == nil {
+		return nil
+	}
+	err := q.CreateFeedInfo(ctx, CreateFeedInfoParams{
+		FeedID:        data.FeedID,
+		PublisherName: info.PublisherName,
+		PublisherUrl:  info.PublisherUrl,
+		Lang:          info.Language,
+		DefaultLang:   nulls.NonEmptyString(info.DefaultLanguage),
+		StartDate:     feedInfoDate(info.StartDate),
+		EndDate:       feedInfoDate(info.EndDate),
+		Version:       nulls.NonEmptyString(info.Version),
+		ContactEmail:  nulls.NonEmptyString(info.ContactEmail),
+		ContactUrl:    nulls.NonEmptyString(info.ContactUrl),
+	})
+	if err != nil {
+		return fmt.Errorf("unable to create feed info: %w", err)
+	}
+	return nil
+}
+
+// feedInfoDate formats an optional feed_info date as YYYYMMDD.
+func feedInfoDate(date *time.Time) sql.NullString {
+	if date == nil {
+		return sql.NullString{}
+	}
+	return nulls.String(date.Format("20060102"))
+}
+
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
+	if err := q.ClearFeedInfo(ctx); err != nil {
+		return fmt.Errorf("error clearing feed_info: %w", err)
+	}
 	if err := q.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing stop_agencies: %w", err)
 	}
