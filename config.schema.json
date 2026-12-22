@@ -5,6 +5,14 @@
   "description": "Configuration schema for the Maglev OneBusAway server",
   "type": "object",
   "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Path or URL of this schema, for editor validation. Ignored by the server."
+    },
+    "_comment": {
+      "type": "string",
+      "description": "Free-form note. Ignored by the server."
+    },
     "role": {
       "type": "string",
       "description": "Server role for horizontal scalability (all|ingester|server). Phase 1 establishes configuration parsing; runtime isolation is enabled in Phase 2.",
