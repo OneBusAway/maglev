@@ -133,7 +133,7 @@ func (q *Queries) ClearCalendarDates(ctx context.Context) error {
 }
 
 const clearFeedInfo = `-- name: ClearFeedInfo :exec
-DELETE FROM feed_info
+DELETE FROM feed_info WHERE TRUE
 `
 
 func (q *Queries) ClearFeedInfo(ctx context.Context) error {
@@ -5521,11 +5521,20 @@ func (q *Queries) ListAgencyIds(ctx context.Context) ([]string, error) {
 
 const listFeedInfo = `-- name: ListFeedInfo :many
 SELECT
-    feed_id, publisher_name, publisher_url, lang, default_lang, start_date, end_date, version, contact_email, contact_url
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
 FROM
     feed_info
 ORDER BY
-    feed_id
+    feed_id ASC
 `
 
 func (q *Queries) ListFeedInfo(ctx context.Context) ([]FeedInfo, error) {
