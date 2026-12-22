@@ -706,7 +706,8 @@ func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending 
 	if pending.arrival.Predicted || !prepared.extras.deviationResolved {
 		return
 	}
-	if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+	stopTimes, _ := api.statusStopTimes(ctx, prepared.input.dbTripID) // logs its own failure
+	if len(stopTimes) > 0 {
 		prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
 	}
 	api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)

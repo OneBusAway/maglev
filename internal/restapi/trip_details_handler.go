@@ -335,7 +335,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if params.IncludeSchedule {
-		schedule, err = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
+		schedule, err = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &trip, statusExtras, loc, currentTime)
 		if err != nil {
 			reqLogger.Warn("BuildTripSchedule failed",
 				"trip_id", trip.ID,
