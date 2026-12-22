@@ -1021,6 +1021,7 @@ func (api *RestAPI) buildScheduleForTrip(
 	tripID, agencyID string, serviceDate time.Time,
 	currentLocation *time.Location,
 	freqMap map[string][]gtfsdb.Frequency,
+	currentTime time.Time,
 ) (*models.TripsSchedule, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
@@ -1053,7 +1054,7 @@ func (api *RestAPI) buildScheduleForTrip(
 
 	stopTimesList := buildStopTimesList(api, ctx, stopTimes, shapePoints, agencyID)
 
-	frequency, freqErr := api.frequencyForEntry(ctx, freqMap, tripID, serviceDate, serviceDate)
+	frequency, freqErr := api.frequencyForEntry(ctx, freqMap, tripID, serviceDate, currentTime)
 	if freqErr != nil {
 		return nil, freqErr
 	}
