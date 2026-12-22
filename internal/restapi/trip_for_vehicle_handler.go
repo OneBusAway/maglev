@@ -43,8 +43,8 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	}
 	agencyID, tripID := resolved.agencyID, resolved.tripID
 
-	// BuildTripStatus and BuildTripSchedule look up the same trip, stop-time,
-	// shape and frequency rows; the read memo fetches each once.
+	// BuildTripStatus and BuildTripSchedule look up the same trip and frequency
+	// rows; the read memo fetches each once.
 	ctx := gtfsdb.WithReadMemo(r.Context())
 
 	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
@@ -130,7 +130,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var schedule *models.Schedule
 	if params.IncludeSchedule {
 		var scheduleErr error
-		schedule, scheduleErr = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
+		schedule, scheduleErr = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &trip, statusExtras, loc, currentTime)
 		if scheduleErr != nil {
 			api.serverErrorResponse(w, r, scheduleErr)
 			return
