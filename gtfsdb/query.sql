@@ -149,7 +149,8 @@ INSERT INTO transfers (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetTransfersForStop :many
--- Transfers that leave from or arrive at the stop. Each route and trip comes
+-- Transfers that leave from or arrive at the stop or its parent station, since
+-- a station's rule applies to each of its platforms. Each route and trip comes
 -- with its route's agency, since the API combines those IDs with it.
 SELECT
     t.from_stop_id,
@@ -175,6 +176,8 @@ FROM
 WHERE
     t.from_stop_id = @stop_id
     OR t.to_stop_id = @stop_id
+    OR t.from_stop_id = (SELECT parent_station FROM stops WHERE id = @stop_id)
+    OR t.to_stop_id = (SELECT parent_station FROM stops WHERE id = @stop_id)
 ORDER BY
     t.from_stop_id,
     t.to_stop_id,

@@ -4831,6 +4831,8 @@ FROM
 WHERE
     t.from_stop_id = ?1
     OR t.to_stop_id = ?1
+    OR t.from_stop_id = (SELECT parent_station FROM stops WHERE id = ?1)
+    OR t.to_stop_id = (SELECT parent_station FROM stops WHERE id = ?1)
 ORDER BY
     t.from_stop_id,
     t.to_stop_id,
@@ -4855,7 +4857,8 @@ type GetTransfersForStopRow struct {
 	MinTransferTime   sql.NullInt64
 }
 
-// Transfers that leave from or arrive at the stop. Each route and trip comes
+// Transfers that leave from or arrive at the stop or its parent station, since
+// a station's rule applies to each of its platforms. Each route and trip comes
 // with its route's agency, since the API combines those IDs with it.
 func (q *Queries) GetTransfersForStop(ctx context.Context, stopID sql.NullString) ([]GetTransfersForStopRow, error) {
 	rows, err := q.query(ctx, q.getTransfersForStopStmt, getTransfersForStop, stopID)

@@ -136,6 +136,33 @@ func TestGetTransfersForStop(t *testing.T) {
 	assert.Equal(t, nulls.String("a"), linked.ToTripAgencyID)
 }
 
+// A rule naming a station applies to each of its platforms, so a platform's
+// transfers include it.
+func TestGetTransfersForStop_IncludesParentStationRules(t *testing.T) {
+	feed := smallFeed(t, map[string]string{
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+			"stn,Station,47.6,-122.3,1,\n" +
+			"plat,Platform,47.6,-122.3,0,stn\n" +
+			"st2,Two,47.7,-122.4,0,\n",
+		"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,plat,1\nt1,08:10:00,08:10:00,st2,2\n",
+		"transfers.txt": "from_stop_id,to_stop_id,transfer_type,min_transfer_time\nstn,st2,2,120\n",
+	})
+	client := newTestClient(t)
+	storeTransferFeed(t, client, feed, smallFeedHash)
+
+	rows, err := client.Queries.GetTransfersForStop(t.Context(), nulls.String("plat"))
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, nulls.String("stn"), rows[0].FromStopID, "the rule keeps the station's ID")
+	assert.Equal(t, nulls.String("st2"), rows[0].ToStopID)
+
+	rows, err = client.Queries.GetTransfersForStop(t.Context(), nulls.String("st2"))
+	require.NoError(t, err)
+	assert.Len(t, rows, 1, "a stop without a parent station only matches its own ID")
+}
+
 // TestDatabaseMigration_TransfersInvalidatesImportSource checks that an
 // existing database gaining the transfers table re-imports its feed on the
 // next startup, so the table is filled without waiting for the feed to change.

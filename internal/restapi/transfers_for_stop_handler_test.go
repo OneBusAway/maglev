@@ -55,6 +55,18 @@ func TestTransfersForStopHandler_NotFound(t *testing.T) {
 	}
 }
 
+// The fixture's stop s1 is served only by agency X's route, so, as in
+// stop/{id}, it is not found under agency Y.
+func TestTransfersForStopHandler_StopNotServedByAgency(t *testing.T) {
+	api := createTestApiWithFeed(t, "../../testdata/two-agency-block.zip")
+
+	resp, _ := callAPIHandler[map[string]any](t, api, "/api/v2/transfers-for-stop/Y_s1.json?key=TEST")
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	resp, _ = callAPIHandler[map[string]any](t, api, "/api/v2/transfers-for-stop/X_s1.json?key=TEST")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
 func TestTransferModel(t *testing.T) {
 	zero := int64(0)
 	tests := []struct {

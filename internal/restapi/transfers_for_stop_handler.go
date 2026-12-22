@@ -3,6 +3,7 @@ package restapi
 import (
 	"database/sql"
 	"net/http"
+	"slices"
 
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
@@ -28,6 +29,20 @@ func (api *RestAPI) transfersForStopHandler(w http.ResponseWriter, r *http.Reque
 	}
 	if _, err := queries.GetStop(ctx, stopID); err != nil {
 		api.dbErrorResponse(w, r, err)
+		return
+	}
+	// As in stop/{id}, a stop served by routes is only found under the
+	// namespace of an agency that serves it.
+	routes, err := queries.GetRoutesForStop(ctx, stopID)
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
+	}
+	servedByAgency := slices.ContainsFunc(routes, func(route gtfsdb.GetRoutesForStopRow) bool {
+		return route.AgencyID == agencyID
+	})
+	if len(routes) > 0 && !servedByAgency {
+		api.sendNotFound(w, r)
 		return
 	}
 
