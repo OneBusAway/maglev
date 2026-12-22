@@ -763,6 +763,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
 		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
+		3: "8a2e3122ace70b38d060f5a7b3c368fa72afe120055c55b918382b28e219f3a2",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

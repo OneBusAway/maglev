@@ -136,6 +136,53 @@ INSERT OR IGNORE INTO frequencies (
     exact_times
 ) VALUES (?, ?, ?, ?, ?);
 
+-- name: CreateTransfer :exec
+INSERT INTO transfers (
+    from_stop_id,
+    to_stop_id,
+    from_route_id,
+    to_route_id,
+    from_trip_id,
+    to_trip_id,
+    transfer_type,
+    min_transfer_time
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetTransfersForStop :many
+-- Transfers that leave from or arrive at the stop. Each route and trip comes
+-- with its route's agency, since the API combines those IDs with it.
+SELECT
+    t.from_stop_id,
+    t.to_stop_id,
+    t.from_route_id,
+    from_route.agency_id AS from_route_agency_id,
+    t.to_route_id,
+    to_route.agency_id AS to_route_agency_id,
+    t.from_trip_id,
+    from_trip_route.agency_id AS from_trip_agency_id,
+    t.to_trip_id,
+    to_trip_route.agency_id AS to_trip_agency_id,
+    t.transfer_type,
+    t.min_transfer_time
+FROM
+    transfers t
+    LEFT JOIN routes from_route ON from_route.id = t.from_route_id
+    LEFT JOIN routes to_route ON to_route.id = t.to_route_id
+    LEFT JOIN trips from_trip ON from_trip.id = t.from_trip_id
+    LEFT JOIN routes from_trip_route ON from_trip_route.id = from_trip.route_id
+    LEFT JOIN trips to_trip ON to_trip.id = t.to_trip_id
+    LEFT JOIN routes to_trip_route ON to_trip_route.id = to_trip.route_id
+WHERE
+    t.from_stop_id = @stop_id
+    OR t.to_stop_id = @stop_id
+ORDER BY
+    t.from_stop_id,
+    t.to_stop_id,
+    t.from_route_id,
+    t.to_route_id,
+    t.from_trip_id,
+    t.to_trip_id;
+
 -- name: GetFrequenciesForTrip :many
 SELECT * FROM frequencies
 WHERE trip_id = ?
@@ -628,6 +675,9 @@ DELETE FROM stop_times;
 
 -- name: ClearFrequencies :exec
 DELETE FROM frequencies;
+
+-- name: ClearTransfers :exec
+DELETE FROM transfers;
 
 -- name: ClearShapes :exec
 DELETE FROM shapes;

@@ -166,7 +166,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -191,6 +191,11 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	}
 
 	if currentVersion < schemaVersion {
+		hasTransfers, err := tableExists(ctx, tx, "transfers")
+		if err != nil {
+			return fmt.Errorf("failed to inspect transfers schema: %w", err)
+		}
+
 		statements := strings.Split(ddl, "-- migrate")
 
 		for _, stmt := range statements {
@@ -219,20 +224,13 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
 				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
 			}
-			// Invalidate file_source so the next startup re-imports the feed and
-			// populates tts_stop_name, while keeping file_hash intact (reimport logs
-			// slice FileHash[:8]).
-			var hasImportMetadata int
-			if err := tx.QueryRowContext(
-				ctx,
-				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
-			).Scan(&hasImportMetadata); err != nil {
-				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+			if err := invalidateImportSource(ctx, tx); err != nil {
+				return err
 			}
-			if hasImportMetadata > 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
-					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
-				}
+		}
+		if !hasTransfers {
+			if err := invalidateImportSource(ctx, tx); err != nil {
+				return err
 			}
 		}
 
@@ -249,6 +247,35 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("failed to commit database migration: %w", err)
 	}
 
+	return nil
+}
+
+// tableExists reports whether the database has a table with this name.
+func tableExists(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	var count int
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+		name,
+	).Scan(&count)
+	return count > 0, err
+}
+
+// invalidateImportSource clears file_source so the next startup re-imports
+// the feed and fills what a migration added, while keeping file_hash intact
+// (reimport logs slice FileHash[:8]). A database with no import_metadata
+// table yet has nothing to invalidate.
+func invalidateImportSource(ctx context.Context, tx *sql.Tx) error {
+	hasImportMetadata, err := tableExists(ctx, tx, "import_metadata")
+	if err != nil {
+		return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+	}
+	if !hasImportMetadata {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+		return fmt.Errorf("failed to invalidate import metadata source: %w", err)
+	}
 	return nil
 }
 
@@ -569,6 +596,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to read shapes: %w", err)
 	}
 
+	if len(data.Static.Transfers) > 0 {
+		if err := c.bulkInsertTransfers(ctx, transferParams(data.Static.Transfers), tx); err != nil {
+			return false, fmt.Errorf("unable to create transfers: %w", err)
+		}
+	}
+
 	logging.LogOperation(logger, "updating_import_metadata",
 		slog.String("hash", data.Hash[:8]),
 		slog.String("source", appconf.RedactURL(data.Source)))
@@ -835,6 +868,9 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 	if err := q.ClearFrequencies(ctx); err != nil {
 		return fmt.Errorf("error clearing frequencies: %w", err)
 	}
+	if err := q.ClearTransfers(ctx); err != nil {
+		return fmt.Errorf("error clearing transfers: %w", err)
+	}
 	if err := q.ClearStopTimes(ctx); err != nil {
 		return fmt.Errorf("error clearing stop_times: %w", err)
 	}
@@ -1011,6 +1047,64 @@ var frequencyInsert = batchInsert[CreateFrequencyParams]{
 // commit; if nil it starts its own and commits.
 func (c *Client) bulkInsertFrequencies(ctx context.Context, frequencies iter.Seq[CreateFrequencyParams], tx *sql.Tx) error {
 	return bulkInsertRows(ctx, c, tx, frequencyInsert, frequencies)
+}
+
+// transferInsert inserts transfers rows for insertInBatches.
+var transferInsert = batchInsert[CreateTransferParams]{
+	table: "transfers",
+	columns: []string{
+		"from_stop_id", "to_stop_id", "from_route_id", "to_route_id",
+		"from_trip_id", "to_trip_id", "transfer_type", "min_transfer_time",
+	},
+	appendArgs: func(args []any, t CreateTransferParams) []any {
+		return append(args, t.FromStopID, t.ToStopID, t.FromRouteID, t.ToRouteID,
+			t.FromTripID, t.ToTripID, t.TransferType, t.MinTransferTime)
+	},
+	progressInterval: 10_000,
+	insertPrefix:     "INSERT INTO",
+}
+
+// bulkInsertTransfers inserts transfers in the order they arrive, holding one
+// batch at a time. If tx is non-nil it uses that transaction and does not
+// commit; if nil it starts its own and commits.
+func (c *Client) bulkInsertTransfers(ctx context.Context, transfers iter.Seq[CreateTransferParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, transferInsert, transfers)
+}
+
+// transferParams yields a transfers row for each parsed transfer. A stop,
+// route or trip the rule leaves unset is stored as NULL.
+func transferParams(transfers []gtfs.Transfer) iter.Seq[CreateTransferParams] {
+	return func(yield func(CreateTransferParams) bool) {
+		for _, t := range transfers {
+			params := CreateTransferParams{
+				TransferType: int64(t.Type),
+			}
+			if t.From != nil {
+				params.FromStopID = nulls.String(t.From.Id)
+			}
+			if t.To != nil {
+				params.ToStopID = nulls.String(t.To.Id)
+			}
+			if t.FromRoute != nil {
+				params.FromRouteID = nulls.String(t.FromRoute.Id)
+			}
+			if t.ToRoute != nil {
+				params.ToRouteID = nulls.String(t.ToRoute.Id)
+			}
+			if t.FromTrip != nil {
+				params.FromTripID = nulls.String(t.FromTrip.ID)
+			}
+			if t.ToTrip != nil {
+				params.ToTripID = nulls.String(t.ToTrip.ID)
+			}
+			if t.MinTransferTime != nil {
+				params.MinTransferTime = nulls.Int64(int64(*t.MinTransferTime))
+			}
+			if !yield(params) {
+				return
+			}
+		}
+	}
 }
 
 // calendarDateInsert inserts calendar_dates rows for insertInBatches.

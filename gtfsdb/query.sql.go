@@ -199,6 +199,15 @@ func (q *Queries) ClearStops(ctx context.Context) error {
 	return err
 }
 
+const clearTransfers = `-- name: ClearTransfers :exec
+DELETE FROM transfers
+`
+
+func (q *Queries) ClearTransfers(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearTransfersStmt, clearTransfers)
+	return err
+}
+
 const clearTrips = `-- name: ClearTrips :exec
 DELETE FROM trips
 `
@@ -844,6 +853,44 @@ func (q *Queries) CreateStopTime(ctx context.Context, arg CreateStopTimeParams) 
 		&i.Timepoint,
 	)
 	return i, err
+}
+
+const createTransfer = `-- name: CreateTransfer :exec
+INSERT INTO transfers (
+    from_stop_id,
+    to_stop_id,
+    from_route_id,
+    to_route_id,
+    from_trip_id,
+    to_trip_id,
+    transfer_type,
+    min_transfer_time
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateTransferParams struct {
+	FromStopID      sql.NullString
+	ToStopID        sql.NullString
+	FromRouteID     sql.NullString
+	ToRouteID       sql.NullString
+	FromTripID      sql.NullString
+	ToTripID        sql.NullString
+	TransferType    int64
+	MinTransferTime sql.NullInt64
+}
+
+func (q *Queries) CreateTransfer(ctx context.Context, arg CreateTransferParams) error {
+	_, err := q.exec(ctx, q.createTransferStmt, createTransfer,
+		arg.FromStopID,
+		arg.ToStopID,
+		arg.FromRouteID,
+		arg.ToRouteID,
+		arg.FromTripID,
+		arg.ToTripID,
+		arg.TransferType,
+		arg.MinTransferTime,
+	)
+	return err
 }
 
 const createTrip = `-- name: CreateTrip :one
@@ -4745,6 +4792,93 @@ func (q *Queries) GetStopsWithTripContext(ctx context.Context, id string) ([]Get
 			&i.TripID,
 			&i.StopSequence,
 			&i.ShapeID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getTransfersForStop = `-- name: GetTransfersForStop :many
+SELECT
+    t.from_stop_id,
+    t.to_stop_id,
+    t.from_route_id,
+    from_route.agency_id AS from_route_agency_id,
+    t.to_route_id,
+    to_route.agency_id AS to_route_agency_id,
+    t.from_trip_id,
+    from_trip_route.agency_id AS from_trip_agency_id,
+    t.to_trip_id,
+    to_trip_route.agency_id AS to_trip_agency_id,
+    t.transfer_type,
+    t.min_transfer_time
+FROM
+    transfers t
+    LEFT JOIN routes from_route ON from_route.id = t.from_route_id
+    LEFT JOIN routes to_route ON to_route.id = t.to_route_id
+    LEFT JOIN trips from_trip ON from_trip.id = t.from_trip_id
+    LEFT JOIN routes from_trip_route ON from_trip_route.id = from_trip.route_id
+    LEFT JOIN trips to_trip ON to_trip.id = t.to_trip_id
+    LEFT JOIN routes to_trip_route ON to_trip_route.id = to_trip.route_id
+WHERE
+    t.from_stop_id = ?1
+    OR t.to_stop_id = ?1
+ORDER BY
+    t.from_stop_id,
+    t.to_stop_id,
+    t.from_route_id,
+    t.to_route_id,
+    t.from_trip_id,
+    t.to_trip_id
+`
+
+type GetTransfersForStopRow struct {
+	FromStopID        sql.NullString
+	ToStopID          sql.NullString
+	FromRouteID       sql.NullString
+	FromRouteAgencyID sql.NullString
+	ToRouteID         sql.NullString
+	ToRouteAgencyID   sql.NullString
+	FromTripID        sql.NullString
+	FromTripAgencyID  sql.NullString
+	ToTripID          sql.NullString
+	ToTripAgencyID    sql.NullString
+	TransferType      int64
+	MinTransferTime   sql.NullInt64
+}
+
+// Transfers that leave from or arrive at the stop. Each route and trip comes
+// with its route's agency, since the API combines those IDs with it.
+func (q *Queries) GetTransfersForStop(ctx context.Context, stopID sql.NullString) ([]GetTransfersForStopRow, error) {
+	rows, err := q.query(ctx, q.getTransfersForStopStmt, getTransfersForStop, stopID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTransfersForStopRow
+	for rows.Next() {
+		var i GetTransfersForStopRow
+		if err := rows.Scan(
+			&i.FromStopID,
+			&i.ToStopID,
+			&i.FromRouteID,
+			&i.FromRouteAgencyID,
+			&i.ToRouteID,
+			&i.ToRouteAgencyID,
+			&i.FromTripID,
+			&i.FromTripAgencyID,
+			&i.ToTripID,
+			&i.ToTripAgencyID,
+			&i.TransferType,
+			&i.MinTransferTime,
 		); err != nil {
 			return nil, err
 		}

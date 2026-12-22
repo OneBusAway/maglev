@@ -203,6 +203,17 @@ type StopsRtreeRowid struct {
 	Nodeno interface{}
 }
 
+type Transfer struct {
+	FromStopID      sql.NullString
+	ToStopID        sql.NullString
+	FromRouteID     sql.NullString
+	ToRouteID       sql.NullString
+	FromTripID      sql.NullString
+	ToTripID        sql.NullString
+	TransferType    int64
+	MinTransferTime sql.NullInt64
+}
+
 type Trip struct {
 	ID                   string
 	RouteID              string

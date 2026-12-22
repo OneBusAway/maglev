@@ -407,6 +407,19 @@ CREATE TABLE
 
 -- migrate
 CREATE TABLE
+    IF NOT EXISTS transfers (
+        from_stop_id TEXT, -- NULL only in a linked-trip transfer (transfer_type 4 or 5)
+        to_stop_id TEXT,
+        from_route_id TEXT,
+        to_route_id TEXT,
+        from_trip_id TEXT,
+        to_trip_id TEXT,
+        transfer_type INTEGER NOT NULL CHECK (transfer_type BETWEEN 0 AND 5),
+        min_transfer_time INTEGER -- Seconds
+    ) STRICT;
+
+-- migrate
+CREATE TABLE
     IF NOT EXISTS calendar_dates (
         service_id TEXT NOT NULL,
         date TEXT NOT NULL,
@@ -530,6 +543,12 @@ CREATE INDEX IF NOT EXISTS idx_shapes_shape_id ON shapes (shape_id);
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_frequencies_trip_id ON frequencies (trip_id);
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_transfers_from_stop_id ON transfers (from_stop_id);
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_transfers_to_stop_id ON transfers (to_stop_id);
 
 -- Problem reports for trips
 -- migrate
