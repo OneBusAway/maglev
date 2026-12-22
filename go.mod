@@ -3,7 +3,7 @@ module maglev.onebusaway.org
 go 1.26.0
 
 require (
-	github.com/OneBusAway/go-gtfs v1.5.1-0.20261129013804-adf142904f7d
+	github.com/OneBusAway/go-gtfs v1.5.1-0.20261222123959-c676b85d2605
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
