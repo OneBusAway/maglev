@@ -203,6 +203,17 @@ type StopsRtreeRowid struct {
 	Nodeno interface{}
 }
 
+type Translation struct {
+	ID          int64
+	TableName   string
+	FieldName   string
+	Language    string
+	Translation string
+	RecordID    sql.NullString
+	RecordSubID sql.NullString
+	FieldValue  sql.NullString
+}
+
 type Trip struct {
 	ID                   string
 	RouteID              string

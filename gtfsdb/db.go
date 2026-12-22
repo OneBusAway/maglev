@@ -78,6 +78,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearStopsStmt, err = db.PrepareContext(ctx, clearStops); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearStops: %w", err)
 	}
+	if q.clearTranslationsStmt, err = db.PrepareContext(ctx, clearTranslations); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearTranslations: %w", err)
+	}
 	if q.clearTripsStmt, err = db.PrepareContext(ctx, clearTrips); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearTrips: %w", err)
 	}
@@ -132,6 +135,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.createStopTimeStmt, err = db.PrepareContext(ctx, createStopTime); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateStopTime: %w", err)
 	}
+	if q.createTranslationStmt, err = db.PrepareContext(ctx, createTranslation); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateTranslation: %w", err)
+	}
 	if q.createTripStmt, err = db.PrepareContext(ctx, createTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateTrip: %w", err)
 	}
@@ -173,6 +179,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getAllStopIDsStmt, err = db.PrepareContext(ctx, getAllStopIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAllStopIDs: %w", err)
+	}
+	if q.getAllTranslationsStmt, err = db.PrepareContext(ctx, getAllTranslations); err != nil {
+		return nil, fmt.Errorf("error preparing query GetAllTranslations: %w", err)
 	}
 	if q.getAllTripsForRouteStmt, err = db.PrepareContext(ctx, getAllTripsForRoute); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAllTripsForRoute: %w", err)
@@ -509,6 +518,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing clearStopsStmt: %w", cerr)
 		}
 	}
+	if q.clearTranslationsStmt != nil {
+		if cerr := q.clearTranslationsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearTranslationsStmt: %w", cerr)
+		}
+	}
 	if q.clearTripsStmt != nil {
 		if cerr := q.clearTripsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearTripsStmt: %w", cerr)
@@ -599,6 +613,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing createStopTimeStmt: %w", cerr)
 		}
 	}
+	if q.createTranslationStmt != nil {
+		if cerr := q.createTranslationStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createTranslationStmt: %w", cerr)
+		}
+	}
 	if q.createTripStmt != nil {
 		if cerr := q.createTripStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createTripStmt: %w", cerr)
@@ -667,6 +686,11 @@ func (q *Queries) Close() error {
 	if q.getAllStopIDsStmt != nil {
 		if cerr := q.getAllStopIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getAllStopIDsStmt: %w", cerr)
+		}
+	}
+	if q.getAllTranslationsStmt != nil {
+		if cerr := q.getAllTranslationsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getAllTranslationsStmt: %w", cerr)
 		}
 	}
 	if q.getAllTripsForRouteStmt != nil {
@@ -1126,6 +1150,7 @@ type Queries struct {
 	clearStopRoutesStmt                       *sql.Stmt
 	clearStopTimesStmt                        *sql.Stmt
 	clearStopsStmt                            *sql.Stmt
+	clearTranslationsStmt                     *sql.Stmt
 	clearTripsStmt                            *sql.Stmt
 	countAgenciesStmt                         *sql.Stmt
 	countRoutesStmt                           *sql.Stmt
@@ -1144,6 +1169,7 @@ type Queries struct {
 	createShapeStmt                           *sql.Stmt
 	createStopStmt                            *sql.Stmt
 	createStopTimeStmt                        *sql.Stmt
+	createTranslationStmt                     *sql.Stmt
 	createTripStmt                            *sql.Stmt
 	getActiveBlockIDsForAgencyStmt            *sql.Stmt
 	getActiveLayoverBlockIDsForRouteStmt      *sql.Stmt
@@ -1158,6 +1184,7 @@ type Queries struct {
 	getAgencyStmt                             *sql.Stmt
 	getAgencyForStopStmt                      *sql.Stmt
 	getAllStopIDsStmt                         *sql.Stmt
+	getAllTranslationsStmt                    *sql.Stmt
 	getAllTripsForRouteStmt                   *sql.Stmt
 	getArrivalsAndDeparturesForStopStmt       *sql.Stmt
 	getBlockDetailsStmt                       *sql.Stmt
@@ -1262,6 +1289,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		clearStopRoutesStmt:                       q.clearStopRoutesStmt,
 		clearStopTimesStmt:                        q.clearStopTimesStmt,
 		clearStopsStmt:                            q.clearStopsStmt,
+		clearTranslationsStmt:                     q.clearTranslationsStmt,
 		clearTripsStmt:                            q.clearTripsStmt,
 		countAgenciesStmt:                         q.countAgenciesStmt,
 		countRoutesStmt:                           q.countRoutesStmt,
@@ -1280,6 +1308,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createShapeStmt:                           q.createShapeStmt,
 		createStopStmt:                            q.createStopStmt,
 		createStopTimeStmt:                        q.createStopTimeStmt,
+		createTranslationStmt:                     q.createTranslationStmt,
 		createTripStmt:                            q.createTripStmt,
 		getActiveBlockIDsForAgencyStmt:            q.getActiveBlockIDsForAgencyStmt,
 		getActiveLayoverBlockIDsForRouteStmt:      q.getActiveLayoverBlockIDsForRouteStmt,
@@ -1294,6 +1323,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getAgencyStmt:                             q.getAgencyStmt,
 		getAgencyForStopStmt:                      q.getAgencyForStopStmt,
 		getAllStopIDsStmt:                         q.getAllStopIDsStmt,
+		getAllTranslationsStmt:                    q.getAllTranslationsStmt,
 		getAllTripsForRouteStmt:                   q.getAllTripsForRouteStmt,
 		getArrivalsAndDeparturesForStopStmt:       q.getArrivalsAndDeparturesForStopStmt,
 		getBlockDetailsStmt:                       q.getBlockDetailsStmt,

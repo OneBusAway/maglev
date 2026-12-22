@@ -63,6 +63,10 @@
     "rows": 375,
     "sha256": "49f56e88e082de981ddab237368a4606e7b0f47359f69f37ed5d5daeca2b4a23"
   },
+  "translations": {
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
   "trips": {
     "rows": 282,
     "sha256": "b2641790528d29f9665347276e090c47c9d0dab1a66dc1032f19bc966e970e3a"
