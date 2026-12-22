@@ -1071,40 +1071,54 @@ func (c *Client) bulkInsertTransfers(ctx context.Context, transfers iter.Seq[Cre
 	return bulkInsertRows(ctx, c, tx, transferInsert, transfers)
 }
 
-// transferParams yields a transfers row for each parsed transfer. A stop,
-// route or trip the rule leaves unset is stored as NULL.
+// transferParams yields a transfers row for each parsed transfer.
 func transferParams(transfers []gtfs.Transfer) iter.Seq[CreateTransferParams] {
 	return func(yield func(CreateTransferParams) bool) {
 		for _, t := range transfers {
-			params := CreateTransferParams{
-				TransferType: int64(t.Type),
-			}
-			if t.From != nil {
-				params.FromStopID = nulls.String(t.From.Id)
-			}
-			if t.To != nil {
-				params.ToStopID = nulls.String(t.To.Id)
-			}
-			if t.FromRoute != nil {
-				params.FromRouteID = nulls.String(t.FromRoute.Id)
-			}
-			if t.ToRoute != nil {
-				params.ToRouteID = nulls.String(t.ToRoute.Id)
-			}
-			if t.FromTrip != nil {
-				params.FromTripID = nulls.String(t.FromTrip.ID)
-			}
-			if t.ToTrip != nil {
-				params.ToTripID = nulls.String(t.ToTrip.ID)
-			}
-			if t.MinTransferTime != nil {
-				params.MinTransferTime = nulls.Int64(int64(*t.MinTransferTime))
-			}
-			if !yield(params) {
+			if !yield(transferRow(t)) {
 				return
 			}
 		}
 	}
+}
+
+// transferRow converts a parsed transfer. A stop, route or trip the rule
+// leaves unset is stored as NULL.
+func transferRow(t gtfs.Transfer) CreateTransferParams {
+	params := CreateTransferParams{
+		FromStopID:   stopIDOrNull(t.From),
+		ToStopID:     stopIDOrNull(t.To),
+		FromRouteID:  routeIDOrNull(t.FromRoute),
+		ToRouteID:    routeIDOrNull(t.ToRoute),
+		FromTripID:   tripIDOrNull(t.FromTrip),
+		ToTripID:     tripIDOrNull(t.ToTrip),
+		TransferType: int64(t.Type),
+	}
+	if t.MinTransferTime != nil {
+		params.MinTransferTime = nulls.Int64(int64(*t.MinTransferTime))
+	}
+	return params
+}
+
+func stopIDOrNull(stop *gtfs.Stop) sql.NullString {
+	if stop == nil {
+		return sql.NullString{}
+	}
+	return nulls.String(stop.Id)
+}
+
+func routeIDOrNull(route *gtfs.Route) sql.NullString {
+	if route == nil {
+		return sql.NullString{}
+	}
+	return nulls.String(route.Id)
+}
+
+func tripIDOrNull(trip *gtfs.ScheduledTrip) sql.NullString {
+	if trip == nil {
+		return sql.NullString{}
+	}
+	return nulls.String(trip.ID)
 }
 
 // calendarDateInsert inserts calendar_dates rows for insertInBatches.

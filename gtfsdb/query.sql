@@ -677,7 +677,7 @@ DELETE FROM stop_times;
 DELETE FROM frequencies;
 
 -- name: ClearTransfers :exec
-DELETE FROM transfers;
+DELETE FROM transfers WHERE TRUE;
 
 -- name: ClearShapes :exec
 DELETE FROM shapes;

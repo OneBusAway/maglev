@@ -200,7 +200,7 @@ func (q *Queries) ClearStops(ctx context.Context) error {
 }
 
 const clearTransfers = `-- name: ClearTransfers :exec
-DELETE FROM transfers
+DELETE FROM transfers WHERE TRUE
 `
 
 func (q *Queries) ClearTransfers(ctx context.Context) error {
