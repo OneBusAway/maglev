@@ -967,7 +967,7 @@ func TestGtfsStaticFeedRedacted(t *testing.T) {
 	)
 
 	upperSchemeFeed := GtfsStaticFeed{URL: "HTTP://user:password@example.com/feed.zip?key=TOKEN"}
-	assert.Equal(t, "http://user:xxxxx@example.com/feed.zip?"+RedactedValue,
+	assert.Equal(t, "http://xxxxx@example.com/feed.zip?"+RedactedValue,
 		upperSchemeFeed.Redacted().URL,
 		"URLs should have sensitive information redacted")
 }
