@@ -1325,11 +1325,19 @@ const tooFewStopTimesProblem = "trip has fewer than two stop times"
 // minStopTimesPerTrip.
 const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
 
-// stopHasCoordinates reports whether s is non-nil and has both Latitude and
-// Longitude set. StoreGtfsData skips stops without coordinates, so references
-// to them cannot satisfy database foreign keys.
+// coordinatesStorable reports whether lat and lon fall within the database
+// CHECK bounds (-90..90 and -180..180). NaN compares false against every
+// bound and Inf falls outside both ranges.
+func coordinatesStorable(lat, lon float64) bool {
+	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}
+
+// stopHasCoordinates reports whether s is non-nil and has storable Latitude
+// and Longitude values. StoreGtfsData skips stops without valid coordinates,
+// so references to them cannot satisfy database foreign keys.
 func stopHasCoordinates(s *gtfs.Stop) bool {
-	return s != nil && s.Latitude != nil && s.Longitude != nil
+	return s != nil && s.Latitude != nil && s.Longitude != nil &&
+		coordinatesStorable(*s.Latitude, *s.Longitude)
 }
 
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,
