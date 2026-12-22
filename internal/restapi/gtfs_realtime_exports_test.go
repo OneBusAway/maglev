@@ -8,6 +8,7 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 )
 
@@ -64,8 +65,9 @@ func TestGtfsRealtimeExports_QueryParameters(t *testing.T) {
 		{"epoch milliseconds time", "&time=1792287624289", http.StatusOK},
 		{"legacy time format", "&time=2026-10-18_10-00-00", http.StatusOK},
 		{"unparseable time", "&time=abc", http.StatusBadRequest},
-		{"routeFilterId is ignored", "&routeFilterId=x", http.StatusOK},
-		{"removeAgencyIds is ignored", "&removeAgencyIds=false", http.StatusOK},
+		{"removeAgencyIds=true matches default", "&removeAgencyIds=true", http.StatusOK},
+		{"invalid removeAgencyIds", "&removeAgencyIds=maybe", http.StatusBadRequest},
+		{"invalid routeFilterId", "&routeFilterId=%09", http.StatusBadRequest},
 	}
 	for _, path := range gtfsRealtimeExportPaths {
 		_, plain := getRaw(t, api, exportURL(path, testdata.Raba.ID+".pb"), nil)
@@ -122,4 +124,116 @@ func TestGtfsRealtimeExports_GzipKeepsTheETag(t *testing.T) {
 			assert.Equal(t, http.StatusNotModified, notModified.StatusCode)
 		})
 	}
+}
+
+func newRouteFilterExportsTestAPI(t *testing.T) *RestAPI {
+	t.Helper()
+	v1 := positionedVehicle("V1", 47.1)
+	v1.Trip = &gtfs.Trip{ID: gtfs.TripID{ID: "T1", RouteID: "R1"}}
+	v1.StopID = proto.String("S1")
+	v2 := positionedVehicle("V2", 47.2)
+	v2.Trip = &gtfs.Trip{ID: gtfs.TripID{ID: "T2", RouteID: "R2"}}
+
+	t1 := predictedTrip("T1", "S1")
+	t1.ID.RouteID = "R1"
+	t1.Vehicle = &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: "V1"}}
+	t2 := predictedTrip("T2", "S2")
+	t2.ID.RouteID = "R2"
+
+	a1 := rabaAlert("A1", "Detour on R1")
+	a1.InformedEntities = []gtfs.AlertInformedEntity{{AgencyID: proto.String(testdata.Raba.ID), RouteID: proto.String("R1"), StopID: proto.String("S1")}}
+	a2 := rabaAlert("A2", "Detour on R2")
+	a2.InformedEntities = []gtfs.AlertInformedEntity{{AgencyID: proto.String(testdata.Raba.ID), RouteID: proto.String("R2")}}
+
+	api := newAlertsTestAPI(t, a1, a2)
+	api.GtfsManager.MockSetAgencyVehicles("_test", testdata.Raba.ID, []gtfs.Vehicle{v1, v2})
+	api.GtfsManager.MockSetAgencyTripUpdates("_test", testdata.Raba.ID, []gtfs.Trip{t1, t2})
+	return api
+}
+
+func TestGtfsRealtimeExports_RouteFilterId(t *testing.T) {
+	api := newRouteFilterExportsTestAPI(t)
+	tests := []struct {
+		name      string
+		query     string
+		wantCount int
+	}{
+		{"route ID matches", "&routeFilterId=R1", 1},
+		{"agency-prefixed route ID does not match, as in Java", "&routeFilterId=" + testdata.Raba.ID + "_R1", 0},
+		{"unknown route ID returns empty feed", "&routeFilterId=R999", 0},
+	}
+
+	for _, path := range gtfsRealtimeExportPaths {
+		for _, tt := range tests {
+			t.Run(path+" "+tt.name, func(t *testing.T) {
+				resp, body := getRaw(t, api, exportURL(path, testdata.Raba.ID+".pb")+tt.query, nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				feed := decodeFeed(t, body)
+				assert.Len(t, feed.GetEntity(), tt.wantCount)
+			})
+		}
+	}
+}
+
+// Many feeds leave route_id out of trip descriptors. Java takes the route
+// from the static trip, so a filter still finds those trips.
+func TestGtfsRealtimeExports_RouteFilterIdUsesStaticTripRoute(t *testing.T) {
+	const tripID, routeID = "dcd9e9b6-e261-4020-87f7-b65bf6b34e87", "151"
+	vehicle := positionedVehicle("V1", 47.1)
+	vehicle.Trip = &gtfs.Trip{ID: gtfs.TripID{ID: tripID}}
+	api := newAlertsTestAPI(t)
+	api.GtfsManager.MockSetAgencyVehicles("_test", testdata.Raba.ID, []gtfs.Vehicle{vehicle})
+	api.GtfsManager.MockSetAgencyTripUpdates("_test", testdata.Raba.ID, []gtfs.Trip{predictedTrip(tripID, "S1")})
+
+	for _, path := range []string{
+		"/api/gtfs_realtime/vehicle-positions-for-agency/",
+		"/api/gtfs_realtime/trip-updates-for-agency/",
+	} {
+		t.Run(path, func(t *testing.T) {
+			resp, body := getRaw(t, api, exportURL(path, testdata.Raba.ID+".pb")+"&routeFilterId="+routeID, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Len(t, decodeFeed(t, body).GetEntity(), 1)
+		})
+	}
+}
+
+func TestGtfsRealtimeExports_RemoveAgencyIds(t *testing.T) {
+	api := newRouteFilterExportsTestAPI(t)
+	prefix := testdata.Raba.ID + "_"
+
+	t.Run("vehicle positions removeAgencyIds=false prefixes IDs", func(t *testing.T) {
+		resp, body := getRaw(t, api, exportURL("/api/gtfs_realtime/vehicle-positions-for-agency/", testdata.Raba.ID+".pb")+"&routeFilterId=R1&removeAgencyIds=false", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		feed := decodeFeed(t, body)
+		require.Len(t, feed.GetEntity(), 1)
+		v := feed.GetEntity()[0].GetVehicle()
+		assert.Equal(t, prefix+"V1", v.GetVehicle().GetId())
+		assert.Equal(t, prefix+"S1", v.GetStopId())
+		assert.Equal(t, prefix+"T1", v.GetTrip().GetTripId())
+		assert.Equal(t, prefix+"R1", v.GetTrip().GetRouteId())
+	})
+
+	t.Run("trip updates removeAgencyIds=false prefixes IDs", func(t *testing.T) {
+		resp, body := getRaw(t, api, exportURL("/api/gtfs_realtime/trip-updates-for-agency/", testdata.Raba.ID+".pb")+"&routeFilterId=R1&removeAgencyIds=false", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		feed := decodeFeed(t, body)
+		require.Len(t, feed.GetEntity(), 1)
+		tu := feed.GetEntity()[0].GetTripUpdate()
+		assert.Equal(t, prefix+"T1", tu.GetTrip().GetTripId())
+		assert.Equal(t, prefix+"R1", tu.GetTrip().GetRouteId())
+		assert.Equal(t, prefix+"V1", tu.GetVehicle().GetId())
+		require.NotEmpty(t, tu.GetStopTimeUpdate())
+		assert.Equal(t, prefix+"S1", tu.GetStopTimeUpdate()[0].GetStopId())
+	})
+
+	t.Run("alerts ignore removeAgencyIds, as in Java", func(t *testing.T) {
+		resp, body := getRaw(t, api, exportURL("/api/gtfs_realtime/alerts-for-agency/", testdata.Raba.ID+".pb")+"&routeFilterId=R1&removeAgencyIds=false", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		feed := decodeFeed(t, body)
+		require.Len(t, feed.GetEntity(), 1)
+		ie := feed.GetEntity()[0].GetAlert().GetInformedEntity()
+		require.Len(t, ie, 1)
+		assert.Equal(t, "R1", ie[0].GetRouteId())
+		assert.Equal(t, "S1", ie[0].GetStopId())
+	})
 }

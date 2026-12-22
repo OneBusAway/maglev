@@ -9,6 +9,7 @@ import (
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"google.golang.org/protobuf/proto"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
+	"maglev.onebusaway.org/internal/utils"
 )
 
 const (
@@ -202,4 +203,113 @@ func encodeGtfsRealtimeFeed(feed *gtfsrt.FeedMessage) ([]byte, error) {
 func weakETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return `W/"` + hex.EncodeToString(sum[:etagHashBytes]) + `"`
+}
+
+// applyGtfsRealtimeExportParams keeps the entities on routeFilterId's route
+// and, when removeAgencyIds is false, prefixes their IDs with the agency, as
+// Java's GtfsRealtimeActionSupport does. tripRoutes maps trips whose
+// descriptor has no route_id to their static route.
+func applyGtfsRealtimeExportParams(feed *gtfsrt.FeedMessage, params gtfsRealtimeExportParams, tripRoutes map[string]string) {
+	if params.routeFilterID != "" {
+		filtered := feed.Entity[:0]
+		for _, entity := range feed.Entity {
+			if entityMatchesRoute(entity, params.routeFilterID, tripRoutes) {
+				filtered = append(filtered, entity)
+			}
+		}
+		feed.Entity = filtered
+	}
+	if !params.removeAgencyIDs {
+		for _, entity := range feed.Entity {
+			qualifyFeedEntityIDs(entity, params.agencyID)
+		}
+	}
+}
+
+// entityMatchesRoute compares routeID with the route's GTFS ID, without an
+// agency prefix, as Java does. An alert matches if any informed entity names
+// the route.
+func entityMatchesRoute(entity *gtfsrt.FeedEntity, routeID string, tripRoutes map[string]string) bool {
+	if v := entity.GetVehicle(); v != nil {
+		return tripRouteID(v.GetTrip(), tripRoutes) == routeID
+	}
+	if tu := entity.GetTripUpdate(); tu != nil {
+		return tripRouteID(tu.GetTrip(), tripRoutes) == routeID
+	}
+	for _, ie := range entity.GetAlert().GetInformedEntity() {
+		if ie.GetRouteId() == routeID {
+			return true
+		}
+	}
+	return false
+}
+
+// tripRouteID returns the descriptor's route_id, or else its trip's static
+// route. Java always takes the route from the trip.
+func tripRouteID(trip *gtfsrt.TripDescriptor, tripRoutes map[string]string) string {
+	if routeID := trip.GetRouteId(); routeID != "" {
+		return routeID
+	}
+	return tripRoutes[trip.GetTripId()]
+}
+
+// tripIDsWithoutRoute lists the trips of the feed's vehicles and trip updates
+// whose descriptor has no route_id.
+func tripIDsWithoutRoute(feed *gtfsrt.FeedMessage) []string {
+	var tripIDs []string
+	for _, entity := range feed.Entity {
+		trip := entity.GetVehicle().GetTrip()
+		if trip == nil {
+			trip = entity.GetTripUpdate().GetTrip()
+		}
+		if trip.GetRouteId() == "" && trip.GetTripId() != "" {
+			tripIDs = append(tripIDs, trip.GetTripId())
+		}
+	}
+	return tripIDs
+}
+
+// qualifyFeedEntityIDs prefixes the vehicle, trip, route and stop IDs that
+// Java's normalizeId would otherwise strip. Alerts are left alone, as Java's
+// alert export ignores removeAgencyIds.
+func qualifyFeedEntityIDs(entity *gtfsrt.FeedEntity, agencyID string) {
+	if v := entity.GetVehicle(); v != nil {
+		if v.Vehicle != nil && v.Vehicle.Id != nil {
+			v.Vehicle.Id = proto.String(qualifyGtfsRealtimeID(agencyID, v.Vehicle.GetId()))
+		}
+		if v.StopId != nil {
+			v.StopId = proto.String(qualifyGtfsRealtimeID(agencyID, v.GetStopId()))
+		}
+		qualifyTripDescriptorIDs(v.Trip, agencyID)
+	}
+	if tu := entity.GetTripUpdate(); tu != nil {
+		qualifyTripDescriptorIDs(tu.Trip, agencyID)
+		if tu.Vehicle != nil && tu.Vehicle.Id != nil {
+			tu.Vehicle.Id = proto.String(qualifyGtfsRealtimeID(agencyID, tu.Vehicle.GetId()))
+		}
+		for _, stu := range tu.StopTimeUpdate {
+			if stu.StopId != nil {
+				stu.StopId = proto.String(qualifyGtfsRealtimeID(agencyID, stu.GetStopId()))
+			}
+		}
+	}
+}
+
+func qualifyTripDescriptorIDs(trip *gtfsrt.TripDescriptor, agencyID string) {
+	if trip == nil {
+		return
+	}
+	if trip.TripId != nil {
+		trip.TripId = proto.String(qualifyGtfsRealtimeID(agencyID, trip.GetTripId()))
+	}
+	if trip.RouteId != nil {
+		trip.RouteId = proto.String(qualifyGtfsRealtimeID(agencyID, trip.GetRouteId()))
+	}
+}
+
+func qualifyGtfsRealtimeID(agencyID, id string) string {
+	if id == "" {
+		return id
+	}
+	return utils.FormCombinedID(agencyID, id)
 }
