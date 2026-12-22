@@ -60,15 +60,15 @@ check_pprof() {
     return 0
 }
 
-# Find maglev process
+# Find maglev process. Callers capture stdout, so log to stderr.
 find_maglev_pid() {
     local pid
     pid=$(pgrep -f "bin/maglev" 2>/dev/null || pgrep -f "./maglev" 2>/dev/null || echo "")
     if [ -z "$pid" ]; then
-        log_warn "Could not find maglev process - RSS monitoring disabled"
+        log_warn "Could not find maglev process - RSS monitoring disabled" >&2
         echo ""
     else
-        log_info "Found maglev process: PID $pid"
+        log_info "Found maglev process: PID $pid" >&2
         echo "$pid"
     fi
 }
