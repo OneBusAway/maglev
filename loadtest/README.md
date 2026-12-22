@@ -3,7 +3,7 @@
 This directory contains a `k6` load testing harness designed to put the Maglev server under realistic concurrent load. This is a prerequisite for profiling and optimization work (SQLite query latency, RWMutex contention, and GC pressure, e.g.).
 
 ## Requirements
-- [k6](https://k6.io/docs/getting-started/installation/) installed on your machine (`brew install k6`, e.g.).
+- [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/) installed on your machine (`brew install k6`, e.g.).
 - Maglev server running locally with test data populated.
 
 ## Running the Load Test
@@ -31,6 +31,8 @@ go tool pprof http://localhost:6060/debug/pprof/heap
 ```
 
 ### Mutex Contention
+The profile is empty unless the server was started with `MAGLEV_PROFILE_MUTEX=1` as well as `MAGLEV_ENABLE_PPROF=1`.
+
 ```bash
 go tool pprof http://localhost:6060/debug/pprof/mutex
 ```
@@ -59,7 +61,7 @@ Run the perftest-tagged hot-swap memory test:
 ./scripts/download-perf-data.sh
 
 # Run the hot-swap memory test
-go test -tags=perftest -v -run TestReloadMemory_LargeAgency ./internal/gtfs/
+go test -tags="perftest sqlite_fts5 sqlite_math_functions" -v -run TestReloadMemory_LargeAgency ./internal/gtfs/
 ```
 
 This will output:
@@ -259,7 +261,7 @@ Based on the TriMet results:
 ./scripts/download-perf-data.sh
 
 # 2. Run the memory test
-go test -tags=perftest -v -timeout 20m \
+go test -tags="perftest sqlite_fts5 sqlite_math_functions" -v -timeout 20m \
     -run TestReloadMemory_LargeAgency ./internal/gtfs/
 
 # 3. For live server testing
