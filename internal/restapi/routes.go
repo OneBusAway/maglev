@@ -72,8 +72,9 @@ func (api *RestAPI) SetRoutes(mux *http.ServeMux) {
 	// Health check endpoint - no authentication required
 	mux.HandleFunc("GET /healthz", api.healthHandler)
 
-	// --- Metadata Endpoint (Special v2 exception) ---
+	// --- Maglev v2 endpoints, which the OneBusAway API does not define ---
 	mux.Handle("GET /api/v2/metadata.json", CacheControlMiddleware(models.CacheDurationShort, rateLimitAndValidateAPIKey(api, api.metadataHandler)))
+	mux.Handle("GET /api/v2/transfers-for-stop/{id}", CacheControlMiddleware(models.CacheDurationLong, rateLimitAndValidateAPIKey(api, etagStatic(api, api.transfersForStopHandler))))
 
 	// --- Routes without ID validation ---
 	// Static endpoints: long cache + static ETag
