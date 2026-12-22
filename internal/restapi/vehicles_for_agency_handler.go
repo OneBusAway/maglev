@@ -135,6 +135,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	routeRefs := make(map[string]models.Route)
 	tripRefs := make(map[string]models.Trip)
 	situations := newSituationCollector()
+	fallback := api.newSituationAgencyFallback()
 
 	// Stops named by each entry's closestStop and nextStop. #1195 requires them in
 	// references.stops, otherwise those IDs point at nothing.
@@ -284,6 +285,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				tripRouteRef{tripID: activeTripID, routeID: activeRouteID},
 				tripRouteRef{tripID: vehicle.Trip.ID.ID, routeID: vehicle.Trip.ID.RouteID},
 				routeByID,
+				fallback,
 			))
 
 			// The vehicle's nominal trip, not activeTripID. BuildVehicleStatus
@@ -299,7 +301,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			// fields describe. Making the two agree means changing what
 			// BuildVehicleStatus does to ActiveTripID, which is beyond this change.
 			api.fillTripStatusFromSharedBuilder(ctx, tripStatus, id, vehicle.Trip.ID.ID, &vehicle,
-				serviceDateTime, referenceTime, freqMap)
+				serviceDateTime, referenceTime, freqMap, fallback)
 
 			statusStopIDs, err := referencedStopIDs(tripStatus, nil)
 			if err != nil {
@@ -358,6 +360,11 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		references.Situations = api.situationReferences(ctx, situations.refs)
 	}
 
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
+
 	// Spec: this endpoint returns all matching vehicles, so limitExceeded is always false.
 	const outOfRange, limitExceeded = false, false
 	response := models.NewListResponseWithRange(vehiclesList, *references, outOfRange, api.Clock, limitExceeded)
@@ -389,8 +396,9 @@ func (api *RestAPI) fillTripStatusFromSharedBuilder(
 	vehicle *gtfs.Vehicle,
 	serviceDate, currentTime time.Time,
 	freqMap map[string][]gtfsdb.Frequency,
+	fallback *situationAgencyFallback,
 ) {
-	built, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+	built, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 	if err != nil || built == nil {
 		logging.ForComponent(ctx, "http_server").Warn("BuildTripStatus failed, leaving tripStatus spec fields unset",
 			"tripID", tripID, "error", err)

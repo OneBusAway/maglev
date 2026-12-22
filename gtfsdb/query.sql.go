@@ -2349,6 +2349,24 @@ func (q *Queries) GetFeedEndDate(ctx context.Context) (interface{}, error) {
 	return feed_end_date, err
 }
 
+const getFirstAgencyID = `-- name: GetFirstAgencyID :one
+SELECT
+    id
+FROM
+    agencies
+ORDER BY
+    id
+LIMIT
+    1
+`
+
+func (q *Queries) GetFirstAgencyID(ctx context.Context) (string, error) {
+	row := q.queryRow(ctx, q.getFirstAgencyIDStmt, getFirstAgencyID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getFirstStopDepartureTimesForTrips = `-- name: GetFirstStopDepartureTimesForTrips :many
 SELECT st.trip_id, st.departure_time
 FROM stop_times st

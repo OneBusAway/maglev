@@ -368,7 +368,7 @@ func TestBuildTripStatus_VehicleWithPosition_FindsStops(t *testing.T) {
 		},
 	})
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -408,7 +408,7 @@ func TestBuildTripStatus_ScheduleDeviation_SetsPredicted(t *testing.T) {
 	api.GtfsManager.MockAddRoute(routeID, agencyID, routeID)
 	api.GtfsManager.MockAddTrip(tripID, agencyID, routeID)
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -435,7 +435,7 @@ func TestBuildTripStatus_NoRealtimeData_SetsScheduled(t *testing.T) {
 	currentTime := serviceDate.Add(8 * time.Hour)
 
 	// No vehicle, no trip updates — purely scheduled
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -514,7 +514,7 @@ func TestBuildTripStatus_ShapeData_ComputesDistanceAlongTrip(t *testing.T) {
 		},
 	})
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -601,7 +601,7 @@ func TestBuildTripStatus_ShapeData_ProjectionFailureFallsBackToScheduled(t *test
 		},
 	})
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -635,7 +635,7 @@ func TestBuildTripStatus_VehicleIDFormat(t *testing.T) {
 	ctx := context.Background()
 
 	currentTime := time.Now()
-	model, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, currentTime, currentTime, nil)
+	model, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, currentTime, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 
 	assert.NoError(t, err)
 	assert.NotEmpty(t, model)
@@ -1031,7 +1031,7 @@ func TestBuildTripStatus_VehicleWithStopID_FindsStops(t *testing.T) {
 		CurrentStatus: &stoppedAt,
 	})
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -1099,7 +1099,7 @@ func TestBuildTripStatus_PreResolvedVehicle(t *testing.T) {
 	arrivalSeconds := utils.EffectiveStopTimeSeconds(stopTimes[0].ArrivalTime, stopTimes[0].DepartureTime)
 	currentTime := serviceDate.Add(time.Duration(arrivalSeconds) * time.Second)
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -1143,7 +1143,7 @@ func TestBuildTripStatus_CanceledTrip(t *testing.T) {
 		},
 	}
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 
@@ -1229,7 +1229,7 @@ func TestBuildTripStatus_CanceledTrip_BlockTripSequence(t *testing.T) {
 		},
 	}
 
-	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	require.Equal(t, "CANCELED", status.Status)
@@ -2512,7 +2512,7 @@ func TestBuildTripStatus_LaterBlockTripUsesBlockStops(t *testing.T) {
 	currentTime := time.Date(2025, 1, 1, 10, 4, 0, 0, time.UTC)
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(currentTime), "block-status.zip", blockStatusFiles())
 
-	status, _, err := api.BuildTripStatus(context.Background(), "blk", "trip-09", nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(context.Background(), "blk", "trip-09", nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 
 	assert.Equal(t, "blk_B", status.NextStop)
@@ -2539,7 +2539,7 @@ func TestBuildTripStatus_TripUpdateWithoutVehicleUsesShiftedBlockStops(t *testin
 		Delay:     &delay,
 	})
 
-	status, _, err := api.BuildTripStatus(context.Background(), "blk", "trip-09", nil, serviceDate, currentTime, nil)
+	status, _, err := api.BuildTripStatus(context.Background(), "blk", "trip-09", nil, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 	require.NoError(t, err)
 
 	assert.Equal(t, 120, status.ScheduleDeviation)
@@ -2567,7 +2567,7 @@ func TestBuildTripStatus_DynamicTripWithoutPositionKeepsOwnStops(t *testing.T) {
 				Trip: &gtfs.Trip{ID: gtfs.TripID{ID: "trip-09", ScheduleRelationship: relationship}},
 			}
 
-			status, _, err := api.BuildTripStatus(context.Background(), "blk", "trip-09", vehicle, serviceDate, currentTime, nil)
+			status, _, err := api.BuildTripStatus(context.Background(), "blk", "trip-09", vehicle, serviceDate, currentTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 			require.NoError(t, err)
 
 			assert.Equal(t, "blk_B", status.NextStop)
@@ -2660,7 +2660,7 @@ func TestBuildTripStatus_VehicleWithRecordUsesScheduleDistance(t *testing.T) {
 				Vehicle:   tt.vehicle,
 			})
 
-			status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, positionTime, nil)
+			status, _, err := api.BuildTripStatus(ctx, agencyID, tripID, nil, serviceDate, positionTime, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 
 			require.NoError(t, err)
 			assert.Positive(t, status.ScheduledDistanceAlongTrip)
@@ -2708,7 +2708,7 @@ func TestBuildTripStatus_ShapelessTripScheduledPosition(t *testing.T) {
 				})
 			}
 
-			status, _, err := api.BuildTripStatus(context.Background(), "other", "other-trip", nil, serviceDate, now, nil)
+			status, _, err := api.BuildTripStatus(context.Background(), "other", "other-trip", nil, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 			require.NoError(t, err)
 
 			// A third of the way from stop-1 (37.7749,-122.4194) to stop-2 (37.7849,-122.4094).
@@ -2749,7 +2749,7 @@ func TestBuildTripStatus_ShapelessTripCrossesAntimeridian(t *testing.T) {
 			} {
 				t.Run(sample.elapsed.String(), func(t *testing.T) {
 					now := departure.Add(sample.elapsed)
-					status, _, err := api.BuildTripStatus(context.Background(), "other", "other-trip", nil, serviceDate, now, nil)
+					status, _, err := api.BuildTripStatus(context.Background(), "other", "other-trip", nil, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 					require.NoError(t, err)
 					assert.InDelta(t, -16.8, status.Position.Lat, 1e-5)
 					assert.InDelta(t, sample.wantLon, status.Position.Lon, 1e-5)

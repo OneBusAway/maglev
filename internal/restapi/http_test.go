@@ -442,3 +442,13 @@ func TestCompressionConfig(t *testing.T) {
 		assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
 	})
 }
+
+// mustFirstAgencyID returns the lowest agency ID in the test database, the
+// situation ID prefix for an alert with no agency on a feed with no agency-ids.
+// It reads the database directly so it doesn't count against wrapped queries.
+func mustFirstAgencyID(t testing.TB, api *RestAPI) string {
+	t.Helper()
+	var id string
+	require.NoError(t, api.GtfsManager.GtfsDB.DB.QueryRow(`SELECT id FROM agencies ORDER BY id LIMIT 1`).Scan(&id))
+	return id
+}

@@ -664,7 +664,7 @@ func TestBuildTripStatus_TripUpdateVehicleWithoutTimestamp(t *testing.T) {
 		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: tripID}, IsEntityInMessage: true},
 	}
 
-	status, _, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, vehicle, serviceDate, now, nil)
+	status, _, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, vehicle, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 
 	require.NoError(t, err)
 	require.NotNil(t, status)
@@ -1908,7 +1908,7 @@ func TestBuildTripStatus_PassedVehicleWithExpiredRecord(t *testing.T) {
 			}
 			api.GtfsManager.MockAddFullTripUpdate(update)
 
-			status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, vehicle, serviceDate, now, nil)
+			status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, vehicle, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStatus, status.Status)
@@ -1952,7 +1952,7 @@ func TestBuildTripStatus_PassedTripUpdateVehicleRequiresFreshRecord(t *testing.T
 			require.NotNil(t, vehicle)
 			require.True(t, isTripUpdateVehicle(vehicle))
 			require.Nil(t, vehicle.Position)
-			status, extras, err := api.BuildTripStatus(t.Context(), "dp-agency", tripID, vehicle, serviceDate, now, nil)
+			status, extras, err := api.BuildTripStatus(t.Context(), "dp-agency", tripID, vehicle, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 			require.NoError(t, err)
 			require.True(t, status.Predicted)
 			require.True(t, extras.record.present)
@@ -1960,7 +1960,7 @@ func TestBuildTripStatus_PassedTripUpdateVehicleRequiresFreshRecord(t *testing.T
 			// The record is expired but its timestamp is still inside the
 			// position vehicle's longer stale window.
 			mockClock.Advance(6 * time.Minute)
-			status, extras, err = api.BuildTripStatus(t.Context(), "dp-agency", tripID, vehicle, serviceDate, mockClock.Now(), nil)
+			status, extras, err = api.BuildTripStatus(t.Context(), "dp-agency", tripID, vehicle, serviceDate, mockClock.Now(), tripStatusShared{fallback: api.newSituationAgencyFallback()})
 
 			require.NoError(t, err)
 			assert.False(t, extras.record.present)
@@ -2028,7 +2028,7 @@ func TestVehicleRecordOwnership_DeviationSamples(t *testing.T) {
 	}
 	for _, id := range []string{tripID, laterID, tripID} {
 		vehicle := &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: id}, Trip: &gtfs.Trip{ID: gtfs.TripID{ID: id}}, Timestamp: &now}
-		status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", id, vehicle, serviceDate, now, nil)
+		status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", id, vehicle, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 		require.NoError(t, err)
 		deviation, propagates := api.deviationForStop(context.Background(), scheduleDeviationFallback{
 			status: status, extras: extras, sampleCache: cache, serviceMidnight: serviceDate,
@@ -2094,7 +2094,7 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 				require.NotNil(t, vehicle)
 				require.Equal(t, "bus", vehicle.ID.ID)
 			}
-			status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, nil, serviceDate, now, nil)
+			status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, nil, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVehicle, extras.record.present)
 			assert.Equal(t, tt.wantVehicle, status.Predicted)
@@ -2136,7 +2136,7 @@ func TestVehicleRecordOwnership_OnePositionVehiclePerBlock(t *testing.T) {
 			api.GtfsManager.MockAddVehicleWithOptions("next-bus", nextID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &gpsTime})
 			ctx := WithSnapshotCache(t.Context(), newSnapshotCache())
 			for _, vehicle := range api.GtfsManager.GetRealTimeVehicles() {
-				status, extras, err := api.BuildTripStatus(ctx, "dp-agency", vehicle.Trip.ID.ID, &vehicle, serviceDate, now, nil)
+				status, extras, err := api.BuildTripStatus(ctx, "dp-agency", vehicle.Trip.ID.ID, &vehicle, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 				require.NoError(t, err)
 				if vehicle.ID.ID == "next-bus" {
 					assert.True(t, extras.record.present)
@@ -2463,7 +2463,7 @@ func TestBuildTripStatus_StalePositionRecordControls(t *testing.T) {
 				}
 				api.GtfsManager.MockAddFullTripUpdate(update)
 			}
-			status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, nil, serviceDate, now, nil)
+			status, extras, err := api.BuildTripStatus(context.Background(), "dp-agency", tripID, nil, serviceDate, now, tripStatusShared{fallback: api.newSituationAgencyFallback()})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStatus, status.Status)
 			assert.Equal(t, tt.wantPhase, status.Phase)

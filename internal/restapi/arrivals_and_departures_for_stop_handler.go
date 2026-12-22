@@ -111,7 +111,7 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	}
 	params.Time = utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
 
-	acc := newArrivalsAccumulator()
+	acc := newArrivalsAccumulator(api.newSituationAgencyFallback())
 	references := models.NewEmptyReferences()
 
 	result, err := api.arrivalsForStop(ctx, stopArrivalsInput{
@@ -136,7 +136,7 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	// the same). Java's entry list is the stop's own alerts plus alerts for
 	// routes serving it — not trip / route+stop / trip+stop refs from arrivals.
 	entrySituations := newSituationCollector()
-	if err := api.addRouteAlertsForStops(ctx, []string{stopCode}, entrySituations); err != nil {
+	if err := api.addRouteAlertsForStops(ctx, []string{stopCode}, entrySituations, acc.fallback); err != nil {
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
 		return
 	}
@@ -169,6 +169,10 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	}
 
 	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID, params.IncludeReferences)
+	if err := acc.fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	response := models.NewArrivalsAndDepartureResponse(result.Arrivals, *references, nearbyStopIDs, topLevelSituationIDs, stopID, api.Clock)
 	api.sendResponse(w, r, response)
 }
@@ -188,7 +192,7 @@ func addNearbyStopRefs(acc *arrivalsAccumulator, bareNearbyStopIDs []string) {
 // When includeReferences is false it returns the entry IDs without touching
 // references, leaving the caller's empty references block intact.
 func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, entrySituations *situationCollector, stopCode, stopAgencyID string, includeReferences bool) []string {
-	entrySituations.add(api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID), api.GtfsManager.FirstStaticAgencyID())
+	entrySituations.addRefs(acc.fallback.refs(ctx, api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID)))
 	if !includeReferences {
 		return situationIDsFromRefs(entrySituations.refs)
 	}
