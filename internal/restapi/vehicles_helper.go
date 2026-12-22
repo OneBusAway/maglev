@@ -11,6 +11,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -173,6 +174,7 @@ func wallClockSinceMidnightNs(t time.Time) int64 {
 // back to nominalTripID on referenceTime's date when there is no block or no
 // better match.
 func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) (string, time.Time) {
+	serviceDay := servicedate.Of(referenceTime)
 	today := utils.CalculateServiceDate(referenceTime)
 	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, nominalTripID)
 	if err != nil || nulls.StringOrEmpty(nominalTrip.BlockID) == "" {
@@ -186,12 +188,14 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 	// Check the current service day, then the previous day for trips whose windows
 	// run past 24:00 (GTFS allows e.g. 25:30:00). A trip belonging to the previous
 	// service day is matched against referenceTime offset by +24h.
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, referenceTime, sinceMidnightNs); ok {
+	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, sinceMidnightNs); ok {
 		return tripID, today
 	}
-	prevDay := referenceTime.AddDate(0, 0, -1)
+	// Step back by calendar date: subtracting a day from referenceTime can land in
+	// a skipped midnight hour, which Go moves to the day before.
+	prevDay := serviceDay.AddDays(-1)
 	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, prevDay, sinceMidnightNs+int64(24*time.Hour)); ok {
-		return tripID, utils.CalculateServiceDate(prevDay)
+		return tripID, prevDay.Midnight(referenceTime.Location())
 	}
 
 	return nominalTripID, today
@@ -199,8 +203,8 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 
 // activeTripInBlockAt returns the block trip whose scheduled window contains
 // sinceMidnightNs on serviceDay's active services, if any.
-func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay time.Time, sinceMidnightNs int64) (string, bool) {
-	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.Format("20060102"))
+func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay servicedate.Date, sinceMidnightNs int64) (string, bool) {
+	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 	if err != nil || len(serviceIDs) == 0 {
 		return "", false
 	}

@@ -26,6 +26,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -1792,32 +1793,51 @@ func TestVehiclesForAgencyHandler_ReferencesAgenciesOfSharedStopRoutes(t *testin
 
 // TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate checks
 // that a vehicle on a trip from the previous service day, still running after
-// midnight, reports that day's service date and its block trip sequence. The
-// weekday-only service has no trips on Saturday, so today's date gives -1.
+// midnight, reports that day's service date, block trip sequence and next stop.
+// Each service has no trips on the current day, so today's date gives -1.
 func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *testing.T) {
-	files := basicTripsForRouteFiles()
-	files["calendar.txt"] = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
-		"tfr-svc,1,1,1,1,1,0,0,20240101,20991231\n"
-	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
-		tripsForRouteTripID + ",23:55:00,23:55:00," + tripsForRouteStop1ID + ",1\n" +
-		tripsForRouteTripID + ",24:20:00,24:20:00," + tripsForRouteStop2ID + ",2\n"
+	for _, tc := range []struct {
+		name     string
+		timezone string
+		days     string // calendar.txt monday..sunday
+		date     servicedate.Date
+	}{
+		{"weekday service on Saturday", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7)},
+		// Chile's clocks go from 00:00 to 01:00 on 2026-09-06, so that Sunday has no 00:10.
+		{"previous day skips midnight", "America/Santiago", "0,0,0,0,0,0,1", servicedate.New(2026, time.September, 6)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.timezone)
+			require.NoError(t, err)
 
-	// Saturday 00:10, inside the trip's 23:55-24:20 window of Friday's service.
-	now := time.Date(2024, 6, 8, 0, 10, 0, 0, time.UTC)
-	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "past-midnight.zip", files)
-	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+			files := basicTripsForRouteFiles()
+			files["agency.txt"] = "agency_id,agency_name,agency_url,agency_timezone\n" +
+				tripsForRouteAgencyID + ",Test Agency,http://example.com," + tc.timezone + "\n"
+			files["calendar.txt"] = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+				"tfr-svc," + tc.days + ",20240101,20991231\n"
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				tripsForRouteTripID + ",23:55:00,23:55:00," + tripsForRouteStop1ID + ",1\n" +
+				tripsForRouteTripID + ",24:20:00,24:20:00," + tripsForRouteStop2ID + ",2\n"
 
-	const vehicleID = "v_past_midnight"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, tripsForRouteTripID, tripsForRouteRouteID, gtfs.MockVehicleOptions{})
+			// 00:10 the next day, inside the trip's 23:55-24:20 window.
+			now := tc.date.AddDays(1).Midnight(loc).Add(10 * time.Minute)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "past-midnight.zip", files)
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
-	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(tripsForRouteAgencyID))
-	entry := findVehicleStatusByID(model.Data.List, vehicleID)
-	require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
-	require.NotNil(t, entry.TripStatus)
+			const vehicleID = "v_past_midnight"
+			api.GtfsManager.MockAddVehicleWithOptions(vehicleID, tripsForRouteTripID, tripsForRouteRouteID, gtfs.MockVehicleOptions{})
 
-	friday := time.Date(2024, 6, 7, 0, 0, 0, 0, time.UTC)
-	assert.Equal(t, friday.UnixMilli(), entry.TripStatus.ServiceDate.UnixMilli(),
-		"the trip belongs to Friday's service, so serviceDate must be Friday")
-	assert.Equal(t, 0, entry.TripStatus.BlockTripSequence,
-		"the block trip sequence must be looked up on Friday's services")
+			_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(tripsForRouteAgencyID))
+			entry := findVehicleStatusByID(model.Data.List, vehicleID)
+			require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
+			require.NotNil(t, entry.TripStatus)
+
+			assert.Equal(t, tc.date.Midnight(loc).UnixMilli(), entry.TripStatus.ServiceDate.UnixMilli(),
+				"serviceDate must be the day the trip started")
+			assert.Equal(t, 0, entry.TripStatus.BlockTripSequence,
+				"the block trip sequence must be looked up on the previous day's services")
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop2ID), entry.TripStatus.NextStop)
+			assert.Equal(t, 600, entry.TripStatus.NextStopTimeOffset)
+		})
+	}
 }
