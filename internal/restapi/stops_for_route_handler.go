@@ -362,10 +362,14 @@ func buildStopGroup(ctx context.Context, api *RestAPI, agencyID string, group di
 }
 
 // countHeadsigns counts how many of a direction's trips carry each headsign.
+// Trips without one are skipped, like Java (StopSequenceCollectionServiceImpl
+// .constructCollections), so they can't leave the direction without a name.
 func countHeadsigns(trips []gtfsdb.Trip) map[string]int {
 	headsignCounts := make(map[string]int)
 	for _, trip := range trips {
-		headsignCounts[nulls.StringOrEmpty(trip.TripHeadsign)]++
+		if headsign := nulls.StringOrEmpty(trip.TripHeadsign); headsign != "" {
+			headsignCounts[headsign]++
+		}
 	}
 	return headsignCounts
 }

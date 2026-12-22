@@ -413,6 +413,24 @@ func TestStopsForRouteNullDirectionID(t *testing.T) {
 		"the group must contain every stop served across all trips")
 }
 
+// TestStopsForRouteNameSkipsEmptyHeadsigns checks that trips without a headsign
+// don't leave their direction unnamed. In direction 0 of this RABA route, six
+// trips have no headsign and one has "Northbound".
+func TestStopsForRouteNameSkipsEmptyHeadsigns(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[StopsForRouteResponse](t, api, "/api/where/stops-for-route/25_6446.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	require.Len(t, model.Data.Entry.StopGroupings, 1)
+	groups := model.Data.Entry.StopGroupings[0].StopGroups
+	require.Len(t, groups, 2)
+	assert.Equal(t, "Northbound", groups[0].Name.Name)
+	assert.Equal(t, []string{"Northbound"}, groups[0].Name.Names)
+	assert.Equal(t, "Southbound", groups[1].Name.Name)
+}
+
 func TestDisambiguateGroupNames(t *testing.T) {
 	group := func(id, name string) routeStopGroup {
 		return routeStopGroup{StopGroup: models.StopGroup{ID: id, Name: models.StopGroupName{Name: name, Names: []string{name}}}}
