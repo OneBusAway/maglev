@@ -811,9 +811,6 @@ func warnUnusedStaticFeedFields(feed GtfsStaticFeed) {
 	if len(feed.AgencyIDMappings) > 0 {
 		unused = append(unused, "agency-id-mappings")
 	}
-	if len(feed.Headers) > 0 {
-		unused = append(unused, "headers")
-	}
 	if len(unused) == 0 {
 		return
 	}
