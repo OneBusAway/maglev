@@ -2048,7 +2048,7 @@ func TestGetNextAndPreviousTripIDs_SingleTripBlock(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	next, prev, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	next, prev, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	require.NoError(t, err)
 	assert.Empty(t, next)
 	assert.Empty(t, prev)
@@ -2079,10 +2079,23 @@ func TestGetNextAndPreviousTripIDs_TripNotInBlockOnDate(t *testing.T) {
 	trip, err := queries.GetTrip(ctx, tripID)
 	require.NoError(t, err)
 
-	next, prev, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	next, prev, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	require.NoError(t, err)
 	assert.Empty(t, next)
 	assert.Empty(t, prev)
+}
+
+func TestGetNextAndPreviousTripIDs_BlocklessTripRunsNoQueries(t *testing.T) {
+	api := createTestApi(t)
+	counter := swapInQueryCounter(t, api)
+	trip := gtfsdb.Trip{ID: benchTripManyStops}
+
+	next, prev, err := api.GetNextAndPreviousTripIDs(t.Context(), &trip, "25", arrivalsTestClock)
+
+	require.NoError(t, err)
+	assert.Empty(t, next)
+	assert.Empty(t, prev)
+	assert.Zero(t, counter.count.Load())
 }
 
 func makeTestTrip(id string, directionID sql.NullInt64) gtfsdb.Trip {
