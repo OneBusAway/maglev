@@ -161,6 +161,11 @@ func exportStopTimeUpdate(update gtfs.StopTimeUpdate) *gtfsrt.TripUpdate_StopTim
 	if update.ScheduleRelationship != gtfsrt.TripUpdate_StopTimeUpdate_SCHEDULED {
 		exported.ScheduleRelationship = update.ScheduleRelationship.Enum()
 	}
+	if update.AssignedStopID != nil {
+		exported.StopTimeProperties = &gtfsrt.TripUpdate_StopTimeUpdate_StopTimeProperties{
+			AssignedStopId: update.AssignedStopID,
+		}
+	}
 	return exported
 }
 
