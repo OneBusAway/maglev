@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o maglev ./cmd/api
 
 # Runtime stage
-FROM alpine:3.24
+FROM alpine:3.25
 
 ARG GIT_COMMIT=unknown
 ARG VERSION=dev
