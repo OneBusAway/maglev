@@ -121,6 +121,62 @@ func TestMetadataHandler_StaticGtfsHashStripsTidyMarker(t *testing.T) {
 	assert.Equal(t, "abc123", body["staticGtfsHash"])
 }
 
+func TestMetadataHandler_FeedInfo(t *testing.T) {
+	api := createTestApi(t)
+
+	resp, body := callAPIHandler[MetadataResponse](t, api, "/api/v2/metadata.json?key=TEST")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []FeedInfoMetadata{{
+		FeedID:        "",
+		PublisherName: "Arcadis, Inc.",
+		PublisherURL:  "http://arcadis.com/",
+		Lang:          "en",
+		StartDate:     "20250101",
+		EndDate:       "20251231",
+		Version:       "20250421",
+		ContactEmail:  "otpdtsupport@arcadis.com",
+	}}, body.FeedInfo)
+}
+
+func TestMetadataHandler_NoFeedInfoIsAnEmptyList(t *testing.T) {
+	api := &RestAPI{
+		Application: &app.Application{
+			GtfsManager: newTestManagerNoData(t),
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/metadata.json", nil)
+	rr := httptest.NewRecorder()
+	api.metadataHandler(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	assert.Equal(t, []any{}, body["feedInfo"])
+}
+
+func TestMetadataHandler_FeedInfoQueryFails(t *testing.T) {
+	manager := newTestManagerNoData(t)
+	_, err := manager.GtfsDB.DB.Exec("DROP TABLE feed_info")
+	require.NoError(t, err)
+	api := &RestAPI{
+		Application: &app.Application{
+			GtfsManager: manager,
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/metadata.json", nil)
+	rr := httptest.NewRecorder()
+	api.metadataHandler(rr, req)
+
+	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	assert.Equal(t, "unavailable", body["status"])
+	assert.Equal(t, "reading feed info failed", body["detail"])
+}
+
 func TestMetadataHandler_NoImportOmitsHash(t *testing.T) {
 	api := &RestAPI{
 		Application: &app.Application{
