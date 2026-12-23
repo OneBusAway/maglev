@@ -364,6 +364,14 @@ func TestToGtfsConfigData_WarnsAboutIgnoredStaticFeeds(t *testing.T) {
 			},
 		},
 		{
+			name: "headers on the loaded feed do not warn",
+			feeds: []GtfsStaticFeed{{
+				ID:      "metro",
+				URL:     "https://example.com/a.zip",
+				Headers: map[string]string{"Authorization": "Bearer x"},
+			}},
+		},
+		{
 			name: "unused fields on the loaded feed are named",
 			feeds: []GtfsStaticFeed{{
 				ID:               "metro",
@@ -375,7 +383,7 @@ func TestToGtfsConfigData_WarnsAboutIgnoredStaticFeeds(t *testing.T) {
 			wantInLog: []string{
 				"accepted but not applied",
 				"feed=metro",
-				"unused_fields=\"[agency-id-mappings headers]\"",
+				"unused_fields=[agency-id-mappings]",
 			},
 		},
 	}

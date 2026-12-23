@@ -139,6 +139,93 @@ func TestDownloadFeedFileDoesNotForwardAuthHeaderAcrossOrigins(t *testing.T) {
 	assert.Empty(t, <-targetHeader, "static feed credentials must not cross origins")
 }
 
+func TestDownloadFeedFileStaticHeaders(t *testing.T) {
+	tests := []struct {
+		name          string
+		authKey       string
+		authValue     string
+		staticHeaders map[string]string
+		wantHeaders   map[string]string
+	}{
+		{
+			name:          "headers map only authenticates download",
+			staticHeaders: map[string]string{"Authorization": "Bearer map-token", "X-Feed": "metro"},
+			wantHeaders:   map[string]string{"Authorization": "Bearer map-token", "X-Feed": "metro"},
+		},
+		{
+			name:          "merges non-conflicting legacy auth and headers map",
+			authKey:       "X-Api-Key",
+			authValue:     "legacy-secret",
+			staticHeaders: map[string]string{"X-Feed": "metro"},
+			wantHeaders:   map[string]string{"X-Api-Key": "legacy-secret", "X-Feed": "metro"},
+		},
+		{
+			name:          "headers map wins over legacy auth on key conflict",
+			authKey:       "authorization",
+			authValue:     "Bearer legacy-token",
+			staticHeaders: map[string]string{"Authorization": "Bearer map-token"},
+			wantHeaders:   map[string]string{"Authorization": "Bearer map-token"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotHeaders http.Header
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHeaders = r.Header.Clone()
+				_, _ = w.Write([]byte("static-feed-content"))
+			}))
+			defer server.Close()
+
+			config := Config{
+				GtfsURL:               server.URL + "/feed.zip",
+				GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+				StaticAuthHeaderKey:   tt.authKey,
+				StaticAuthHeaderValue: tt.authValue,
+				StaticHeaders:         tt.staticHeaders,
+			}
+
+			feed, err := downloadFeedFile(context.Background(), config)
+			require.NoError(t, err)
+			defer feed.close()
+
+			for key, want := range tt.wantHeaders {
+				assert.Equal(t, want, gotHeaders.Get(key))
+			}
+		})
+	}
+}
+
+func TestDownloadFeedFileDoesNotForwardStaticHeadersAcrossOrigins(t *testing.T) {
+	sourceHeader := make(chan string, 1)
+	targetHeader := make(chan string, 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHeader <- r.Header.Get("X-Feed-Token")
+		_, _ = w.Write([]byte("static-feed-content"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHeader <- r.Header.Get("X-Feed-Token")
+		http.Redirect(w, r, target.URL+"/feed.zip", http.StatusFound)
+	}))
+	defer source.Close()
+
+	config := Config{
+		GtfsURL:       source.URL + "/feed.zip",
+		GTFSDataPath:  filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticHeaders: map[string]string{"X-Feed-Token": "secret-map-token"},
+	}
+
+	feed, err := downloadFeedFile(context.Background(), config)
+	require.NoError(t, err)
+	defer feed.close()
+
+	assert.Equal(t, "secret-map-token", <-sourceHeader)
+	assert.Empty(t, <-targetHeader, "static feed headers must not cross origins")
+}
+
 func TestFeedHashIncludesGTFSTidy(t *testing.T) {
 	assert.Equal(t, "abc", feedHash("abc", Config{}))
 	assert.Equal(t, "abc+gtfstidy", feedHash("abc", Config{EnableGTFSTidy: true}))
