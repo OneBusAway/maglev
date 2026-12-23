@@ -891,13 +891,7 @@ func dedupeSituationRefs(refs []situationRef) []situationRef {
 // The result depends only on the alert and the feed, never on the request, so
 // one alert is published under one ID whichever path reaches it.
 func agencyIDForAlert(alert internalgtfs.FeedAlert, firstStaticAgencyID string) string {
-	if agencyID := internalgtfs.AlertAgencyID(alert.Alert); agencyID != "" {
-		return agencyID
-	}
-	if alert.FeedAgencyID != "" {
-		return alert.FeedAgencyID
-	}
-	return firstStaticAgencyID
+	return internalgtfs.AgencyIDForAlert(alert, firstStaticAgencyID)
 }
 
 // situationCollector deduplicates the alerts referenced by list entries so the

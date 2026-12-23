@@ -2127,9 +2127,8 @@ func TestAlertIndex_NilInformedEntitiesExcludedFromAllBuckets(t *testing.T) {
 
 func TestAlertIndex_CrossFeedDeduplication(t *testing.T) {
 	stopID := "stop1"
-	// The same alert ID appears in two feeds. GetAlertsForStop deduplicates
-	// by alert ID internally, so the caller always receives exactly one entry
-	// regardless of how many feeds contributed the same alert.
+	// With no agency metadata, the same raw alert ID has the same situation ID
+	// in both feeds, so GetAlertsForStop returns one entry.
 	manager := &Manager{
 		realTimeMutex: sync.RWMutex{},
 		feedAlerts: map[string][]gtfs.Alert{
@@ -2147,8 +2146,8 @@ func TestAlertIndex_CrossFeedDeduplication(t *testing.T) {
 func TestAlertIndex_CrossFeedDeduplicationByIDs(t *testing.T) {
 	routeID := "route1"
 	tripID := gtfs.TripID{ID: "trip1"}
-	// The same alert ID appears in two feeds and is reachable through different
-	// buckets. GetAlertsByIDs must still deduplicate by alert ID before returning.
+	// With no agency metadata, the same raw alert ID has the same situation ID
+	// in both feeds and is reachable through different buckets.
 	manager := &Manager{
 		realTimeMutex: sync.RWMutex{},
 		feedAlerts: map[string][]gtfs.Alert{
@@ -2159,8 +2158,90 @@ func TestAlertIndex_CrossFeedDeduplicationByIDs(t *testing.T) {
 	manager.rebuildMergedRealtimeLocked()
 
 	alerts := manager.GetAlertsByIDs(tripID.ID, routeID, "")
-	assert.Len(t, alerts, 1, "GetAlertsByIDs deduplicates by alert ID across feeds")
+	assert.Len(t, alerts, 1, "GetAlertsByIDs deduplicates identical situation IDs across feeds")
 	assert.Equal(t, "alert1", alerts[0].ID)
+}
+
+func TestAlertIndex_DeduplicatesByCombinedSituationID(t *testing.T) {
+	const alertID = "shared-alert"
+
+	routeID := "shared-route"
+	stopID := "shared-stop"
+	tripID := gtfs.TripID{ID: "shared-trip"}
+
+	tests := []struct {
+		name                string
+		firstFeedAgencyID   string
+		secondFeedAgencyID  string
+		firstStaticAgencyID string
+		want                int
+	}{
+		{
+			name:                "different feed agencies retain both alerts",
+			firstFeedAgencyID:   "agency-a",
+			secondFeedAgencyID:  "agency-b",
+			firstStaticAgencyID: "static-agency",
+			want:                2,
+		},
+		{
+			name:                "same feed agency deduplicates the alert",
+			firstFeedAgencyID:   "agency-a",
+			secondFeedAgencyID:  "agency-a",
+			firstStaticAgencyID: "static-agency",
+			want:                1,
+		},
+		{
+			name:                "feeds without agency IDs use the first static agency",
+			firstStaticAgencyID: "static-agency",
+			want:                1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			feeds := []RTFeedConfig{{ID: "feed-0"}, {ID: "feed-1"}}
+			if tt.firstFeedAgencyID != "" {
+				feeds[0].AgencyIDs = []string{tt.firstFeedAgencyID}
+			}
+			if tt.secondFeedAgencyID != "" {
+				feeds[1].AgencyIDs = []string{tt.secondFeedAgencyID}
+			}
+
+			informedEntities := []gtfs.AlertInformedEntity{
+				{StopID: &stopID},
+				{RouteID: &routeID},
+				{TripID: &tripID},
+				{RouteID: &routeID, StopID: &stopID},
+				{TripID: &tripID, StopID: &stopID},
+			}
+
+			manager := &Manager{
+				realTimeMutex: sync.RWMutex{},
+				config:        Config{RTFeeds: feeds},
+				firstAgencyID: tt.firstStaticAgencyID,
+				feedAlerts: map[string][]gtfs.Alert{
+					"feed-0": {{
+						ID:               alertID,
+						InformedEntities: informedEntities,
+					}},
+					"feed-1": {{
+						ID:               alertID,
+						InformedEntities: informedEntities,
+					}},
+				},
+			}
+			manager.rebuildMergedRealtimeLocked()
+
+			assert.Len(t, manager.GetAlertsByIDs(tripID.ID, routeID, ""), tt.want,
+				"GetAlertsByIDs should deduplicate by combined situation ID")
+			assert.Len(t, manager.GetAlertsForStop(stopID, ""), tt.want,
+				"GetAlertsForStop should deduplicate by combined situation ID")
+			assert.Len(t, manager.GetAlertsForRouteStop(routeID, stopID), tt.want,
+				"GetAlertsForRouteStop should deduplicate by combined situation ID")
+			assert.Len(t, manager.GetAlertsForTripStop(tripID.ID, stopID), tt.want,
+				"GetAlertsForTripStop should deduplicate by combined situation ID")
+		})
+	}
 }
 
 // encodeVehicleFeed constructs a GTFS-RT protobuf payload containing
