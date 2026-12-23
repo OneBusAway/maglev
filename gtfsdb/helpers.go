@@ -1693,21 +1693,39 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		return fmt.Errorf("validation failed: no trips found in feed (missing or empty trips.txt)")
 	}
 
-	// Check for service information (Calendar or CalendarDates)
-	hasService := false
+	// Check for service information (Calendar or CalendarDates). plannedServiceIDs
+	// holds the services that plan at least one operating date, and knownServiceIDs
+	// every service the feed defines, so a trip that references a service nothing
+	// plans can be told apart from one that references no calendar row at all.
+	plannedServiceIDs := make(map[string]struct{}, len(data.Services))
+	knownServiceIDs := make(map[string]struct{}, len(data.Services))
+	invertedRows := 0
 	for _, service := range data.Services {
-		// Check for calendar.txt regular service
-		if service.Monday || service.Tuesday || service.Wednesday || service.Thursday || service.Friday || service.Saturday || service.Sunday {
-			hasService = true
-			break
+		knownServiceIDs[service.Id] = struct{}{}
+		// A type-1 exception adds service on its date, whatever the calendar row says.
+		if len(service.AddedDates) > 0 {
+			plannedServiceIDs[service.Id] = struct{}{}
+			continue
 		}
-		// Check for calendar_dates.txt exception service
-		if len(service.AddedDates) > 0 || len(service.RemovedDates) > 0 {
-			hasService = true
-			break
+		// A type-2 exception removes service and adds none, so on its own it is not
+		// service: a feed whose only calendar_dates entry is a removal still needs
+		// usable regular service, or it would replace a working schedule with none.
+		if !service.Monday && !service.Tuesday && !service.Wednesday && !service.Thursday && !service.Friday && !service.Saturday && !service.Sunday {
+			continue
 		}
+		// A row whose end date precedes its start date plans no regular service day,
+		// the same way Java's CalendarServiceDataFactoryImpl gives it none, so it does
+		// not count as service.
+		if service.EndDate.Before(service.StartDate) {
+			invertedRows++
+			continue
+		}
+		plannedServiceIDs[service.Id] = struct{}{}
 	}
-	if !hasService {
+	if len(plannedServiceIDs) == 0 {
+		if invertedRows > 0 {
+			return fmt.Errorf("validation failed: no service calendars or calendar_dates found; %d calendar row(s) have an end date before their start date and plan no service", invertedRows)
+		}
 		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
 	}
 
@@ -1767,6 +1785,35 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 
 		// Keep the trip if it passes all checks
 		validTrips = append(validTrips, trip)
+	}
+
+	// A service can plan dates without any trip using it, so a feed can pass the check
+	// above and still store a schedule where no trip ever runs: the refresh replaces
+	// the stored feed, and nothing recovers the schedule it replaced. Refuse it when
+	// every kept trip that references a service the feed defines points at one that
+	// plans nothing. A trip referencing a service with no calendar row at all is a
+	// different defect and is only logged, so such a feed still imports as before.
+	knownServiceTrips, plannedServiceTrips, unknownServiceTrips := 0, 0, 0
+	for _, trip := range validTrips {
+		if trip.Service == nil {
+			continue
+		}
+		if _, ok := knownServiceIDs[trip.Service.Id]; !ok {
+			unknownServiceTrips++
+			continue
+		}
+		knownServiceTrips++
+		if _, ok := plannedServiceIDs[trip.Service.Id]; ok {
+			plannedServiceTrips++
+		}
+	}
+	if unknownServiceTrips > 0 {
+		logger.Warn("trips reference service ids with no calendar or calendar_dates row",
+			slog.Int("trips", unknownServiceTrips),
+		)
+	}
+	if knownServiceTrips > 0 && plannedServiceTrips == 0 {
+		return fmt.Errorf("validation failed: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", invertedRows, knownServiceTrips)
 	}
 
 	filteredCount := len(data.Trips) - len(validTrips)
