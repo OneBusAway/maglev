@@ -280,6 +280,37 @@ func TestRouteSearchHandlerContextCancellation(t *testing.T) {
 	assert.Equal(t, http.StatusGatewayTimeout, w.Code)
 }
 
+// TestRouteSearchHandlerMultiWordInput verifies that multi-word input matches
+// routes whose name starts with the phrase, like Java's whole-name prefix keys,
+// instead of any route that contains one of the words.
+func TestRouteSearchHandlerMultiWordInput(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		wantRoutes []models.Route
+	}{
+		{"single word is unchanged", "Shasta", []models.Route{testdata.Route17}},
+		{"phrase is a name prefix", "Shasta View", []models.Route{testdata.Route17}},
+		{"phrase prefix ends mid-word", "Shasta View/Shasta Coll", []models.Route{testdata.Route17}},
+		{"separator in input is ignored", "Shasta - View", []models.Route{testdata.Route17}},
+		{"only one word matches", "Shasta Airport", []models.Route{}},
+		{"words match but not at the name start", "Shasta College", []models.Route{}},
+		{"words match in reverse order", "View Shasta", []models.Route{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+
+			resp, model := callAPIHandler[RoutesResponse](t, api, routeSearchURL(url.Values{"input": {tt.input}}))
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tt.wantRoutes, model.Data.List)
+		})
+	}
+}
+
 // TestRouteSearchHandlerOmitsAmbientSituations verifies that matching route alerts
 // leave situation references empty while preserving route results and agencies.
 func TestRouteSearchHandlerOmitsAmbientSituations(t *testing.T) {

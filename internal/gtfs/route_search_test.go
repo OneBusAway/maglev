@@ -84,6 +84,28 @@ func TestBuildRouteSearchQuery(t *testing.T) {
 	}
 }
 
+func TestBuildRoutePhraseQuery(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"SingleWordMatchesBuildRouteSearchQuery", "Airport", `"airport"*`},
+		{"MultipleWordsFormAnchoredPhrase", "Airport Express", `^"airport express"*`},
+		{"SeparatorTokenIsDropped", "Seattle - Tacoma", `^"seattle tacoma"*`},
+		{"PunctuationOnlySecondWordIsSingleWord", "route !", `"route"*`},
+		{"EmbeddedDoubleQuotesEscaped", `the "quick" route`, `^"the ""quick"" route"*`},
+		{"PunctuationOnly", "%", ""},
+		{"Empty", "", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, buildRoutePhraseQuery(tt.input))
+		})
+	}
+}
+
 func TestSearchRoutes_MatchingResults(t *testing.T) {
 	ctx := context.Background()
 	manager, _ := getSharedTestComponents(t)
