@@ -373,6 +373,7 @@ func (manager *Manager) cleanupExpiredVehicles(feedID string) {
 			validVehicles = append(validVehicles, v)
 		}
 	}
+	manager.storeVehicleCarriages(feedID, validVehicles, nil)
 	manager.feedVehicles[feedID] = validVehicles
 }
 
@@ -516,6 +517,10 @@ func dedupeFeedAlerts(src []FeedAlert) []FeedAlert {
 
 // Fetches GTFS-RT data from a URL with per-feed headers.
 func loadRealtimeData(ctx context.Context, source string, headers map[string]string) (*gtfs.Realtime, error) {
+	return loadRealtimeDataWithOptions(ctx, source, headers, &gtfs.ParseRealtimeOptions{})
+}
+
+func loadRealtimeDataWithOptions(ctx context.Context, source string, headers map[string]string, opts *gtfs.ParseRealtimeOptions) (*gtfs.Realtime, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", source, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid GTFS-RT source URL: %w", appconf.RedactURLError(err, source))
@@ -554,7 +559,7 @@ func loadRealtimeData(ctx context.Context, source string, headers map[string]str
 		return nil, fmt.Errorf("GTFS-RT response exceeds size limit of %d bytes", maxBodySize)
 	}
 
-	return gtfs.ParseRealtime(body, &gtfs.ParseRealtimeOptions{})
+	return gtfs.ParseRealtime(body, opts)
 }
 
 // isContextCanceled reports whether an error or its context failed due to
@@ -580,6 +585,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	feedID := feedCfg.ID
 
 	var wg sync.WaitGroup
+	var carriages carriageCapture
 	var tripData, vehicleData, alertData *gtfs.Realtime
 	var tripErr, vehicleErr, alertErr error
 	var alertReceivedAt time.Time
@@ -598,7 +604,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			vehicleData, vehicleErr = loadRealtimeData(ctx, feedCfg.VehiclePositionsURL, feedCfg.Headers)
+			vehicleData, vehicleErr = loadRealtimeDataWithOptions(ctx, feedCfg.VehiclePositionsURL, feedCfg.Headers, &gtfs.ParseRealtimeOptions{Extension: &carriages})
 			logRealtimeFetchError(ctx, logger, "Error loading GTFS-RT vehicle positions data", vehicleErr, feedID, feedCfg.VehiclePositionsURL)
 		}()
 	}
@@ -790,6 +796,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 				}
 			}
 
+			manager.storeVehicleCarriages(feedID, validVehicles, carriages.byReport)
 			manager.feedVehicles[feedID] = validVehicles
 			if manager.feedVehicleAgency == nil {
 				manager.feedVehicleAgency = make(map[string]map[vehicleKey]string)

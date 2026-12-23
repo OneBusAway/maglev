@@ -29,9 +29,11 @@ func newVehiclePositionsFeed(positions internalgtfs.AgencyVehiclePositions) *gtf
 		Entity: make([]*gtfsrt.FeedEntity, 0, len(positions.Vehicles)),
 	}
 	for _, vehicle := range positions.Vehicles {
+		report := exportVehiclePosition(vehicle)
+		report.MultiCarriageDetails = positions.Carriages[vehicle.ID.ID]
 		feed.Entity = append(feed.Entity, &gtfsrt.FeedEntity{
 			Id:      proto.String(vehicle.ID.ID),
-			Vehicle: exportVehiclePosition(vehicle),
+			Vehicle: report,
 		})
 	}
 	return feed

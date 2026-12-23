@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	"github.com/OneBusAway/go-gtfs/extensions"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 )
 
 // vehiclePositionsMaxAge is how old a vehicle's last report may be and still
@@ -18,9 +20,61 @@ type AgencyVehiclePositions struct {
 	// Vehicles have a vehicle ID and a position, reported within
 	// vehiclePositionsMaxAge of the snapshot, one per vehicle ID, sorted by ID.
 	Vehicles []gtfs.Vehicle
+	// Carriages holds read-only carriage reports by selected vehicle ID.
+	Carriages map[string][]*gtfsrt.VehiclePosition_CarriageDetails
 	// Timestamp is the newest data time of the feeds that contributed a
 	// vehicle, or the snapshot's build time when none did.
 	Timestamp time.Time
+}
+
+type vehicleCarriageDetails map[*float32][]*gtfsrt.VehiclePosition_CarriageDetails
+
+// go-gtfs retains the latitude pointer of the original position when it
+// merges vehicle records. Use that pointer to associate details with the
+// exact report chosen, including when the same vehicle appears twice.
+type carriageCapture struct {
+	extensions.NoExtensionImpl
+	byReport vehicleCarriageDetails
+}
+
+func (capture *carriageCapture) UpdateVehicle(vehicle *gtfsrt.VehiclePosition) {
+	position := vehicle.GetPosition()
+	if position == nil || position.Latitude == nil || len(vehicle.GetMultiCarriageDetails()) == 0 {
+		return
+	}
+	if capture.byReport == nil {
+		capture.byReport = make(vehicleCarriageDetails)
+	}
+	capture.byReport[position.Latitude] = vehicle.GetMultiCarriageDetails()
+}
+
+// storeVehicleCarriages retains metadata only for the reports that survived
+// filtering and staleness checks. The caller holds realTimeMutex.
+func (manager *Manager) storeVehicleCarriages(feedID string, vehicles []gtfs.Vehicle, incoming vehicleCarriageDetails) {
+	previous := manager.feedVehicleCarriages[feedID]
+	if len(previous) == 0 && len(incoming) == 0 {
+		return
+	}
+	kept := make(vehicleCarriageDetails)
+	for _, vehicle := range vehicles {
+		if vehicle.Position == nil {
+			continue
+		}
+		report := vehicle.Position.Latitude
+		if details := incoming[report]; len(details) != 0 {
+			kept[report] = details
+		} else if details := previous[report]; len(details) != 0 {
+			kept[report] = details
+		}
+	}
+	if len(kept) == 0 {
+		delete(manager.feedVehicleCarriages, feedID)
+		return
+	}
+	if manager.feedVehicleCarriages == nil {
+		manager.feedVehicleCarriages = make(map[string]vehicleCarriageDetails)
+	}
+	manager.feedVehicleCarriages[feedID] = kept
 }
 
 // VehiclePositionsForAgency returns the current snapshot's vehicle positions
@@ -43,6 +97,7 @@ func (manager *Manager) VehiclePositionsForAgency(agencyID string) AgencyVehicle
 // two reports of the same vehicle and to date the feed.
 type exportCandidate struct {
 	vehicle    gtfs.Vehicle
+	carriages  []*gtfsrt.VehiclePosition_CarriageDetails
 	reportedAt time.Time
 	feedRank   int
 	dataTime   time.Time
@@ -67,6 +122,7 @@ func (manager *Manager) buildVehiclePositionsByAgency(feedIDs []string, builtAt 
 			}
 			candidate := exportCandidate{
 				vehicle:    vehicle,
+				carriages:  manager.feedVehicleCarriages[feedID][vehicle.Position.Latitude],
 				reportedAt: reportedAt,
 				feedRank:   feedRanks[feedID],
 				dataTime:   manager.feedVehicleDataTime[feedID],
@@ -153,6 +209,12 @@ func assembleAgencyVehiclePositions(candidates map[string]exportCandidate, built
 	positions := AgencyVehiclePositions{Vehicles: make([]gtfs.Vehicle, 0, len(candidates))}
 	for _, candidate := range candidates {
 		positions.Vehicles = append(positions.Vehicles, candidate.vehicle)
+		if len(candidate.carriages) != 0 {
+			if positions.Carriages == nil {
+				positions.Carriages = make(map[string][]*gtfsrt.VehiclePosition_CarriageDetails)
+			}
+			positions.Carriages[candidate.vehicle.ID.ID] = candidate.carriages
+		}
 		if candidate.dataTime.After(positions.Timestamp) {
 			positions.Timestamp = candidate.dataTime
 		}
