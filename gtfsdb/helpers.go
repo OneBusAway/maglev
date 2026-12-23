@@ -592,8 +592,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to read stop times: %w", err)
 	}
 
-	// Collect frequency entries from all trips
+	// Collect frequency entries from all trips. The frequencies table rejects a
+	// row whose headway is not positive, whose exact_times is not 0 or 1, or whose
+	// start is not before its end, and the insert is INSERT OR IGNORE, so such a
+	// row would otherwise disappear without a trace.
 	var allFrequencyParams []CreateFrequencyParams
+	skippedFrequencies := 0
 	for _, t := range data.Static.Trips {
 		for _, f := range t.Frequencies {
 			params := CreateFrequencyParams{
@@ -603,8 +607,29 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 				HeadwaySecs: int64(f.Headway.Seconds()),
 				ExactTimes:  int64(f.ExactTimes),
 			}
+			if reason := unstorableFrequencyReason(params); reason != "" {
+				skippedFrequencies++
+				if skippedFrequencies <= maxLoggedSkippedFrequencies {
+					logger.Warn("skipping a frequency row the frequencies table cannot store",
+						slog.String("trip_id", params.TripID),
+						slog.Int64("start_time", params.StartTime),
+						slog.Int64("end_time", params.EndTime),
+						slog.Int64("headway_secs", params.HeadwaySecs),
+						slog.Int64("exact_times", params.ExactTimes),
+						slog.String("reason", reason))
+				}
+				continue
+			}
 			allFrequencyParams = append(allFrequencyParams, params)
 		}
+	}
+	if skippedFrequencies > 0 {
+		logging.LogOperation(logger, "frequencies_skipped",
+			slog.Int("count", skippedFrequencies))
+		// LogOperation writes at debug level, so the count is also reported at
+		// warning level where a default configuration keeps it.
+		logger.Warn("skipped frequency rows the frequencies table cannot store",
+			slog.Int("count", skippedFrequencies))
 	}
 	if len(allFrequencyParams) > 0 {
 		if err := c.bulkInsertFrequencies(ctx, slices.Values(allFrequencyParams), tx); err != nil {
@@ -1076,6 +1101,25 @@ var frequencyInsert = batchInsert[CreateFrequencyParams]{
 	},
 	progressInterval: 5_000,
 	insertPrefix:     "INSERT OR IGNORE INTO",
+}
+
+// maxLoggedSkippedFrequencies bounds the per-row warnings for frequency rows the
+// frequencies table cannot store; the summary log always carries the full count.
+const maxLoggedSkippedFrequencies = 10
+
+// unstorableFrequencyReason reports why the frequencies table would reject a row,
+// so the import can say which rows it is dropping instead of letting INSERT OR
+// IGNORE discard them silently. It mirrors the CHECK constraints in schema.sql.
+func unstorableFrequencyReason(p CreateFrequencyParams) string {
+	switch {
+	case p.HeadwaySecs <= 0:
+		return "headway_secs must be positive"
+	case p.ExactTimes != 0 && p.ExactTimes != 1:
+		return "exact_times must be 0 or 1"
+	case p.StartTime >= p.EndTime:
+		return "start_time must be before end_time"
+	}
+	return ""
 }
 
 // bulkInsertFrequencies inserts frequencies in the order they arrive, holding
