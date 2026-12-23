@@ -58,6 +58,33 @@ func TestTripUpdatesForAgencyHandler(t *testing.T) {
 	assert.Equal(t, "S1", feed.GetEntity()[0].GetTripUpdate().GetStopTimeUpdate()[0].GetStopId())
 }
 
+func TestTripUpdatesForAgencyHandler_PredictionTimestamp(t *testing.T) {
+	measured := time.Now().Add(-10 * time.Minute)
+	epoch := time.Unix(0, 0)
+	api := newTripUpdatesTestAPI(t,
+		gtfs.Trip{ID: gtfs.TripID{ID: "measured"}, Timestamp: &measured},
+		gtfs.Trip{ID: gtfs.TripID{ID: "missing"}},
+		gtfs.Trip{ID: gtfs.TripID{ID: "zero"}, Timestamp: &epoch},
+	)
+	published := api.GtfsManager.TripUpdatesForAgency(testdata.Raba.ID).Timestamp.Unix()
+	require.Greater(t, published, measured.Unix())
+
+	resp, body := callAPIHandler[[]byte](t, api, tripUpdatesURL(testdata.Raba.ID, "TEST"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	feed := decodeFeed(t, body)
+	assert.Equal(t, uint64(published), feed.GetHeader().GetTimestamp())
+	got := make(map[string]uint64, len(feed.GetEntity()))
+	for _, entity := range feed.GetEntity() {
+		update := entity.GetTripUpdate()
+		got[update.GetTrip().GetTripId()] = update.GetTimestamp()
+	}
+	assert.Equal(t, map[string]uint64{
+		"measured": uint64(measured.Unix()),
+		"missing":  uint64(published),
+		"zero":     uint64(published),
+	}, got)
+}
+
 func TestTripUpdatesForAgencyHandler_DistinctTripIdentities(t *testing.T) {
 	type tripFields struct {
 		tripID, date, startTime string
