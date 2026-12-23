@@ -758,7 +758,10 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 		validVehicleTrips = append(validVehicleTrips, trip.ID)
 		tripsMap[trip.ID] = trip
-		shapedTrips = append(shapedTrips, trip)
+
+		if request.IncludeSchedule {
+			shapedTrips = append(shapedTrips, trip)
+		}
 
 		// A trip whose agency has no resolvable timezone is skipped later when
 		// entries are built, so its block and service-day data is never needed.
@@ -776,10 +779,15 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 	}
 
-	shapesMap, err := api.shapePointsForTrips(ctx, shapedTrips)
-	if err != nil {
-		reqLogger.Warn("failed to bulk fetch shapes", "error", err)
-		shapesMap = map[string][]gtfs.ShapePoint{}
+	shapesMap := make(map[string][]gtfs.ShapePoint)
+
+	if request.IncludeSchedule {
+		var err error
+		shapesMap, err = api.shapePointsForTrips(ctx, shapedTrips)
+		if err != nil {
+			reqLogger.Warn("failed to bulk fetch shapes", "error", err)
+			shapesMap = map[string][]gtfs.ShapePoint{}
+		}
 	}
 
 	// Every entry needs its agency's resolver regardless of includeSchedule, and
