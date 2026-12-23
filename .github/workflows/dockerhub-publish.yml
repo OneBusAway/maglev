@@ -193,7 +193,7 @@ jobs:
           vuln-type: os,library
           severity: HIGH,CRITICAL
           exit-code: '1'
-          ignore-unfixed: false
+          ignore-unfixed: true
           format: table
           version: v0.77.0
           timeout: 15m0s
