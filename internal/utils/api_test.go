@@ -1336,6 +1336,13 @@ func TestTruncateComment(t *testing.T) {
 	}
 }
 
+func TestTruncateReportField(t *testing.T) {
+	assert.Equal(t, "1_3521", TruncateReportField("1_3521"))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength)))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength+1)))
+	assert.Equal(t, strings.Repeat("🦁", MaxReportFieldLength), TruncateReportField(strings.Repeat("🦁", MaxReportFieldLength+1)))
+}
+
 func TestParseRequiredFloatParam(t *testing.T) {
 	t.Run("missing key returns error", func(t *testing.T) {
 		params := url.Values{}

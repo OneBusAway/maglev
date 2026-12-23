@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/utils"
 )
 
 func reportProblemWithTripURL(tripID string, params ...url.Values) string {
@@ -180,4 +181,32 @@ func TestReportProblemWithTripNullStorage(t *testing.T) {
 	assert.False(t, latest.Code.Valid, "omitted code should be stored as SQL NULL")
 	assert.False(t, latest.UserComment.Valid, "omitted userComment should be stored as SQL NULL")
 	assert.False(t, latest.UserVehicleNumber.Valid, "omitted userVehicleNumber should be stored as SQL NULL")
+}
+
+func TestReportProblemWithTripTruncatesLongFields(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	tooLong := strings.Repeat("x", utils.MaxReportFieldLength+1)
+	resp, model := callAPIHandler[EmptyResponse](t, api, reportProblemWithTripURL("1_long-fields-trip", url.Values{
+		"serviceDate":       {tooLong},
+		"vehicleId":         {tooLong},
+		"stopId":            {tooLong},
+		"code":              {tooLong},
+		"userVehicleNumber": {tooLong},
+	}))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, http.StatusOK, model.Code)
+
+	reports, err := api.GtfsManager.GtfsDB.Queries.GetProblemReportsByTrip(t.Context(), "long-fields-trip")
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+
+	truncated := tooLong[:utils.MaxReportFieldLength]
+	stored := reports[0]
+	assert.Equal(t, truncated, stored.ServiceDate.String, "serviceDate")
+	assert.Equal(t, truncated, stored.VehicleID.String, "vehicleId")
+	assert.Equal(t, truncated, stored.StopID.String, "stopId")
+	assert.Equal(t, truncated, stored.Code.String, "code")
+	assert.Equal(t, truncated, stored.UserVehicleNumber.String, "userVehicleNumber")
 }
