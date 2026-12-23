@@ -7,7 +7,7 @@ require (
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
-	github.com/mattn/go-sqlite3 v1.14.53
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	github.com/twpayne/go-polyline v1.1.2
