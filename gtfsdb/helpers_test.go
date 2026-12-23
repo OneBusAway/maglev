@@ -1130,3 +1130,41 @@ func TestMigrationClearsImportMetadataFromV2(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, fileHash)
 }
+
+// A restart after the calendar rebuild committed, but before startup finished, must not
+// let the migration record the version before the backfills that finish the upgrade.
+func TestDatabaseMigrationDefersTheSchemaVersionForARestartAfterTheRebuild(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "restart-after-rebuild.db")
+
+	db, err := sql.Open(DriverName, dbPath)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE calendar (
+			id TEXT PRIMARY KEY,
+			monday INTEGER NOT NULL CHECK (monday IN (0, 1)),
+			tuesday INTEGER NOT NULL CHECK (tuesday IN (0, 1)),
+			wednesday INTEGER NOT NULL CHECK (wednesday IN (0, 1)),
+			thursday INTEGER NOT NULL CHECK (thursday IN (0, 1)),
+			friday INTEGER NOT NULL CHECK (friday IN (0, 1)),
+			saturday INTEGER NOT NULL CHECK (saturday IN (0, 1)),
+			sunday INTEGER NOT NULL CHECK (sunday IN (0, 1)),
+			start_date TEXT NOT NULL,
+			end_date TEXT NOT NULL
+		) STRICT;
+		PRAGMA user_version = 2;
+	`)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	var userVersion int
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+	assert.Equal(t, 2, userVersion, "the version waits for the end of startup, not the migration")
+
+	client := &Client{DB: db, Queries: New(db)}
+	require.NoError(t, client.stampSchemaVersionIfBehind(ctx))
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+	assert.Equal(t, schemaVersion, userVersion)
+}

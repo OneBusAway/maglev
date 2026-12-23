@@ -168,6 +168,11 @@ func createDB(config Config) (*sql.DB, error) {
 
 const schemaVersion = 4
 
+// calendarRebuildVersion is the schema version whose release introduced the calendar
+// rebuild. A database that reports it may be part-way through that upgrade, so its
+// version advances only at the end of startup.
+const calendarRebuildVersion = 2
+
 // calendarDateOrderCheck is the constraint the calendar rebuild removes. The
 // rebuild runs in NewClient, after this transaction commits, so the schema
 // version is only stamped here when there is no rebuild left to do.
@@ -270,7 +275,11 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 		// A database that still needs the calendar rebuild keeps its old
 		// version until that rebuild commits, because an older binary refuses
 		// to open a database that reports a version newer than it supports.
-		if !rebuildPending {
+		// A database that already reports the rebuild version is deferred too,
+		// even once the rebuild has committed: startup may have died before its
+		// last step, and this migration would otherwise record the version
+		// before the backfills that finish the upgrade.
+		if !rebuildPending && currentVersion < calendarRebuildVersion {
 			_, err = tx.ExecContext(
 				ctx,
 				fmt.Sprintf("PRAGMA user_version = %d", schemaVersion),

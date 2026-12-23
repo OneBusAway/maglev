@@ -72,6 +72,14 @@ func NewClient(config Config) (*Client, error) {
 		return nil, fmt.Errorf("unable to backfill stop agency index: %w", err)
 	}
 
+	// The version advances last, once every startup step has succeeded. A
+	// database left behind by an interrupted upgrade then still reports the
+	// version an older binary accepts, and the next start finishes the work.
+	if err := client.stampSchemaVersionIfBehind(context.Background()); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("unable to record the schema version: %w", err)
+	}
+
 	return client, nil
 }
 
@@ -242,7 +250,8 @@ func (c *Client) Stats() sql.DBStats {
 // schema.sql cannot reshape an existing table, so a database created by an earlier
 // build keeps the check, and a feed whose calendar.txt holds one inverted row still
 // fails the whole import there. SQLite cannot drop a constraint, so the table is
-// rebuilt without it. Nothing else about the table changes.
+// rebuilt without it. Nothing else about the table changes, and the schema version is
+// not advanced here: NewClient records it once every startup step has succeeded.
 func (c *Client) dropCalendarDateOrderCheck(ctx context.Context) error {
 	var createSQL string
 	err := c.DB.QueryRowContext(ctx,
@@ -255,8 +264,8 @@ func (c *Client) dropCalendarDateOrderCheck(ctx context.Context) error {
 		return fmt.Errorf("failed to inspect calendar schema: %w", err)
 	}
 	if !strings.Contains(createSQL, calendarDateOrderCheck) {
-		// Nothing to rebuild. Stamp the version if the migration deferred it.
-		return c.stampSchemaVersionIfBehind(ctx)
+		// Nothing to rebuild.
+		return nil
 	}
 
 	slog.Default().Info("rebuilding calendar without the date order check")
@@ -315,13 +324,6 @@ func (c *Client) recreateCalendarTableWithoutDateOrderCheck(ctx context.Context)
 	}
 	if _, err := tx.ExecContext(ctx, "ALTER TABLE calendar_rebuild RENAME TO calendar"); err != nil {
 		return fmt.Errorf("failed to rename the replacement calendar table: %w", err)
-	}
-	// The version advances with the rebuild, in the same transaction: a rebuild
-	// that fails must leave the database at the version an older binary can
-	// still open.
-	if _, err := tx.ExecContext(ctx,
-		fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-		return fmt.Errorf("failed to record the schema version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit the calendar rebuild: %w", err)
