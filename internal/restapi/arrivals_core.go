@@ -333,15 +333,19 @@ func serviceDayOffset(reference, d servicedate.Date) int {
 // arrivals missing; window-spillover days are best-effort and only log on error.
 func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput, routeAgencyMap map[string]string, group *timezoneGroup, isPrimaryGroup bool) ([]activeStopTime, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	windowStart, _ := arrivalCandidateWindow(in.QueryTime,
-		max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
-	queryDate := servicedate.Of(in.QueryTime.In(group.location))
-	firstDayOffset := api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode})
-
-	var groupRows []activeStopTime
 	windowStart, windowEnd := arrivalCandidateWindow(in.QueryTime,
 		max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
+	queryDate := servicedate.Of(in.QueryTime.In(group.location))
+
+	var groupRows []activeStopTime
+	// Union of both bounds. The past bound is the feed-aware one: a trip can run
+	// days past its service date, which the window alone cannot show. The future
+	// bound is the window's, which reaches past tomorrow when minutesAfter is
+	// large, but never narrower than tomorrow, which holds a next-day trip that
+	// runs early enough to arrive inside a short window.
 	minDay, maxDay := arrivalDayRange(in.QueryTime, windowStart, windowEnd, group.location)
+	minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode}))
+	maxDay = max(maxDay, 1)
 	for dayOffset := minDay; dayOffset <= maxDay; dayOffset++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -693,10 +697,15 @@ func groupStopsByAgency(stops []gtfsdb.Stop, agencies *stopAgencyIndex, queryTim
 // query-row order within a day.
 func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArrivalsInput, groups []agencyGroup, activeByDate map[string]map[string]bool) ([]batchedActiveStopTime, error) {
 	var allActive []batchedActiveStopTime
-	windowStart, windowEnd := arrivalCandidateWindow(in.QueryTime,
-		max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
 	for _, group := range groups {
-		minDay, maxDay := arrivalDayRange(in.QueryTime, windowStart, windowEnd, group.location)
+		windowStart, windowEnd := arrivalCandidateWindow(group.queryTime,
+			max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
+		queryDate := servicedate.Of(group.queryTime.In(group.location))
+		// Same union as collectGroupWindow: the feed-aware past bound, the
+		// window-derived future bound, never narrower than tomorrow.
+		minDay, maxDay := arrivalDayRange(group.queryTime, windowStart, windowEnd, group.location)
+		minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, group.stopIDs))
+		maxDay = max(maxDay, 1)
 		for dayOffset := minDay; dayOffset <= maxDay; dayOffset++ {
 			if err := api.appendBatchedStopTimesForDay(ctx, group, dayOffset, in, activeByDate, &allActive); err != nil {
 				return nil, err
