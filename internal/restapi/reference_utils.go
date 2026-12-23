@@ -8,13 +8,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/OneBusAway/go-gtfs"
-	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/gtfsdb"
-	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -432,104 +430,6 @@ func agencyReferencesForStops(agencyRows []gtfsdb.GetAgenciesForStopsRow) []mode
 	return utils.MapValues(agenciesMap)
 }
 
-// BuildSituationReferences converts GTFS-RT alerts into situation models,
-// prefixing route, stop, and trip IDs in allAffects with their agency from
-// the database, and emitting Java-parity consequence entries.
-func (api *RestAPI) BuildSituationReferences(ctx context.Context, alerts []internalgtfs.FeedAlert) []models.Situation {
-	agencies := api.loadSituationAgencies(ctx, alerts)
-	situations := make([]models.Situation, 0, len(alerts))
-	for _, alert := range alerts {
-		situations = append(situations, buildSituationReference(alert, agencies))
-	}
-	return situations
-}
-
-// entityFallbackAgency returns the agency an unknown entity ID gets qualified
-// with: the publishing feed's first configured agency, then the entity's own
-// declared agency (a declared difference from Java, see the PR description),
-// then firstStaticAgencyID. Keeping the chain here keeps
-// BuildSituationReferences at its pre-existing cognitive complexity.
-func entityFallbackAgency(alert internalgtfs.FeedAlert, entity gtfs.AlertInformedEntity, firstStaticAgencyID string) string {
-	fallbackAgency := alert.FeedAgencyID
-	if fallbackAgency == "" {
-		fallbackAgency = getStringValue(entity.AgencyID)
-	}
-	if fallbackAgency == "" {
-		fallbackAgency = firstStaticAgencyID
-	}
-	return fallbackAgency
-}
-
-// qualifyEntityID formats an entity identifier with its owning agency ID.
-// If the raw ID is found in the database, that entity agency is used.
-// If the ID is already qualified (e.g. agency_id), it is preserved.
-func qualifyEntityID(id, fallbackAgency string, rawToAgency map[string]string, knownAgencies map[string]struct{}) string {
-	if id == "" {
-		return ""
-	}
-	// 1. If id is directly a raw ID in the database, use that entity agency.
-	if agency, ok := rawToAgency[id]; ok && agency != "" {
-		return utils.FormCombinedID(agency, id)
-	}
-	// 2. If id is split as agency_rawID, check if the agency is known or rawID matches DB.
-	if parts := strings.SplitN(id, "_", 2); len(parts) == 2 {
-		prefixAgency := parts[0]
-		rawID := parts[1]
-		if actualAgency, ok := rawToAgency[rawID]; ok && actualAgency == prefixAgency {
-			return id
-		}
-		if _, ok := knownAgencies[prefixAgency]; ok {
-			return id
-		}
-	}
-	// 3. Fallback to alert/entity agency if available.
-	if fallbackAgency != "" {
-		if strings.HasPrefix(id, fallbackAgency+"_") {
-			return id
-		}
-		return utils.FormCombinedID(fallbackAgency, id)
-	}
-	return id
-}
-
-// extractRawEntityIDs extracts raw route, stop, and trip IDs from an EntitySelector.
-// Java only fills routeId from trip.route_id when trip_id is empty and route_id is not already set.
-func extractRawEntityIDs(entity gtfs.AlertInformedEntity) (routeID, stopID, tripID string) {
-	routeID = getStringValue(entity.RouteID)
-	stopID = getStringValue(entity.StopID)
-	if entity.TripID != nil {
-		tripID = entity.TripID.ID
-		if tripID == "" && routeID == "" && entity.TripID.RouteID != "" {
-			routeID = entity.TripID.RouteID
-		}
-	}
-	return routeID, stopID, tripID
-}
-
-// alertHasEffect reports whether an alert has an effect that warrants a consequence entry.
-// go-gtfs decodes an absent protobuf effect as UNKNOWN_EFFECT (8), not 0.
-// Java GtfsRealtimeAlertLibrary.java:72 adds a consequence whenever an effect is present (including NO_EFFECT).
-func alertHasEffect(effect gtfs.AlertEffect) bool {
-	return effect > 0 && effect != gtfs.UnknownEffect
-}
-
-func getStringValue(ptr *string) string {
-	if ptr == nil {
-		return ""
-	}
-	return *ptr
-}
-
-// mapAlertCauseToReason returns the GTFS-RT cause name (matching Java's
-// ServiceAlertBeanHelper.getCauseAsReason) and falls back to UNKNOWN_CAUSE for
-// values outside the Alert_Cause enum.
-func mapAlertCauseToReason(cause gtfs.AlertCause) string {
-	if name, ok := gtfsrt.Alert_Cause_name[int32(cause)]; ok {
-		return name
-	}
-	return gtfs.UnknownCause.String()
-}
-
 // ShouldIncludeReferences parses the "includeReferences" query parameter from the request.
 // Absent values default to true; empty values are false; invalid values append a field error.
 func ShouldIncludeReferences(r *http.Request, fieldErrors map[string][]string) (bool, map[string][]string) {
@@ -841,125 +741,6 @@ func (api *RestAPI) routeIDsForStops(ctx context.Context, stops []gtfsdb.Stop) (
 	return routeIDsByStop, nil
 }
 
-// Situation references
-//
-// An entry's situationIds and the response's references.situations must use the
-// same ID, or the IDs resolve to nothing. Everything that derives one derives
-// the other, so the two cannot drift apart.
-// situationRef pairs an alert with the situation ID that both list entries and
-// situation references use to refer to it.
-type situationRef struct {
-	ID    string
-	Alert internalgtfs.FeedAlert
-}
-
-// situationRefsFromAlerts drops alerts with no ID and pairs the rest with the
-// situation ID used to refer to them.
-func situationRefsFromAlerts(alerts []internalgtfs.FeedAlert, firstStaticAgencyID string) []situationRef {
-	refs := make([]situationRef, 0, len(alerts))
-	for _, alert := range alerts {
-		if alert.ID == "" {
-			continue
-		}
-		refs = append(refs, situationRef{ID: internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, firstStaticAgencyID)), Alert: alert})
-	}
-	return refs
-}
-
-// dedupeSituationRefs returns the refs with each situation ID kept once, in the
-// order they first appear. Resolving one entry from more than one trip reaches
-// the same alert through each of them.
-func dedupeSituationRefs(refs []situationRef) []situationRef {
-	seen := make(map[string]struct{}, len(refs))
-	unique := make([]situationRef, 0, len(refs))
-	for _, ref := range refs {
-		if _, ok := seen[ref.ID]; ok {
-			continue
-		}
-		seen[ref.ID] = struct{}{}
-		unique = append(unique, ref)
-	}
-	return unique
-}
-
-// agencyIDForAlert returns the agency whose prefix an alert's situation ID
-// carries. It prefers the alert's own informed entity, then the feed's first
-// configured agency, which is what Java's createId uses. For a feed with no
-// agency-ids, Java defaults to the full agency set, so the first static agency
-// is the fallback.
-//
-// The result depends only on the alert and the feed, never on the request, so
-// one alert is published under one ID whichever path reaches it.
-func agencyIDForAlert(alert internalgtfs.FeedAlert, firstStaticAgencyID string) string {
-	if agencyID := internalgtfs.AlertAgencyID(alert.Alert); agencyID != "" {
-		return agencyID
-	}
-	if alert.FeedAgencyID != "" {
-		return alert.FeedAgencyID
-	}
-	return firstStaticAgencyID
-}
-
-// situationCollector deduplicates the alerts referenced by list entries so the
-// response emits one situation reference per distinct situation ID.
-type situationCollector struct {
-	seen map[string]struct{}
-	refs []situationRef
-}
-
-func newSituationCollector() *situationCollector {
-	return &situationCollector{seen: make(map[string]struct{})}
-}
-
-// add records the alerts affecting one trip and returns their situation IDs.
-func (c *situationCollector) add(alerts []internalgtfs.FeedAlert, firstStaticAgencyID string) []string {
-	return c.addRefs(situationRefsFromAlerts(alerts, firstStaticAgencyID))
-}
-
-// addRefs records already-resolved situation references and returns their IDs.
-func (c *situationCollector) addRefs(refs []situationRef) []string {
-	ids := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		ids = append(ids, ref.ID)
-		if _, ok := c.seen[ref.ID]; ok {
-			continue
-		}
-		c.seen[ref.ID] = struct{}{}
-		c.refs = append(c.refs, ref)
-	}
-	return ids
-}
-
-// situationReferences converts collected alerts into situation references,
-// attaching the IDs and alert creation times retained by the collector.
-// BuildSituationReferences emits raw alert IDs and preserves input order one-for-one.
-func (api *RestAPI) situationReferences(ctx context.Context, refs []situationRef) []models.Situation {
-	if len(refs) == 0 {
-		return []models.Situation{}
-	}
-
-	alerts := make([]internalgtfs.FeedAlert, 0, len(refs))
-	for _, ref := range refs {
-		alerts = append(alerts, ref.Alert)
-	}
-
-	reqLogger := logging.ForComponent(ctx, "http_server")
-	situations := api.BuildSituationReferences(ctx, alerts)
-	if len(situations) != len(refs) {
-		// Metadata is paired by position, so a length change in
-		// BuildSituationReferences would silently misattribute it.
-		reqLogger.Error("situation reference count does not match the alerts it was built from", "error",
-			fmt.Errorf("built %d situations from %d alerts", len(situations), len(refs)))
-		return situations
-	}
-
-	for i := range situations {
-		situations[i].ID = refs[i].ID
-		situations[i].CreationTime = models.NewModelTime(refs[i].Alert.CreatedAt)
-	}
-	return situations
-}
-
 func (rb *referenceBuilder) getAgenciesList() []models.AgencyReference {
 	agencies := make([]models.AgencyReference, 0, len(rb.presentAgencies))
 	for _, agency := range rb.presentAgencies {
@@ -978,16 +759,6 @@ func (rb *referenceBuilder) getRoutesList() []models.Route {
 	return routes
 }
 
-// situationIDsFromRefs returns the situation IDs of already-resolved references,
-// so entry IDs are always derived the same way the references are.
-func situationIDsFromRefs(refs []situationRef) []string {
-	ids := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		ids = append(ids, ref.ID)
-	}
-	return ids
-}
-
 // TripSituations returns a trip's situation IDs together with the matching
 // situation references, so an entry's situationIds always resolve.
 func (api *RestAPI) TripSituations(ctx context.Context, tripID string) ([]string, []models.Situation) {
@@ -996,8 +767,8 @@ func (api *RestAPI) TripSituations(ctx context.Context, tripID string) ([]string
 
 // situationsFromRefs splits already-resolved references into the entry IDs and
 // the reference block built from the same lookup.
-func (api *RestAPI) situationsFromRefs(ctx context.Context, refs []situationRef) ([]string, []models.Situation) {
-	return situationIDsFromRefs(refs), api.situationReferences(ctx, refs)
+func (api *RestAPI) situationsFromRefs(ctx context.Context, refs []situation.Ref) ([]string, []models.Situation) {
+	return situation.IDsFromRefs(refs), situation.BuildReferences(ctx, api.GtfsManager, refs)
 }
 
 // tripSituationsFor returns a trip's situations, reusing the references

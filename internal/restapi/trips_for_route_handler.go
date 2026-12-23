@@ -16,6 +16,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -247,7 +248,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	situations := newSituationCollector()
+	situations := situation.NewCollector()
 
 	// Indexed so an entry's route and agency resolve without a per-trip query.
 	// entryTripID can differ from the active trip on interlined blocks, so the
@@ -346,7 +347,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Schedule:     schedule,
 			Status:       status,
 			ServiceDate:  servicedate.OffsetBase(entryServiceDate).UnixMilli(),
-			SituationIds: situations.addRefs(api.tripSituationRefs(ctx, entryTripID, tripsByID, routeAgencyMap)),
+			SituationIds: situations.AddRefs(api.tripSituationRefs(ctx, entryTripID, tripsByID, routeAgencyMap)),
 			TripId:       utils.FormCombinedID(entryAgencyID, entryTripID),
 		}
 		result = append(result, entry)
@@ -430,7 +431,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Schedule:     schedule,
 			Status:       status,
 			ServiceDate:  servicedate.OffsetBase(serviceDate).UnixMilli(),
-			SituationIds: situations.addRefs(api.tripSituationRefs(ctx, baseTripID, tripsByID, routeAgencyMap)),
+			SituationIds: situations.AddRefs(api.tripSituationRefs(ctx, baseTripID, tripsByID, routeAgencyMap)),
 			TripId:       utils.FormCombinedID(agencyID, dupTripID),
 		}
 		result = append(result, entry)
@@ -463,7 +464,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Stops:           stopsReferenced,
 			PreFetchedTrips: fetchedTrips,
 			StopIDMap:       stopIDsMap,
-			Situations:      situations.refs,
+			Situations:      situations.Refs(),
 		})
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
@@ -1261,7 +1262,7 @@ type tripReferenceParams struct {
 	Stops           []gtfsdb.Stop
 	PreFetchedTrips []gtfsdb.Trip
 	StopIDMap       map[string][]string
-	Situations      []situationRef
+	Situations      []situation.Ref
 }
 
 func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenceParams) (models.ReferencesModel, error) {
@@ -1293,7 +1294,7 @@ func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenc
 	references.Agencies = utils.MapValues(sets.agencies)
 	references.Routes = sets.routeList()
 	references.Trips = sets.tripReferenceList(params.IncludeTrip)
-	references.Situations = api.situationReferences(ctx, params.Situations)
+	references.Situations = situation.BuildReferences(ctx, api.GtfsManager, params.Situations)
 	return *references, nil
 }
 
@@ -1305,7 +1306,7 @@ func (api *RestAPI) tripSituationRefs(
 	tripID string,
 	tripsByID map[string]gtfsdb.Trip,
 	routeAgencyMap map[string]string,
-) []situationRef {
+) []situation.Ref {
 	trip, indexed := tripsByID[tripID]
 	if !indexed {
 		return api.situationRefsForTrip(ctx, tripID)
@@ -1319,7 +1320,7 @@ func (api *RestAPI) tripSituationRefs(
 		return api.situationRefsForTrip(ctx, tripID)
 	}
 
-	return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(tripID, trip.RouteID, agencyID), api.GtfsManager.FirstStaticAgencyID())
+	return situation.RefsFromAlerts(api.GtfsManager.GetAlertsByIDs(tripID, trip.RouteID, agencyID), api.GtfsManager.FirstStaticAgencyID())
 }
 
 // tripReferenceSets accumulates the entities a trips-for-route response refers

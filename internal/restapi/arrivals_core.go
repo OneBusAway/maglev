@@ -18,6 +18,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -44,7 +45,7 @@ type arrivalsAccumulator struct {
 	routes      map[string]*gtfsdb.Route
 	stopIDs     map[string]bool
 	statusStops map[string]statusStopReference
-	situations  *situationCollector
+	situations  *situation.Collector
 
 	// deviationSamples lets arrivals on the same block share the deviation
 	// samples the schedule-deviation fallback builds.
@@ -57,7 +58,7 @@ func newArrivalsAccumulator() *arrivalsAccumulator {
 		routes:           make(map[string]*gtfsdb.Route),
 		stopIDs:          make(map[string]bool),
 		statusStops:      make(map[string]statusStopReference),
-		situations:       newSituationCollector(),
+		situations:       situation.NewCollector(),
 		deviationSamples: deviationSampleCache{},
 	}
 }
@@ -581,13 +582,13 @@ func (api *RestAPI) finishArrivalTripStatus(ctx context.Context, arrivals []mode
 // addStopLevelArrivalAlerts records one alert set per searched stop. The
 // collector is the caller's: the location endpoint keeps stop alerts on the
 // entry, apart from the alerts the arrivals themselves carry.
-func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsdb.Stop, agencies *stopAgencyIndex, situations *situationCollector) error {
+func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsdb.Stop, agencies *stopAgencyIndex, situations *situation.Collector) error {
 	for _, stop := range stops {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		agencyID := agencies.agencyIDFor(stop.ID)
-		situations.add(api.GtfsManager.GetAlertsForStop(stop.ID, agencyID), api.GtfsManager.FirstStaticAgencyID())
+		situations.Add(api.GtfsManager.GetAlertsForStop(stop.ID, agencyID), api.GtfsManager.FirstStaticAgencyID())
 	}
 	return nil
 }
@@ -597,7 +598,7 @@ func (api *RestAPI) addStopLevelArrivalAlerts(ctx context.Context, stops []gtfsd
 // separate columns: an agency id can contain an underscore, so the combined
 // agency_code form is not split back apart. Alerts are indexed by the bare
 // route id.
-func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []string, situations *situationCollector) error {
+func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []string, situations *situation.Collector) error {
 	if len(stopCodes) == 0 {
 		return nil
 	}
@@ -614,7 +615,7 @@ func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []stri
 			continue
 		}
 		seen[key] = struct{}{}
-		situations.add(api.GtfsManager.GetAlertsForRoute(row.ID), api.GtfsManager.FirstStaticAgencyID())
+		situations.Add(api.GtfsManager.GetAlertsForRoute(row.ID), api.GtfsManager.FirstStaticAgencyID())
 	}
 	return nil
 }
@@ -1194,7 +1195,7 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 	// routes), matching arrivals-and-departures-for-location.
 	in := pending.input
 	merged := api.appendStopScopedSituationRefs(statusExtras.situations, in.stopTime.TripID, in.route.ID, in.stopCode)
-	arrival.SituationIDs = acc.situations.addRefs(merged)
+	arrival.SituationIDs = acc.situations.AddRefs(merged)
 	return statusExtras
 }
 

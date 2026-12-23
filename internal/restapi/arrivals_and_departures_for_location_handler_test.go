@@ -19,6 +19,7 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/restapi/testdata"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -963,7 +964,7 @@ func TestAddRouteAlertsForStopsSkipsEmptyInput(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	require.NoError(t, api.addRouteAlertsForStops(ctx, nil, newSituationCollector()))
+	require.NoError(t, api.addRouteAlertsForStops(ctx, nil, situation.NewCollector()))
 }
 
 func TestAddRouteAlertsForStopsQueryError(t *testing.T) {
@@ -971,7 +972,7 @@ func TestAddRouteAlertsForStopsQueryError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := api.addRouteAlertsForStops(ctx, []string{testdata.Stop4062.Code}, newSituationCollector())
+	err := api.addRouteAlertsForStops(ctx, []string{testdata.Stop4062.Code}, situation.NewCollector())
 	require.Error(t, err)
 }
 
@@ -1046,10 +1047,10 @@ func TestAddRouteAlertsForStopsKeepsAgencyUnderscore(t *testing.T) {
 		Header: []gtfs.AlertText{{Text: "underscore agency", Language: "en"}},
 	})
 
-	situations := newSituationCollector()
+	situations := situation.NewCollector()
 	require.NoError(t, api.addRouteAlertsForStops(context.Background(), []string{testdata.Stop4062.Code}, situations))
 
-	ids := situationIDsFromRefs(situations.refs)
+	ids := situation.IDsFromRefs(situations.Refs())
 	assert.Contains(t, ids, utils.FormCombinedID(agencyID, alertID))
 	assert.NotContains(t, ids, utils.FormCombinedID("a", alertID))
 }
@@ -1187,7 +1188,7 @@ func TestRetainedAccumulator_UsesOnlyKeptTripStatus(t *testing.T) {
 		NextStop:     "AGENCY_ONE_stop",
 		ActiveTripID: "AGENCY_ONE_active_trip",
 	}}}
-	retained := retainedAccumulator(arrivals, nil, nil, acc, newSituationCollector(), &stopAgencyIndex{})
+	retained := retainedAccumulator(arrivals, nil, nil, acc, situation.NewCollector(), &stopAgencyIndex{})
 
 	assert.Equal(t, map[string][]string{"stop": {"AGENCY_ONE"}}, stopReferenceAgencies(arrivalsReferencesInput{}, retained))
 	assert.Same(t, trip, retained.trips[trip.ID])

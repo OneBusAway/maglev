@@ -18,6 +18,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -28,7 +29,7 @@ import (
 // should handle that case.
 type tripStatusExtras struct {
 	snapshot   *scheduledBlockSnapshot
-	situations []situationRef
+	situations []situation.Ref
 	// deviationResolved reports that status.ScheduleDeviation came from a
 	// TripUpdate inside Java's blockNotActive window, rather than defaulting
 	// to 0.
@@ -198,7 +199,7 @@ func (api *RestAPI) prepareTripStatus(ctx context.Context, input tripStatusInput
 func (api *RestAPI) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*models.TripStatus, *tripStatusExtras, error) {
 	status, extras, input := prepared.status, &prepared.extras, prepared.input
 	extras.situations = api.situationRefsForTrip(ctx, input.tripID)
-	status.SituationIDs = situationIDsFromRefs(extras.situations)
+	status.SituationIDs = situation.IDsFromRefs(extras.situations)
 	extras.tripBlockSequence = api.calculateBlockTripSequence(ctx, input.tripID, input.serviceDate)
 	if extras.tripBlockSequence > 0 {
 		status.BlockTripSequence = extras.tripBlockSequence
@@ -1235,21 +1236,21 @@ func distanceToLineSegment(px, py, x1, y1, x2, y2 float64) (distance, ratio floa
 // appendStopScopedSituationRefs adds route+stop and trip+stop alerts for the
 // arrival's stop onto the trip-scoped base refs. base may be nil. Empty stopCode
 // leaves base unchanged. Index keys are bare GTFS IDs, not FormCombinedID.
-func (api *RestAPI) appendStopScopedSituationRefs(base []situationRef, tripID, routeID, stopCode string) []situationRef {
+func (api *RestAPI) appendStopScopedSituationRefs(base []situation.Ref, tripID, routeID, stopCode string) []situation.Ref {
 	if stopCode == "" {
 		return base
 	}
 	firstAgency := api.GtfsManager.FirstStaticAgencyID()
-	merged := append([]situationRef(nil), base...)
-	merged = append(merged, situationRefsFromAlerts(api.GtfsManager.GetAlertsForRouteStop(routeID, stopCode), firstAgency)...)
-	merged = append(merged, situationRefsFromAlerts(api.GtfsManager.GetAlertsForTripStop(tripID, stopCode), firstAgency)...)
-	return dedupeSituationRefs(merged)
+	merged := append([]situation.Ref(nil), base...)
+	merged = append(merged, situation.RefsFromAlerts(api.GtfsManager.GetAlertsForRouteStop(routeID, stopCode), firstAgency)...)
+	merged = append(merged, situation.RefsFromAlerts(api.GtfsManager.GetAlertsForTripStop(tripID, stopCode), firstAgency)...)
+	return situation.DedupeRefs(merged)
 }
 
 // situationRefsForTrip resolves the alerts affecting a trip and pairs each with
 // the situation ID that refers to it, so a caller needing both the entry IDs and
 // the situation references gets them from one lookup.
-func (api *RestAPI) situationRefsForTrip(ctx context.Context, tripID string) []situationRef {
+func (api *RestAPI) situationRefsForTrip(ctx context.Context, tripID string) []situation.Ref {
 	var routeID string
 	var agencyID string
 
@@ -1276,7 +1277,7 @@ func (api *RestAPI) situationRefsForTrip(ctx context.Context, tripID string) []s
 		}
 	}
 
-	return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(tripID, routeID, agencyID), api.GtfsManager.FirstStaticAgencyID())
+	return situation.RefsFromAlerts(api.GtfsManager.GetAlertsByIDs(tripID, routeID, agencyID), api.GtfsManager.FirstStaticAgencyID())
 }
 
 func (api *RestAPI) calculateOffsetForStop(

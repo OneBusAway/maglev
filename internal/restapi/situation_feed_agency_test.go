@@ -22,35 +22,6 @@ func feedAlertsForTest(feedAgencyID string, alerts []gtfs.Alert) []internalgtfs.
 	return out
 }
 
-// TestQualifyEntityIDFeedAgencyFallback pins qualifyEntityID's resolution
-// order: database agency first, an already-qualified ID left untouched, then
-// the feed's first agency for unknown IDs, and the raw ID when no agency is
-// available at all.
-func TestQualifyEntityIDFeedAgencyFallback(t *testing.T) {
-	rawToAgency := map[string]string{"known-route": "25"}
-	knownAgencies := map[string]struct{}{}
-
-	tests := []struct {
-		name         string
-		id           string
-		feedAgencyID string
-		want         string
-	}{
-		{"unknown entity uses the feed's first agency", "unknown-route", "40", "40_unknown-route"},
-		{"database agency wins over the feed's", "known-route", "40", "25_known-route"},
-		{"already qualified ID resolves through the database", "25_known-route", "40", "25_known-route"},
-		{"an unknown ID already carrying the feed's prefix stays as is", "40_unknown-route", "40", "40_unknown-route"},
-		{"no agency at all keeps the raw ID", "unknown-route", "", "unknown-route"},
-		{"empty ID stays empty", "", "40", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, qualifyEntityID(tt.id, tt.feedAgencyID, rawToAgency, knownAgencies))
-		})
-	}
-}
-
 // TestSituationHandler_FeedAgencyFallback covers #1920: for IDs absent from
 // the static feed, the feed's first configured agency wins over the entity
 // selector's agency, as Java's GtfsRealtimeEntitySource does. The no-agency

@@ -12,6 +12,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -396,7 +397,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// Composites go on the arrival only. TripStatus.SituationIDs stays the
 	// vehicle-journey set BuildTripStatus stored.
 	mergedSituations := api.appendStopScopedSituationRefs(statusExtras.situations, tripID, route.ID, stopCode)
-	situationIDs := situationIDsFromRefs(mergedSituations)
+	situationIDs := situation.IDsFromRefs(mergedSituations)
 
 	var occupancyStatus string
 	if tripStatus != nil {
@@ -621,7 +622,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	references.Routes = utils.MapValues(routeRefs)
 
-	situationRefs := api.situationReferences(ctx, mergedSituations)
+	situationRefs := situation.BuildReferences(ctx, api.GtfsManager, mergedSituations)
 	references.Situations = append(references.Situations, situationRefs...)
 
 	agencyIDs := make([]string, 0)

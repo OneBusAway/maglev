@@ -5,6 +5,7 @@ import (
 
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -23,8 +24,8 @@ func (api *RestAPI) situationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	refs := situationRefsFromAlerts([]internalgtfs.FeedAlert{alert}, api.GtfsManager.FirstStaticAgencyID())
-	situations := api.situationReferences(r.Context(), refs)
+	refs := situation.RefsFromAlerts([]internalgtfs.FeedAlert{alert}, api.GtfsManager.FirstStaticAgencyID())
+	situations := situation.BuildReferences(r.Context(), api.GtfsManager, refs)
 	api.sendResponse(w, r, models.NewEntryResponse(situations[0], *models.NewEmptyReferences(), api.Clock))
 }
 
@@ -43,7 +44,7 @@ func findSituationAlert(alerts []internalgtfs.FeedAlert, firstStaticAgencyID, re
 		if alert.ID == "" {
 			continue
 		}
-		if internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, firstStaticAgencyID)) == requested {
+		if internalgtfs.SituationID(alert.ID, situation.AgencyIDForAlert(alert, firstStaticAgencyID)) == requested {
 			return alert, true
 		}
 		if !foundRaw && alert.ID == requested {

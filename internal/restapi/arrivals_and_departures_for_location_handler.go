@@ -14,6 +14,7 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -119,7 +120,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 	// every found stop and route alerts for the stops that survive maxCount.
 	// An arrival's own alerts never belong here — they ride on that arrival
 	// and in the references.
-	entrySituations := newSituationCollector()
+	entrySituations := situation.NewCollector()
 
 	if err := api.finishRetainedLocationArrivals(ctx, lists, pending, stops, agencies, acc, entrySituations); err != nil {
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
@@ -152,7 +153,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		*references,
 		lists.stopIDs,
 		lists.nearby.stops,
-		situationIDsFromRefs(entrySituations.refs),
+		situation.IDsFromRefs(entrySituations.Refs()),
 		lists.limitExceeded,
 		api.Clock,
 	))
@@ -169,7 +170,7 @@ func (api *RestAPI) finishRetainedLocationArrivals(
 	stops []gtfsdb.Stop,
 	agencies *stopAgencyIndex,
 	acc *arrivalsAccumulator,
-	entrySituations *situationCollector,
+	entrySituations *situation.Collector,
 ) error {
 	if err := api.finishArrivalTripStatus(ctx, lists.arrivals, pending.Arrivals[:len(lists.arrivals)], acc); err != nil {
 		return err
@@ -235,13 +236,13 @@ func retainedAccumulator(
 	stopIDs []string,
 	nearby []models.StopWithDistance,
 	acc *arrivalsAccumulator,
-	entrySituations *situationCollector,
+	entrySituations *situation.Collector,
 	agencies *stopAgencyIndex,
 ) *arrivalsAccumulator {
 	refAcc := newArrivalsAccumulator()
-	refAcc.situations = newSituationCollector()
-	refAcc.situations.addRefs(entrySituations.refs)
-	refAcc.situations.addRefs(acc.situations.refs)
+	refAcc.situations = situation.NewCollector()
+	refAcc.situations.AddRefs(entrySituations.Refs())
+	refAcc.situations.AddRefs(acc.situations.Refs())
 
 	stopIndex := buildCombinedStopIndex(agencies)
 	tripIndex := buildCombinedTripIndex(acc, agencies)
@@ -432,7 +433,7 @@ func (api *RestAPI) locationReferences(
 		return nil, err
 	}
 
-	references.Situations = append(references.Situations, api.situationReferences(ctx, acc.situations.refs)...)
+	references.Situations = append(references.Situations, situation.BuildReferences(ctx, api.GtfsManager, acc.situations.Refs())...)
 	return references, nil
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/situation"
 )
 
 // collectSituationIDs walks a decoded response and returns every situationIds
@@ -224,72 +225,8 @@ func TestTripSituationRefsAgencyFallback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			refs := api.tripSituationRefs(ctx, tripID, tripsByID, tt.routeAgencyMap)
 
-			assert.Contains(t, situationIDsFromRefs(refs), wantSituationID,
+			assert.Contains(t, situation.IDsFromRefs(refs), wantSituationID,
 				"the situation ID must carry the agency prefix on both paths")
-		})
-	}
-}
-
-// TestSituationRefsFromAlertsAgencyScope covers an alert reachable through both
-// a route and a stop that belong to different agencies. Both paths must produce
-// the same ID, or references.situations carries the alert twice and an entry's
-// situationIds resolve to only one of the two.
-func TestSituationRefsFromAlertsAgencyScope(t *testing.T) {
-	informedAgencyID := "1"
-	stopID := "10190"
-
-	tests := []struct {
-		name             string
-		alert            gogtfs.Alert
-		callerAgencyIDs  []string
-		wantSituationIDs []string
-		wantCollected    []string
-	}{
-		{
-			name: "The alert's own agency wins over whichever lookup found it",
-			alert: gogtfs.Alert{
-				ID:               "86736",
-				InformedEntities: []gogtfs.AlertInformedEntity{{AgencyID: &informedAgencyID}, {StopID: &stopID}},
-			},
-			callerAgencyIDs:  []string{"1", "40"},
-			wantSituationIDs: []string{"1_86736", "1_86736"},
-			wantCollected:    []string{"1_86736"},
-		},
-		{
-			// Known limitation rather than desired behaviour: with no agency to
-			// read off the alert, the two paths have nothing in common to agree
-			// on. Every alert in the feeds maglev serves names one.
-			name: "An alert naming no agency falls back to the caller's",
-			alert: gogtfs.Alert{
-				ID:               "86736",
-				InformedEntities: []gogtfs.AlertInformedEntity{{StopID: &stopID}},
-			},
-			callerAgencyIDs:  []string{"1", "40"},
-			wantSituationIDs: []string{"1_86736", "40_86736"},
-			wantCollected:    []string{"1_86736", "40_86736"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// One collector across both paths, as a handler reaching the same
-			// alert through a route and through a stop would have.
-			collected := newSituationCollector()
-
-			for i, callerAgencyID := range tt.callerAgencyIDs {
-				refs := situationRefsFromAlerts(feedAlertsForTest("", []gogtfs.Alert{tt.alert}), callerAgencyID)
-				require.Len(t, refs, 1)
-				assert.Equal(t, tt.wantSituationIDs[i], refs[0].ID,
-					"alert reached with caller agency %q", callerAgencyID)
-				collected.addRefs(refs)
-			}
-
-			collectedIDs := make([]string, 0, len(collected.refs))
-			for _, ref := range collected.refs {
-				collectedIDs = append(collectedIDs, ref.ID)
-			}
-			assert.Equal(t, tt.wantCollected, collectedIDs,
-				"references.situations must carry the alert once per distinct ID")
 		})
 	}
 }

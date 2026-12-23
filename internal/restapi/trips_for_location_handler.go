@@ -15,6 +15,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -737,7 +738,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	request *tripsForLocationRequest,
 	w http.ResponseWriter,
 	r *http.Request,
-) ([]models.TripsForLocationListEntry, []situationRef) {
+) ([]models.TripsForLocationListEntry, []situation.Ref) {
 	if len(trips) == 0 {
 		return []models.TripsForLocationListEntry{}, nil
 	}
@@ -881,7 +882,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	}
 
 	var result []models.TripsForLocationListEntry
-	situations := newSituationCollector()
+	situations := situation.NewCollector()
 
 	for _, tripID := range validVehicleTrips {
 		if ctx.Err() != nil {
@@ -956,12 +957,12 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			Schedule:     schedule,
 			Status:       status,
 			ServiceDate:  servicedate.OffsetBase(serviceDate).UnixMilli(),
-			SituationIds: situations.add(alerts, api.GtfsManager.FirstStaticAgencyID()),
+			SituationIds: situations.Add(alerts, api.GtfsManager.FirstStaticAgencyID()),
 			TripId:       utils.FormCombinedID(agencyID, tripID),
 		}
 		result = append(result, entry)
 	}
-	return result, situations.refs
+	return result, situations.Refs()
 }
 
 type blockTripsKey struct {
@@ -1103,7 +1104,7 @@ type ReferenceParams struct {
 	// referred to it by, so a reference is published under the ID pointing at it.
 	StopIDsByBareID map[string][]string
 	Trips           []models.TripsForLocationListEntry
-	Situations      []situationRef
+	Situations      []situation.Ref
 }
 
 func (api *RestAPI) BuildReference(ctx context.Context, params ReferenceParams) (models.ReferencesModel, error) {
@@ -1129,7 +1130,7 @@ type referenceBuilder struct {
 	presentAgencies map[string]models.AgencyReference
 	stopList        []models.Stop
 	tripsRefList    []models.Trip
-	situations      []situationRef
+	situations      []situation.Ref
 }
 
 func (rb *referenceBuilder) build(params ReferenceParams) error {
@@ -1341,7 +1342,7 @@ func (rb *referenceBuilder) toReferencesModel(ctx context.Context) models.Refere
 }
 
 func (rb *referenceBuilder) getSituationsList(ctx context.Context) []models.Situation {
-	return rb.api.situationReferences(ctx, rb.situations)
+	return situation.BuildReferences(ctx, rb.api.GtfsManager, rb.situations)
 }
 
 // scheduleData bundles pre-fetched inputs for buildScheduleFromMemory.

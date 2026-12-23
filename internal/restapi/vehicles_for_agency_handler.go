@@ -12,6 +12,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -134,7 +135,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	// Maps to build references
 	routeRefs := make(map[string]models.Route)
 	tripRefs := make(map[string]models.Trip)
-	situations := newSituationCollector()
+	situations := situation.NewCollector()
 
 	// Stops named by each entry's closestStop and nextStop. #1195 requires them in
 	// references.stops, otherwise those IDs point at nothing.
@@ -280,7 +281,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				}
 			}
 
-			tripStatus.SituationIDs = situations.addRefs(api.vehicleSituationRefs(ctx,
+			tripStatus.SituationIDs = situations.AddRefs(api.vehicleSituationRefs(ctx,
 				tripRouteRef{tripID: activeTripID, routeID: activeRouteID},
 				tripRouteRef{tripID: vehicle.Trip.ID.ID, routeID: vehicle.Trip.ID.RouteID},
 				routeByID,
@@ -355,7 +356,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 		references.Routes = routeRefList
 		references.Trips = tripRefList
-		references.Situations = api.situationReferences(ctx, situations.refs)
+		references.Situations = situation.BuildReferences(ctx, api.GtfsManager, situations.Refs())
 	}
 
 	// Spec: this endpoint returns all matching vehicles, so limitExceeded is always false.

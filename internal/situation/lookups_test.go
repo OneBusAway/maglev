@@ -1,4 +1,4 @@
-package restapi
+package situation
 
 import (
 	"bytes"
@@ -17,6 +17,7 @@ import (
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/gtfstest"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
@@ -45,8 +46,8 @@ func (db *situationLookupDB) QueryContext(ctx context.Context, query string, arg
 // TestSituationReferenceLookupFailures pins partial-map fallbacks, query order
 // and log levels for direct and wrapped context errors at each stage.
 func TestSituationReferenceLookupFailures(t *testing.T) {
-	api := createTestApi(t)
-	db := api.GtfsManager.GtfsDB
+	manager := gtfstest.NewRabaManager(t)
+	db := manager.GtfsDB
 	original := db.Queries
 	t.Cleanup(func() { db.Queries = original })
 	var trip string
@@ -91,7 +92,7 @@ func TestSituationReferenceLookupFailures(t *testing.T) {
 				db.Queries = gtfsdb.New(probe)
 				var logs bytes.Buffer
 				ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)))
-				got := api.BuildSituationReferences(ctx, feedAlertsForTest("", alerts))
+				got := buildFromAlerts(ctx, manager, feedAlerts("", alerts))
 				require.Len(t, got, 2)
 				require.Equal(t, "first", got[0].ID)
 				require.Equal(t, "second", got[1].ID)
@@ -122,11 +123,10 @@ func TestSituationReferenceLookupFailures(t *testing.T) {
 	}
 }
 
-// TestSituationReferencesWithoutDatabase keeps nil receivers and empty alerts
+// TestSituationReferencesWithoutDatabase keeps a nil manager and empty alerts
 // usable without changing empty-array or first-translation semantics.
 func TestSituationReferencesWithoutDatabase(t *testing.T) {
-	var api *RestAPI
-	empty := api.BuildSituationReferences(context.Background(), nil)
+	empty := buildFromAlerts(context.Background(), nil, nil)
 	encoded, err := json.Marshal(empty)
 	require.NoError(t, err)
 	require.Equal(t, "[]", string(encoded))
@@ -134,7 +134,7 @@ func TestSituationReferencesWithoutDatabase(t *testing.T) {
 		ID: "empty", Effect: gtfs.UnknownEffect,
 		Header: []gtfs.AlertText{{Text: ""}, {Text: "ignored"}},
 	}}
-	got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", alerts))
+	got := buildFromAlerts(context.Background(), nil, feedAlerts("", alerts))
 	require.Len(t, got, 1)
 	require.NotNil(t, got[0].ActiveWindows)
 	require.NotNil(t, got[0].AllAffects)
@@ -147,8 +147,8 @@ func TestSituationReferencesWithoutDatabase(t *testing.T) {
 // TestSituationReferencesSharedStopAgency protects first-row selection when
 // multiple database agencies own the same stop, regardless of selector agency.
 func TestSituationReferencesSharedStopAgency(t *testing.T) {
-	api := createTestApiWithFeed(t, models.GetFixturePath(t, "raba.zip"))
-	db := api.GtfsManager.GtfsDB.DB
+	manager := gtfstest.NewRabaManager(t)
+	db := manager.GtfsDB.DB
 	for _, query := range []string{
 		`INSERT INTO agencies (id, name, url, timezone) VALUES ('00', 'Other agency', 'https://example.com', 'UTC')`,
 		`INSERT INTO routes (id, agency_id, type) VALUES ('audit-route', '00', 3)`,
@@ -158,15 +158,15 @@ func TestSituationReferencesSharedStopAgency(t *testing.T) {
 		_, err := db.Exec(query)
 		require.NoError(t, err)
 	}
-	rebuildStopIndexes(t, api)
+	gtfstest.RebuildStopIndexes(t, manager)
 	ctx := context.Background()
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, []string{"1056"})
+	rows, err := manager.GtfsDB.Queries.GetAgenciesForStops(ctx, []string{"1056"})
 	require.NoError(t, err)
 	require.Len(t, rows, 2, "fixture must serve the same stop from both agencies")
 	require.Equal(t, "00", rows[0].ID)
 	require.Equal(t, "25", rows[1].ID)
 	agency, stop := "25", "1056"
-	got := api.BuildSituationReferences(ctx, feedAlertsForTest("", []gtfs.Alert{{InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &agency, StopID: &stop}}}}))
+	got := buildFromAlerts(ctx, manager, feedAlerts("", []gtfs.Alert{{InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &agency, StopID: &stop}}}}))
 	require.Len(t, got, 1)
 	require.Len(t, got[0].AllAffects, 1)
 	require.Equal(t, "00_1056", got[0].AllAffects[0].StopID, "the first database agency wins over later rows and the selector")
@@ -175,9 +175,8 @@ func TestSituationReferencesSharedStopAgency(t *testing.T) {
 // TestSituationReferencesWindowsAndTranslations pins open window bounds,
 // millisecond units and the independent representation of translation fields.
 func TestSituationReferencesWindowsAndTranslations(t *testing.T) {
-	api := &RestAPI{}
 	zero, start, end := time.Unix(0, 0), time.Unix(2, 0), time.Unix(3, 0)
-	got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{
+	got := buildFromAlerts(context.Background(), nil, feedAlerts("", []gtfs.Alert{{
 		ActivePeriods: []gtfs.AlertActivePeriod{{}, {StartsAt: &zero}, {EndsAt: &end}, {StartsAt: &start, EndsAt: &end}},
 		Header:        []gtfs.AlertText{{Text: "First", Language: "en"}, {Text: "Second", Language: "fr"}},
 		Description:   []gtfs.AlertText{{Text: ""}, {Text: "Ignored"}},
@@ -199,8 +198,8 @@ func TestSituationReferencesWindowsAndTranslations(t *testing.T) {
 // TestSituationReferencesLaterBatchFailure rejects partial agency maps when a
 // later query batch fails after an earlier batch returned a real route.
 func TestSituationReferencesLaterBatchFailure(t *testing.T) {
-	api := createTestApi(t)
-	db := api.GtfsManager.GtfsDB
+	manager := gtfstest.NewRabaManager(t)
+	db := manager.GtfsDB
 	original := db.Queries
 	t.Cleanup(func() { db.Queries = original })
 	fallback := "fallback"
@@ -216,7 +215,7 @@ func TestSituationReferencesLaterBatchFailure(t *testing.T) {
 		t.Run(strconv.Itoa(failCall), func(t *testing.T) {
 			probe := &situationLookupDB{DBTX: db.DB, failCall: failCall, failWith: errors.New("second route batch failed")}
 			db.Queries = gtfsdb.New(probe)
-			got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{InformedEntities: entities}}))
+			got := buildFromAlerts(context.Background(), manager, feedAlerts("", []gtfs.Alert{{InformedEntities: entities}}))
 			require.Len(t, got, 1)
 			require.Len(t, got[0].AllAffects, len(entities))
 			require.Len(t, probe.calls, 3)
@@ -259,8 +258,7 @@ func TestSituationReferenceTranslationFields(t *testing.T) {
 				case "url":
 					alert.URL, want.URL = tc.texts, tc.want
 				}
-				api := &RestAPI{}
-				got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{alert}))
+				got := buildFromAlerts(context.Background(), nil, feedAlerts("", []gtfs.Alert{alert}))
 				require.Len(t, got, 1)
 				require.Equal(t, want.Summary, got[0].Summary)
 				require.Equal(t, want.Description, got[0].Description)
@@ -274,13 +272,12 @@ func TestSituationReferenceTranslationFields(t *testing.T) {
 // Java never sets a severity for a GTFS-RT alert, so it always serves the
 // default "noImpact", whatever the alert's effect.
 func TestSituationReferencesSeverityIsNoImpact(t *testing.T) {
-	api := &RestAPI{}
 	effects := []gtfs.AlertEffect{0, 99}
 	for value := range gtfsrt.Alert_Effect_name {
 		effects = append(effects, gtfs.AlertEffect(value))
 	}
 	for _, effect := range effects {
-		got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{Effect: effect}}))
+		got := buildFromAlerts(context.Background(), nil, feedAlerts("", []gtfs.Alert{{Effect: effect}}))
 		require.Len(t, got, 1)
 		require.Equal(t, "noImpact", got[0].Severity, "effect %d", effect)
 	}
