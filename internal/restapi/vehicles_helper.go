@@ -157,16 +157,6 @@ func (api *RestAPI) BuildVehicleStatus(
 	}
 }
 
-// wallClockSinceMidnightNs returns nanoseconds from local midnight to t using its
-// wall-clock fields, so the value is unaffected by DST offset changes.
-func wallClockSinceMidnightNs(t time.Time) int64 {
-	d := time.Duration(t.Hour())*time.Hour +
-		time.Duration(t.Minute())*time.Minute +
-		time.Duration(t.Second())*time.Second +
-		time.Duration(t.Nanosecond())
-	return int64(d)
-}
-
 // resolveActiveTripID returns the trip actually being executed at referenceTime
 // within nominalTripID's block (interlining, spec Extension 5b), and the service
 // date (local midnight) it runs on. That date is the previous day's when the
@@ -181,29 +171,27 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 		return nominalTripID, today
 	}
 
-	// Wall-clock time since midnight, matching GTFS times which are wall-clock
-	// durations (not elapsed physical time, which shifts by an hour across DST).
-	sinceMidnightNs := wallClockSinceMidnightNs(referenceTime)
+	loc := referenceTime.Location()
 
 	// Check the current service day, then the previous day for trips whose windows
-	// run past 24:00 (GTFS allows e.g. 25:30:00). A trip belonging to the previous
-	// service day is matched against referenceTime offset by +24h.
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, sinceMidnightNs); ok {
+	// run past 24:00 (GTFS allows e.g. 25:30:00). Each day's offset is measured from
+	// its own Start, because two Starts are 23h or 25h apart when the clocks change.
+	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, int64(referenceTime.Sub(serviceDay.Start(loc)))); ok {
 		return tripID, today
 	}
 	// Step back by calendar date: subtracting a day from referenceTime can land in
 	// a skipped midnight hour, which Go moves to the day before.
 	prevDay := serviceDay.AddDays(-1)
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, prevDay, sinceMidnightNs+int64(24*time.Hour)); ok {
-		return tripID, prevDay.Midnight(referenceTime.Location())
+	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, prevDay, int64(referenceTime.Sub(prevDay.Start(loc)))); ok {
+		return tripID, prevDay.Midnight(loc)
 	}
 
 	return nominalTripID, today
 }
 
 // activeTripInBlockAt returns the block trip whose scheduled window contains
-// sinceMidnightNs on serviceDay's active services, if any.
-func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay servicedate.Date, sinceMidnightNs int64) (string, bool) {
+// offsetNs on serviceDay's active services, if any.
+func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay servicedate.Date, offsetNs int64) (string, bool) {
 	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 	if err != nil || len(serviceIDs) == 0 {
 		return "", false
@@ -221,7 +209,7 @@ func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullStr
 		if !bt.EarliestTime.Valid || !bt.LatestTime.Valid {
 			continue
 		}
-		if sinceMidnightNs >= bt.EarliestTime.Int64 && sinceMidnightNs <= bt.LatestTime.Int64 {
+		if offsetNs >= bt.EarliestTime.Int64 && offsetNs <= bt.LatestTime.Int64 {
 			return bt.ID, true
 		}
 	}
