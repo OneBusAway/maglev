@@ -10,17 +10,15 @@ import (
 
 // positionVehicleForTrip follows the shift assignment for anonymous updates,
 // rather than letting a direct trip lookup select a second bus for that record.
-func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) (*gtfs.Vehicle, error) {
 	for _, update := range api.GtfsManager.GetTripUpdatesForTrip(tripID) {
 		if !namesVehicle(update) {
 			if vehicle := api.preferredPositionVehicle(ctx, tripID, serviceDate); vehicle != nil {
-				return vehicle
+				return vehicle, nil
 			}
 		}
 	}
-	vehicle, err := api.GtfsManager.GetVehicleForTrip(ctx, tripID)
-	warnIfRealDBError(err, "positionVehicleForTrip: GetVehicleForTrip failed", "trip_id", tripID)
-	return vehicle
+	return api.GtfsManager.GetVehicleForTrip(ctx, tripID)
 }
 
 // preferredPositionVehicle assigns anonymous updates to one live vehicle in the

@@ -129,7 +129,11 @@ func (api *RestAPI) BuildTripStatus(
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	if vehicle == nil {
-		vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
+		var err error
+		vehicle, err = api.vehicleForTrip(ctx, tripID, serviceDate)
+		if err != nil {
+			return nil, nil, err
+		}
 	} else {
 		checked := api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
 		if checked != nil || isTripUpdateVehicle(vehicle) {

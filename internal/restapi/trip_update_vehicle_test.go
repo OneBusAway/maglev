@@ -116,7 +116,7 @@ func TestVehicleForTrip_LibraryTripUpdateVehicle(t *testing.T) {
 			api.GtfsManager.MockSetAgencyVehicles("_test", "dp-agency", []gtfs.Vehicle{libraryVehicle})
 			api.GtfsManager.MockAddFullTripUpdate(tripUpdate)
 
-			vehicle := api.vehicleForTrip(context.Background(), tripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate)
 
 			if !tt.wantVehicle {
 				assert.Nil(t, vehicle)
@@ -621,7 +621,7 @@ func TestVehicleForTrip_DropsVehicleWithExpiredRecord(t *testing.T) {
 				})
 			}
 
-			vehicle := api.vehicleForTrip(context.Background(), tripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate)
 
 			assert.Equal(t, tt.wantVehicle, vehicle != nil)
 		})
@@ -758,7 +758,7 @@ func TestBlockTripUpdates_ExpireTogether(t *testing.T) {
 			}
 
 			tripUpdates := api.collectBlockTripUpdates([]string{firstTripID, laterTripID})
-			vehicle := api.vehicleForTrip(context.Background(), firstTripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), firstTripID, serviceDate)
 
 			if tt.wantRecord {
 				assert.Len(t, tripUpdates, 2)
@@ -1793,11 +1793,12 @@ func TestRequestedVehicleForTrip_AgencyIDWithUnderscore(t *testing.T) {
 
 	ctx := context.Background()
 	otherVehicleID := "busA"
-	if automatic := api.vehicleForTrip(ctx, tripID, serviceDate); automatic.ID.ID == "busA" {
+	if automatic := mustVehicleForTrip(t, api, ctx, tripID, serviceDate); automatic.ID.ID == "busA" {
 		otherVehicleID = "busB"
 	}
 
-	vehicle := api.requestedVehicleForTrip(ctx, "AGENCY_ONE_"+otherVehicleID, "AGENCY_ONE", tripID, serviceDate)
+	vehicle, err := api.requestedVehicleForTrip(ctx, "AGENCY_ONE_"+otherVehicleID, "AGENCY_ONE", tripID, serviceDate)
+	require.NoError(t, err)
 
 	require.NotNil(t, vehicle)
 	assert.Equal(t, otherVehicleID, vehicle.ID.ID)
@@ -1926,7 +1927,7 @@ func TestBuildTripStatus_PassedVehicleWithExpiredRecord(t *testing.T) {
 				assert.Equal(t, "in_progress", status.Phase)
 				require.NotNil(t, status.LastKnownLocation)
 				assert.Equal(t, float64(lat), status.LastKnownLocation.Lat)
-				assert.Nil(t, api.vehicleForTrip(context.Background(), tripID, serviceDate), "automatic lookup must still reject the expired record")
+				assert.Nil(t, mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate), "automatic lookup must still reject the expired record")
 			}
 			assert.Equal(t, tt.relationship, vehicle.Trip.ID.ScheduleRelationship, "do not mutate the shared vehicle")
 		})
@@ -2088,7 +2089,7 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 				api.GtfsManager.MockAddVehicleWithOptions("bus", tripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
 			}
 
-			vehicle := api.vehicleForTrip(context.Background(), tripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate)
 			if !tt.wantVehicle {
 				require.Nil(t, vehicle)
 			} else {
@@ -2154,7 +2155,7 @@ func TestVehicleRecordOwnership_OnePositionVehiclePerBlock(t *testing.T) {
 				}
 			}
 			for _, id := range []string{firstID, nextID} {
-				vehicle := api.vehicleForTrip(ctx, id, serviceDate)
+				vehicle := mustVehicleForTrip(t, api, ctx, id, serviceDate)
 				require.NotNil(t, vehicle)
 				wantID := "next-bus"
 				if id == firstID && !anonymousFirst {
@@ -2299,7 +2300,7 @@ func TestArrivals_AnonymousBlockUpdatesKeepPositionVehicle(t *testing.T) {
 				Timestamp: &gpsTime, Position: &gtfs.Position{Latitude: &lat, Longitude: &lon},
 			})
 
-			vehicle := api.vehicleForTrip(t.Context(), nextID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, t.Context(), nextID, serviceDate)
 			if tt.wantID == "" {
 				require.Nil(t, vehicle)
 			} else {
@@ -2505,4 +2506,13 @@ func TestSingularArrival_RealBusReportsRecordTime(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	entry := body.Data.(map[string]any)["entry"].(map[string]any)
 	assert.EqualValues(t, recordTime.UnixMilli(), entry["lastUpdateTime"])
+}
+
+// mustVehicleForTrip returns api.vehicleForTrip's vehicle, failing the test if
+// the lookup returns an error.
+func mustVehicleForTrip(t *testing.T, api *RestAPI, ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+	t.Helper()
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceDate)
+	require.NoError(t, err)
+	return vehicle
 }

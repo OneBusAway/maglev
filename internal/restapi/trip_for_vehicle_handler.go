@@ -102,11 +102,13 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
 	if params.IncludeStatus {
-		if vehicle == nil {
-			vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
-		}
 		var statusErr error
-		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+		if vehicle == nil {
+			vehicle, statusErr = api.vehicleForTrip(ctx, tripID, serviceDate)
+		}
+		if statusErr == nil {
+			status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+		}
 		if statusErr != nil {
 			reqLogger.Warn("BuildTripStatus failed",
 				"tripID", tripID,

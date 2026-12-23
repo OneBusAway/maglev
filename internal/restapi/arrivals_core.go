@@ -142,7 +142,10 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		arrival, vehicle, err := api.buildScheduledArrival(ctx, row, acc)
+		if err != nil {
+			return stopArrivalsResult{}, err
+		}
 		if arrival == nil {
 			continue
 		}
@@ -808,7 +811,10 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		arrival, vehicle, err := api.buildScheduledArrival(ctx, row, acc)
+		if err != nil {
+			return nil, err
+		}
 		if arrival == nil {
 			continue
 		}
@@ -1098,7 +1104,7 @@ type arrivalInput struct {
 //
 // A canceled trip's arrival is nil: Java hides it by default (hideCanceledTrips,
 // ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
-func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
+func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle, error) {
 	st := in.stopTime
 	route := in.route
 	serviceStart := in.serviceDate.Start(in.location)
@@ -1111,9 +1117,12 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
 	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
 	// unchanged; the combined form is an output-only concern.
-	vehicle := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	vehicle, err := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	if err != nil {
+		return nil, nil, err
+	}
 	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	vehicleID := api.combinedVehicleID(ctx, vehicle, route.AgencyID, st.TripID)
 
@@ -1168,7 +1177,7 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 
 	applyFrequency(arrival, in.freqMap[st.TripID], serviceStart, in.queryTime)
 
-	return arrival, vehicle
+	return arrival, vehicle, nil
 }
 
 // attachTripStatus fills the block-derived fields buildScheduledArrival left
