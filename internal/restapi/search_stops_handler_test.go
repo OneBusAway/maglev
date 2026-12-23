@@ -13,6 +13,7 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -1067,4 +1068,26 @@ func TestSearchStopsHandlerRevenueServiceFilter(t *testing.T) {
 	assert.Contains(t, names, "Revenue Test Pickup Only")
 	assert.Contains(t, names, "Revenue Test Dropoff Only")
 	assert.Contains(t, names, "Revenue Test Null Columns", "NULL pickup_type/drop_off_type must be treated as unrestricted (type 0)")
+}
+
+// TestSearchStopsHandlerKeepsCombiningMarksInWords checks that a Hindi vowel sign
+// is part of its word: "का" must not match names that only share the letter "क".
+// With maxCount=1, such a match would also push out the stop the user typed.
+func TestSearchStopsHandlerKeepsCombiningMarksInWords(t *testing.T) {
+	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "hindi-stops.zip", map[string]string{
+		"agency.txt":   "agency_id,agency_name,agency_url,agency_timezone\nHI,Hindi,http://example.com,Asia/Kolkata\n",
+		"routes.txt":   "route_id,agency_id,route_short_name,route_long_name,route_type\nr,HI,1,Line,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\ns,1,1,1,1,1,1,1,20240101,20991231\n",
+		"trips.txt":    "route_id,service_id,trip_id\nr,s,t\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"A,की बाज़ार,28.600,77.200\nB,कुतुब मीनार,28.601,77.201\nC,कालका जी,28.602,77.202\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t,08:00:00,08:00:00,A,1\nt,08:10:00,08:10:00,B,2\nt,08:20:00,08:20:00,C,3\n",
+	})
+
+	resp, model := callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"का"}, "maxCount": {"1"}}))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	assert.Equal(t, "कालका जी", model.Data.List[0].Name)
+	assert.False(t, model.Data.LimitExceeded)
 }
