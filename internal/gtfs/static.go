@@ -209,6 +209,12 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	}
 	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
 
+	translations, err := manager.GtfsDB.Queries.GetAllTranslations(ctx)
+	if err != nil {
+		return false, err
+	}
+	manager.setTranslations(translations)
+
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
 	}

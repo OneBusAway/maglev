@@ -121,6 +121,10 @@ type Manager struct {
 	// Tracks the last stored vehicle-positions payload per feed, so vehicles
 	// age out on their own clock while sibling sub-feeds keep succeeding.
 	feedVehicleLastSuccess map[string]time.Time
+
+	translationsMutex sync.RWMutex
+
+	translationsCache map[TranslationKey]string
 }
 
 // clearFeedData removes stale data for a specific feed when the staleness threshold is crossed
@@ -252,6 +256,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedTripAgency:       make(map[string]map[string]string),
 		feedTripDataTime:     make(map[string]time.Time),
 		Metrics:              config.Metrics,
+		translationsCache:    make(map[TranslationKey]string),
 	}
 
 	var attemptsMade int
@@ -393,6 +398,44 @@ func (manager *Manager) Shutdown(ctx context.Context) error {
 		}
 	})
 	return manager.shutdownErr
+}
+
+type TranslationKey struct {
+	tableName  string
+	fieldName  string
+	recordID   string
+	subID      string
+	fieldValue string
+	language   string
+}
+
+func (manager *Manager) GetTranslation(key TranslationKey) (string, bool) {
+	manager.translationsMutex.RLock()
+	defer manager.translationsMutex.RUnlock()
+	val, found := manager.translationsCache[key]
+	return val, found
+}
+
+func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
+	manager.translationsMutex.Lock()
+	defer manager.translationsMutex.Unlock()
+
+	clear(manager.translationsCache)
+
+	for _, translation := range translations {
+		key := TranslationKey{
+			tableName: translation.TableName,
+			fieldName: translation.FieldName,
+			language:  translation.Language,
+		}
+		if translation.FieldValue.Valid {
+			key.fieldValue = translation.FieldValue.String
+		} else {
+			key.recordID = translation.RecordID.String
+			key.subID = translation.RecordSubID.String
+		}
+		manager.translationsCache[key] = translation.Translation
+	}
 }
 
 // GetAgencies returns all agencies from the database.
