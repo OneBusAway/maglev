@@ -1896,7 +1896,8 @@ func TestBuildTripStatus_PassedVehicleWithExpiredRecord(t *testing.T) {
 			api.GtfsManager.MockAddVehicleWithOptions("bus", tripID, "dp-route", internalgtfs.MockVehicleOptions{
 				Timestamp: &now, Position: &gtfs.Position{Latitude: &lat, Longitude: &lon}, ScheduleRelationship: tt.relationship,
 			})
-			vehicle := api.GtfsManager.GetVehicleForTrip(context.Background(), tripID)
+			vehicle, err := api.GtfsManager.GetVehicleForTrip(context.Background(), tripID)
+			require.NoError(t, err)
 			require.NotNil(t, vehicle)
 			recordTime, delay := now.Add(-tt.recordAge), 10*time.Minute
 			update := gtfs.Trip{

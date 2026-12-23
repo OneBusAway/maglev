@@ -18,7 +18,9 @@ func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, s
 			}
 		}
 	}
-	return api.GtfsManager.GetVehicleForTrip(ctx, tripID)
+	vehicle, err := api.GtfsManager.GetVehicleForTrip(ctx, tripID)
+	warnIfRealDBError(err, "positionVehicleForTrip: GetVehicleForTrip failed", "trip_id", tripID)
+	return vehicle
 }
 
 // preferredPositionVehicle assigns anonymous updates to one live vehicle in the
