@@ -6,7 +6,7 @@ require (
 	github.com/OneBusAway/go-gtfs v1.5.1-0.20261129013804-adf142904f7d
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/uuid v1.6.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
