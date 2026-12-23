@@ -1,7 +1,8 @@
-package restapi
+package logging
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"maglev.onebusaway.org/internal/logging"
 )
 
 func TestWarnIfRealDBError(t *testing.T) {
@@ -59,12 +59,12 @@ func TestWarnIfRealDBError(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			logger := logging.NewStructuredLogger(&buf, slog.LevelDebug)
+			logger := NewStructuredLogger(&buf, slog.LevelDebug)
 			origLogger := slog.Default()
 			slog.SetDefault(logger)
 			defer slog.SetDefault(origLogger)
 
-			warnIfRealDBError(tc.err, tc.op, tc.attrs...)
+			WarnIfRealDBError(tc.err, tc.op, tc.attrs...)
 
 			output := buf.String()
 			if !tc.expectLog {
@@ -75,6 +75,69 @@ func TestWarnIfRealDBError(t *testing.T) {
 			for _, sub := range tc.wantSubstr {
 				assert.Contains(t, output, sub)
 			}
+		})
+	}
+}
+
+func TestLogQueryError(t *testing.T) {
+	tests := []struct {
+		name      string
+		msg       string
+		err       error
+		expectLog bool
+		warnLevel string
+	}{
+		{
+			name:      "Database error",
+			msg:       "database error message",
+			err:       errors.New("database error"),
+			expectLog: true,
+			warnLevel: "ERROR",
+		},
+		{
+			name:      "Context deadline exceeded error",
+			msg:       "context deadline exceeded message",
+			err:       context.DeadlineExceeded,
+			expectLog: true,
+			warnLevel: "WARN",
+		},
+		{
+			name:      "Wrapped context deadline exceeded error",
+			msg:       "context deadline exceeded message",
+			err:       fmt.Errorf("error: %w", context.DeadlineExceeded),
+			expectLog: true,
+			warnLevel: "WARN",
+		},
+		{
+			name:      "Context cancellation error",
+			msg:       "context cancelled message",
+			err:       context.Canceled,
+			expectLog: false,
+		},
+		{
+			name:      "Wrapped context cancellation error",
+			msg:       "context cancelled message",
+			err:       fmt.Errorf("error: %w", context.Canceled),
+			expectLog: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := NewStructuredLogger(&buf, slog.LevelDebug)
+
+			LogQueryError(logger, tc.msg, tc.err)
+
+			output := buf.String()
+			if !tc.expectLog {
+				assert.Empty(t, output)
+				return
+			}
+
+			assert.Contains(t, output, tc.msg)
+			assert.Contains(t, output, tc.warnLevel)
+			assert.Contains(t, output, tc.err.Error())
 		})
 	}
 }

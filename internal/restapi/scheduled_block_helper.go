@@ -10,6 +10,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -826,7 +827,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 
 	trip, err := q.GetTrip(ctx, targetTripID)
 	if err != nil {
-		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
+		logging.WarnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
 		return []blockTripRef{{id: targetTripID}}
 	}
@@ -837,7 +838,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 	}
 	blockTrips, err := q.GetTripsByBlockID(ctx, trip.BlockID)
 	if err != nil {
-		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
+		logging.WarnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
 		return fallback
 	}
@@ -846,7 +847,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 	}
 	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
 	if err != nil {
-		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
+		logging.WarnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("date", serviceDate.Format("20060102")))
 		return fallback
 	}
@@ -946,7 +947,7 @@ func (api *RestAPI) loadBlockShapes(ctx context.Context, blockTrips []blockTripR
 	}
 	pointsByShapeID, err := api.shapePointsByShapeIDs(ctx, shapeIDs)
 	if err != nil {
-		warnIfRealDBError(err, "loadBlockShapes: shape lookup failed, degrading every trip to haversine fallback",
+		logging.WarnIfRealDBError(err, "loadBlockShapes: shape lookup failed, degrading every trip to haversine fallback",
 			slog.Int("trip_count", len(blockTrips)))
 		return nil
 	}

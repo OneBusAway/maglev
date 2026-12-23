@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	"maglev.onebusaway.org/internal/logging"
 )
 
 // positionVehicleForTrip follows the shift assignment for anonymous updates,
@@ -26,7 +27,7 @@ func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, s
 // block_id must not connect overlapping shifts or different service dates.
 func (api *RestAPI) preferredPositionVehicle(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
 	if _, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID); err != nil {
-		warnIfRealDBError(err, "preferredPositionVehicle: GetTrip failed")
+		logging.WarnIfRealDBError(err, "preferredPositionVehicle: GetTrip failed")
 		return nil
 	}
 	tripIDs := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceDate)
