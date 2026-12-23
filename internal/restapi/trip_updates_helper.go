@@ -12,6 +12,7 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -653,7 +654,7 @@ func (api *RestAPI) blockTripIDsSortedByStartTime(ctx context.Context, tripIDs [
 		// A real DB error on a partial sort would silently scramble
 		// block-trip order — pickTripLevelDeviation depends on that order
 		// ("last delay wins"). Warn and bail to input order.
-		warnIfRealDBError(err, "blockTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, returning input order",
+		logging.WarnIfRealDBError(err, "blockTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, returning input order",
 			slog.Int("trip_count", len(tripIDs)))
 		return tripIDs
 	}
@@ -724,7 +725,7 @@ func (api *RestAPI) loadBlockShiftTripIDs(ctx context.Context, targetTripID stri
 	}
 	rows, err := api.GtfsManager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, rawTripIDs)
 	if err != nil {
-		warnIfRealDBError(err, "blockShiftTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, falling back to unfiltered sort",
+		logging.WarnIfRealDBError(err, "blockShiftTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, falling back to unfiltered sort",
 			slog.Int("trip_count", len(rawTripIDs)))
 		return api.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
 	}

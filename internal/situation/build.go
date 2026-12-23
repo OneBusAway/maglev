@@ -2,9 +2,7 @@ package situation
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -79,7 +77,7 @@ func loadSituationAgencies(ctx context.Context, manager *internalgtfs.Manager, a
 func loadSituationKnownAgencies(ctx context.Context, manager *internalgtfs.Manager, agencies map[string]struct{}) {
 	ids, err := manager.GtfsDB.Queries.ListAgencyIds(ctx)
 	if err != nil {
-		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch agencies for situation reference", err)
+		logging.LogQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch agencies for situation reference", err)
 		return
 	}
 	for _, id := range ids {
@@ -93,7 +91,7 @@ func loadSituationRouteAgencies(ctx context.Context, manager *internalgtfs.Manag
 	slices.Sort(ids)
 	routes, err := utils.QueryInBatches(ctx, slices.Compact(ids), manager.GtfsDB.Queries.GetRoutesByIDs)
 	if err != nil {
-		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch "+purpose+" for situation reference", err)
+		logging.LogQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch "+purpose+" for situation reference", err)
 		return
 	}
 	for _, route := range routes {
@@ -107,7 +105,7 @@ func loadSituationStopAgencies(ctx context.Context, manager *internalgtfs.Manage
 	slices.Sort(ids)
 	rows, err := utils.QueryInBatches(ctx, slices.Compact(ids), manager.GtfsDB.Queries.GetAgenciesForStops)
 	if err != nil {
-		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch stops for situation reference", err)
+		logging.LogQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch stops for situation reference", err)
 		return
 	}
 	for _, row := range rows {
@@ -123,7 +121,7 @@ func loadSituationTripAgencies(ctx context.Context, manager *internalgtfs.Manage
 	slices.Sort(ids)
 	trips, err := utils.QueryInBatches(ctx, slices.Compact(ids), manager.GtfsDB.Queries.GetTripsByIDs)
 	if err != nil {
-		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch trips for situation reference", err)
+		logging.LogQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch trips for situation reference", err)
 		return
 	}
 	var missingRouteIDs []string
@@ -364,15 +362,4 @@ func mapAlertCauseToReason(cause gtfs.AlertCause) string {
 		return name
 	}
 	return gtfs.UnknownCause.String()
-}
-
-// logQueryError logs database query errors, skipping client side cancellations
-// on purpose to avoid noisy logs.
-func logQueryError(logger *slog.Logger, msg string, err error) {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		logger.Warn(msg, "error", err)
-	case !errors.Is(err, context.Canceled):
-		logger.Error(msg, "error", err)
-	}
 }
