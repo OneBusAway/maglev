@@ -636,7 +636,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		var ok bool
 		trips, ok = manager.attributeFeedTrips(ctx, logger, feedCfg, tripData.Trips)
 		if !ok {
-			return false
+			tripErr = errors.New("trip attribution failed")
 		}
 	}
 	if len(agencyFilter) > 0 && alertData != nil && alertErr == nil {
@@ -648,9 +648,10 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 				logging.LogError(logger, "Error resolving route agencies for realtime filter", err,
 					slog.String("feed", feedID))
 			}
-			return false
+			alertErr = err
+		} else {
+			alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap)
 		}
-		alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap)
 	}
 
 	var vehicleAgencies map[vehicleKey]string
@@ -662,8 +663,12 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		var ok bool
 		vehicleData.Vehicles, vehicleAgencies, ok = manager.attributeFeedVehicles(ctx, logger, feedCfg, vehicleData.Vehicles)
 		if !ok {
-			return false
+			vehicleErr = errors.New("vehicle attribution failed")
 		}
+	}
+
+	if ctx.Err() != nil {
+		return false
 	}
 
 	manager.realTimeMutex.Lock()
