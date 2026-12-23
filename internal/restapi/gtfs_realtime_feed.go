@@ -86,7 +86,7 @@ func exportPosition(position *gtfs.Position) *gtfsrt.Position {
 }
 
 func exportTripDescriptor(trip gtfs.TripID) *gtfsrt.TripDescriptor {
-	descriptor := &gtfsrt.TripDescriptor{DirectionId: exportDirectionID(trip.DirectionID)}
+	descriptor := &gtfsrt.TripDescriptor{DirectionId: internalgtfs.ExportDirectionID(trip.DirectionID)}
 	if trip.ID != "" {
 		descriptor.TripId = proto.String(trip.ID)
 	}
@@ -180,18 +180,6 @@ func exportStopTimeEvent(event *gtfs.StopTimeEvent) *gtfsrt.TripUpdate_StopTimeE
 		exported.Delay = proto.Int32(int32(*event.Delay / time.Second))
 	}
 	return exported
-}
-
-// exportDirectionID maps a direction to its GTFS-RT value, leaving it out
-// when unspecified.
-func exportDirectionID(direction gtfs.DirectionID) *uint32 {
-	switch direction {
-	case gtfs.DirectionID_True:
-		return proto.Uint32(1)
-	case gtfs.DirectionID_False:
-		return proto.Uint32(0)
-	}
-	return nil
 }
 
 // encodeGtfsRealtimeFeed serializes a feed deterministically, so the same
