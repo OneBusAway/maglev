@@ -2783,3 +2783,38 @@ func TestPollFeedLogRedactsConfiguredURLs(t *testing.T) {
 	assert.NotContains(t, output, "VEHICLE_SECRET")
 	assert.NotContains(t, output, "ALERT_SECRET")
 }
+
+func TestUpdateFeedRealtime_AttributionFailurePreservesOtherSubFeed(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+
+	newManager := func(t *testing.T, trips []gtfs.TripID, vehicle *gtfsrt.VehiclePosition) *Manager {
+		t.Helper()
+		manager := newAttributionTestManager(t)
+		manager.feedAgencyFilter["feed"] = map[string]bool{"agency-A": true}
+		_, err := manager.GtfsDB.DB.Exec("ALTER TABLE trips RENAME TO broken")
+		require.NoError(t, err)
+
+		feed := serveTripFeed(t, RTFeedConfig{ID: "feed"}, now, trips...)
+		feed.VehiclePositionsURL = serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{vehicle}).VehiclePositionsURL
+		feed.AgencyIDs = []string{"agency-A"}
+
+		require.True(t, manager.updateFeedRealtime(context.Background(), feed))
+		return manager
+	}
+
+	t.Run("vehicle attribution failure keeps the trip", func(t *testing.T) {
+		manager := newManager(t, []gtfs.TripID{{ID: "T9", RouteID: "R1"}}, positionOnRoute("V1", "T1", "", now))
+		assert.Empty(t, manager.GetRealTimeVehicles())
+		trips := manager.GetRealTimeTrips()
+		require.Len(t, trips, 1)
+		assert.Equal(t, "T9", trips[0].ID.ID)
+	})
+
+	t.Run("trip attribution failure keeps the vehicle", func(t *testing.T) {
+		manager := newManager(t, []gtfs.TripID{{ID: "T1"}}, positionOnRoute("V2", "T9", "R1", now))
+		assert.Empty(t, manager.GetRealTimeTrips())
+		vehicles := manager.GetRealTimeVehicles()
+		require.Len(t, vehicles, 1)
+		assert.Equal(t, "V2", vehicles[0].ID.ID)
+	})
+}
