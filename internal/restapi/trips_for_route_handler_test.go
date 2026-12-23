@@ -1,7 +1,6 @@
 package restapi
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
@@ -9,8 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +21,7 @@ import (
 	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/clock"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
+	"maglev.onebusaway.org/internal/gtfstest"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -82,19 +80,7 @@ func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, f
 	t.Helper()
 	ctx := context.Background()
 
-	var buf bytes.Buffer
-	w := zip.NewWriter(&buf)
-	for name, content := range files {
-		f, err := w.Create(name)
-		require.NoError(t, err)
-		_, err = f.Write([]byte(content))
-		require.NoError(t, err)
-	}
-	require.NoError(t, w.Close())
-
-	zipPath := filepath.Join(t.TempDir(), zipName)
-	require.NoError(t, os.WriteFile(zipPath, buf.Bytes(), 0600))
-
+	zipPath := gtfstest.WriteFeed(t, zipName, files)
 	gtfsConfig := internalgtfs.Config{GtfsURL: zipPath, GTFSDataPath: ":memory:", RTFeeds: feeds}
 	gtfsManager, err := internalgtfs.InitGTFSManager(ctx, gtfsConfig)
 	require.NoError(t, err)
