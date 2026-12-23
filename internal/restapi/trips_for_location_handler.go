@@ -327,6 +327,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 		}
 
 		if api.blocklessTripVisibleAt(
+			ctx,
 			trip,
 			stopTimesByTrip[trip.ID],
 			shapesByID[nulls.StringOrEmpty(trip.ShapeID)],
@@ -342,11 +343,15 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 }
 
 // blocklessTripVisibleAt reports whether a trip with no block_id should be
-// listed: it must be inside its own scheduled span, and its scheduled position
-// must fall inside bounds. The running window only finds candidates. Outside
-// its span a trip with no real-time data is not running, and projecting it onto
-// its shape would otherwise park it at its first or last stop.
+// listed: it must be inside its own scheduled span, or have a live vehicle, and
+// its scheduled position must fall inside bounds. The running window only finds
+// candidates. Outside its span a trip with no real-time data is not running, and
+// projecting it onto its shape would otherwise park it at its first or last
+// stop. A trip a vehicle is running stays listed for the whole window, the same
+// way nullBlockTripsRunning keeps it on trips-for-route: it can finish late or
+// start early, and a feed that only publishes trip updates still names a vehicle.
 func (api *RestAPI) blocklessTripVisibleAt(
+	ctx context.Context,
 	trip gtfsdb.Trip,
 	stopTimes []gtfsdb.StopTime,
 	shapePoints []gtfs.ShapePoint,
@@ -357,7 +362,8 @@ func (api *RestAPI) blocklessTripVisibleAt(
 ) bool {
 	serviceDate := serviceDates.Resolve(trip)
 	sinceStartNs := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate) * int64(time.Second)
-	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) {
+	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) &&
+		api.GtfsManager.GetVehicleForTrip(ctx, trip.ID) == nil {
 		return false
 	}
 
