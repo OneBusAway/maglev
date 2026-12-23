@@ -15,6 +15,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
@@ -1274,17 +1275,17 @@ func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenc
 	sets.noteEmittedTripRoutes(params.IncludeTrip)
 
 	references := models.NewEmptyReferences()
-	var routesByStopID map[string][]stopRoute
+	var routesByStopID map[string][]reference.StopRoute
 	var err error
-	references.Stops, routesByStopID, err = api.stopReferences(ctx, params.Stops, params.StopIDMap)
+	references.Stops, routesByStopID, err = api.references().StopReferences(ctx, params.Stops, params.StopIDMap)
 	if err != nil {
 		return models.ReferencesModel{}, err
 	}
 
 	for _, routes := range routesByStopID {
 		for _, r := range routes {
-			if _, exists := sets.routes[r.routeID]; !exists {
-				sets.routes[r.routeID] = models.Route{}
+			if _, exists := sets.routes[r.RouteID]; !exists {
+				sets.routes[r.RouteID] = models.Route{}
 			}
 		}
 	}

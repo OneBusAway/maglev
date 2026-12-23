@@ -125,7 +125,7 @@ func (api *RestAPI) stopHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if parentStation := nulls.StringOrEmpty(stop.ParentStation); parentStation != "" {
-			parentRefs, parentRoutesMap, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, agencyID, []string{parentStation})
+			parentRefs, parentRoutesMap, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, []string{parentStation})
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -17,6 +16,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
@@ -1330,16 +1330,6 @@ func (api *RestAPI) tripStatusForArrival(
 	return status, extras, distanceFromStop, numberOfStopsAway
 }
 
-// extractBareEntityID strips the agency prefix used to produce the ID.
-func extractBareEntityID(combinedID, agencyID string) string {
-	if agencyID != "" {
-		if bareID, ok := strings.CutPrefix(combinedID, agencyID+"_"); ok {
-			return bareID
-		}
-	}
-	return ""
-}
-
 type statusStopReference struct {
 	stopID   string
 	agencyID string
@@ -1347,7 +1337,7 @@ type statusStopReference struct {
 
 // A shared stop can appear under more than one route agency in trip status.
 func recordStatusStop(acc *arrivalsAccumulator, combinedStopID, agencyID string) {
-	if stopID := extractBareEntityID(combinedStopID, agencyID); stopID != "" {
+	if stopID := utils.ExtractBareEntityID(combinedStopID, agencyID); stopID != "" {
 		acc.statusStops[combinedStopID] = statusStopReference{stopID: stopID, agencyID: agencyID}
 	}
 }
@@ -1363,7 +1353,7 @@ func (api *RestAPI) recordTripStatusReferences(ctx context.Context, status *mode
 	if status.ActiveTripID == "" {
 		return
 	}
-	activeTripID := extractBareEntityID(status.ActiveTripID, agencyID)
+	activeTripID := utils.ExtractBareEntityID(status.ActiveTripID, agencyID)
 	if activeTripID == "" || activeTripID == scheduledTripID {
 		return
 	}
@@ -1530,7 +1520,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 		for _, agencyID := range agencyIDs {
 			stop.ID = utils.FormCombinedID(agencyID, stopID)
 			stop.RouteIDs = filterStopRouteIDs(staticRouteIDs, in.stopRouteIDs, stop.ID)
-			stop.Parent = parentStationID(agencyID, stopData)
+			stop.Parent = reference.ParentStationID(agencyID, stopData)
 			if stop.Parent != "" {
 				agenciesByReferenceID[stop.ID] = agencyID
 			}
@@ -1538,7 +1528,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 		}
 	}
 
-	added, parentRoutes, err := api.missingParentStopsWithAgencies(ctx, references.Stops, agenciesByReferenceID)
+	added, parentRoutes, err := api.references().MissingParentStopsWithAgencies(ctx, references.Stops, agenciesByReferenceID)
 	if err != nil {
 		reqLogger.Warn("failed to resolve parent stops", slog.Any("error", err))
 		return nil
@@ -1613,7 +1603,7 @@ func collectStopRoutes(routesForStop []gtfsdb.GetRoutesForStopsRow, acc *arrival
 		if _, exists := acc.routes[route.ID]; exists {
 			continue
 		}
-		copied := routeFromStopRow(route)
+		copied := reference.RouteFromStopRow(route)
 		acc.routes[route.ID] = &copied
 	}
 	return combinedRouteIDs

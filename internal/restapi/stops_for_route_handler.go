@@ -11,6 +11,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -231,7 +232,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 			LocationType:       int(stop.LocationType.Int64),
 			Lon:                stop.Lon,
 			Name:               nulls.StringOrEmpty(stop.Name),
-			Parent:             parentStationID(agencyID, stop),
+			Parent:             reference.ParentStationID(agencyID, stop),
 			RouteIDs:           routeIdsString,
 			StaticRouteIDs:     routeIdsString,
 			TTSStopName:        nulls.StringOrEmpty(stop.TtsStopName),
@@ -249,14 +250,14 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 	if includeReferences {
 		agencyRef := models.AgencyReferenceFromDatabase(&currentAgency)
 
-		addedParents, _, err := api.missingParentStops(ctx, stopsList)
+		addedParents, _, err := api.references().MissingParentStops(ctx, stopsList)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
 		stopsList = append(stopsList, addedParents...)
 
-		routes, err := api.BuildRouteReferences(ctx, currentAgency.ID, stopsList)
+		routes, err := api.references().BuildRouteReferences(ctx, currentAgency.ID, stopsList)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -270,7 +271,7 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 		// queried here (a stop can be served by more than one agency's routes).
 		// Every such route's agencyId must resolve against references.agencies too.
 		for _, route := range routes {
-			api.appendRouteAgencyReference(ctx, references, route.AgencyID, currentAgency.ID)
+			api.references().AppendRouteAgencyReference(ctx, references, route.AgencyID, currentAgency.ID)
 		}
 	}
 

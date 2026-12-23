@@ -8,6 +8,7 @@ import (
 
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -83,7 +84,7 @@ func (api *RestAPI) routesForLocationHandler(w http.ResponseWriter, r *http.Requ
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-		references.Agencies = buildAgencyReferences(agencies)
+		references.Agencies = reference.BuildAgencyReferences(agencies)
 	}
 
 	// Results must be sorted by ID after maxCount limit is applied.

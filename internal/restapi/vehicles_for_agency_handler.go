@@ -12,6 +12,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -331,7 +332,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			references.Agencies = []models.AgencyReference{models.AgencyReferenceFromDatabase(agency)}
 		}
 
-		stops, stopRoutes, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, id, stopIDs)
+		stops, stopRoutes, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, id, stopIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -343,9 +344,9 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		// other than the one requested, and that agency has to be referenced as well.
 		for combinedRouteID, stopRoute := range stopRoutes {
 			if _, exists := routeRefs[combinedRouteID]; !exists {
-				routeRefs[combinedRouteID] = routeReferenceFromStopRow(stopRoute)
+				routeRefs[combinedRouteID] = reference.RouteReferenceFromStopRow(stopRoute)
 			}
-			api.appendRouteAgencyReference(ctx, references, stopRoute.AgencyID, id)
+			api.references().AppendRouteAgencyReference(ctx, references, stopRoute.AgencyID, id)
 		}
 
 		// Built after the merge above so the stops' routes are included.

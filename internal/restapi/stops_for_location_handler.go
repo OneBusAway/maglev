@@ -16,6 +16,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -177,7 +178,7 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 		combinedRouteIDs := make([]string, 0, len(rids))
 		for _, r := range rids {
-			combinedRouteIDs = append(combinedRouteIDs, utils.FormCombinedID(r.agencyID, r.routeID))
+			combinedRouteIDs = append(combinedRouteIDs, utils.FormCombinedID(r.AgencyID, r.RouteID))
 		}
 		results = append(results, api.buildSearchStopModel(ctx, agency.ID, stop, combinedRouteIDs))
 	}
@@ -245,30 +246,20 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	api.sendResponse(w, r, response)
 }
 
-// parentStationID returns the combined ID of the stop's parent station under
-// agencyID, or "" when the stop has no parent station.
-func parentStationID(agencyID string, stop gtfsdb.Stop) string {
-	parentStation := nulls.StringOrEmpty(stop.ParentStation)
-	if parentStation == "" {
-		return ""
-	}
-	return utils.FormCombinedID(agencyID, parentStation)
-}
-
 // parentStationReferences builds stop references for the parent stations of
 // the given stops, labelled with the same combined IDs the stops' parent
-// fields carry. It also returns the stopRoute pairs serving each station,
+// fields carry. It also returns the reference.StopRoute pairs serving each station,
 // keyed by bare station ID, so their routes can be referenced too.
 func (api *RestAPI) parentStationReferences(
 	ctx context.Context,
 	stopIDs []string,
 	stopMap map[string]gtfsdb.Stop,
 	stopAgency map[string]*gtfsdb.GetAgenciesForStopsRow,
-) ([]models.Stop, map[string][]stopRoute, error) {
+) ([]models.Stop, map[string][]reference.StopRoute, error) {
 	parentIDsByBareID := make(map[string][]string)
 	for _, stopID := range stopIDs {
 		stop := stopMap[stopID]
-		parentID := parentStationID(stopAgency[stopID].ID, stop)
+		parentID := reference.ParentStationID(stopAgency[stopID].ID, stop)
 		bareParentID := nulls.StringOrEmpty(stop.ParentStation)
 		if parentID == "" || slices.Contains(parentIDsByBareID[bareParentID], parentID) {
 			continue
@@ -285,7 +276,7 @@ func (api *RestAPI) parentStationReferences(
 		return nil, nil, err
 	}
 
-	parentStops, routesByStop, err := api.stopReferences(ctx, parents, parentIDsByBareID)
+	parentStops, routesByStop, err := api.references().StopReferences(ctx, parents, parentIDsByBareID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build parent stop references: %w", err)
 	}
@@ -294,10 +285,10 @@ func (api *RestAPI) parentStationReferences(
 
 // collectRouteReferenceIDs marks each route ID, and the agency that
 // owns it, for inclusion in the references block.
-func collectRouteReferenceIDs(routes []stopRoute, routeIDs, agencyIDs map[string]bool) {
+func collectRouteReferenceIDs(routes []reference.StopRoute, routeIDs, agencyIDs map[string]bool) {
 	for _, r := range routes {
-		agencyIDs[r.agencyID] = true
-		routeIDs[utils.FormCombinedID(r.agencyID, r.routeID)] = true
+		agencyIDs[r.AgencyID] = true
+		routeIDs[utils.FormCombinedID(r.AgencyID, r.RouteID)] = true
 	}
 }
 
@@ -334,10 +325,10 @@ func (api *RestAPI) routeIDsByStop(
 	stopIDs []string,
 	stopCodeQuery string,
 	activeServiceIDs []string,
-) (map[string][]stopRoute, error) {
-	byStop := make(map[string][]stopRoute)
+) (map[string][]reference.StopRoute, error) {
+	byStop := make(map[string][]reference.StopRoute)
 	collect := func(stopID, agencyID, routeID string) {
-		byStop[stopID] = append(byStop[stopID], stopRoute{agencyID: agencyID, routeID: routeID})
+		byStop[stopID] = append(byStop[stopID], reference.StopRoute{AgencyID: agencyID, RouteID: routeID})
 	}
 
 	if stopCodeQuery != "" {

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -47,7 +48,7 @@ func (api *RestAPI) agenciesWithCoverageHandler(w http.ResponseWriter, r *http.R
 	references := models.NewEmptyReferences()
 
 	if includeReferences {
-		references.Agencies = buildAgencyReferences(agencies)
+		references.Agencies = reference.BuildAgencyReferences(agencies)
 	}
 
 	response := models.NewListResponse(agenciesWithCoverage, *references, limitExceeded, api.Clock)

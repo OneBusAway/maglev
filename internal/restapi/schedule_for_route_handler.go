@@ -9,6 +9,7 @@ import (
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -315,7 +316,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	if len(uniqueStopIDs) > 0 {
-		modelStops, stopRoutes, err := stopModelsByIDs(api, ctx, agencyID, uniqueStopIDs)
+		modelStops, stopRoutes, err := api.references().StopModelsByIDs(ctx, agencyID, uniqueStopIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -327,10 +328,10 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			if _, ok := routeRefs[combinedID]; ok {
 				continue
 			}
-			references.Routes = append(references.Routes, routeReferenceFromStopRow(row))
-			api.appendRouteAgencyReference(ctx, references, row.AgencyID, agencyID)
+			references.Routes = append(references.Routes, reference.RouteReferenceFromStopRow(row))
+			api.references().AppendRouteAgencyReference(ctx, references, row.AgencyID, agencyID)
 		}
-		if err := api.mergeParentStopsIntoReferences(ctx, references, modelStops, agencyID); err != nil {
+		if err := api.references().MergeParentStopsIntoReferences(ctx, references, modelStops, agencyID); err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}

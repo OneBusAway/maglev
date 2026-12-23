@@ -11,6 +11,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -176,7 +177,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 		return nil, err
 	}
 
-	stops, uniqueRouteMap, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, agencyID, stopIDs)
+	stops, uniqueRouteMap, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, stopIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +185,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 
 	routeRefs := make(map[string]models.Route, len(uniqueRouteMap))
 	for combinedID, route := range uniqueRouteMap {
-		routeRefs[combinedID] = routeReferenceFromStopRow(route)
+		routeRefs[combinedID] = reference.RouteReferenceFromStopRow(route)
 	}
 	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&agency))
 
@@ -197,7 +198,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 		// vehicle-prefixed ID below is only the fallback for an unresolvable route.
 		combinedRouteID := utils.FormCombinedID(agencyID, trip.RouteID)
 
-		routeRef, err := api.routeReferenceForTrip(ctx, trip.RouteID, uniqueRouteMap)
+		routeRef, err := api.references().RouteReferenceForTrip(ctx, trip.RouteID, uniqueRouteMap)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			// A dangling trips.route_id costs one reference, not the response: the
@@ -211,7 +212,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 		default:
 			combinedRouteID = routeRef.ID
 			routeRefs[routeRef.ID] = routeRef
-			api.appendRouteAgencyReference(ctx, references, routeRef.AgencyID, agencyID)
+			api.references().AppendRouteAgencyReference(ctx, references, routeRef.AgencyID, agencyID)
 		}
 
 		tripRef := models.NewTripReference(
@@ -243,7 +244,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 
 	references.Routes = utils.MapValues(routeRefs)
 
-	if err := api.appendTripRouteReferences(ctx, references, agencyID); err != nil {
+	if err := api.references().AppendTripRouteReferences(ctx, references, agencyID); err != nil {
 		return nil, err
 	}
 

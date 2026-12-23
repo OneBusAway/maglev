@@ -73,7 +73,7 @@ func (api *RestAPI) stopsForAgencyHandler(w http.ResponseWriter, r *http.Request
 		routeSource := make([]models.Stop, 0, len(stopsList)+len(parentRefs))
 		routeSource = append(routeSource, stopsList...)
 		routeSource = append(routeSource, parentRefs...)
-		routeRefs, err := api.BuildRouteReferences(ctx, id, routeSource)
+		routeRefs, err := api.references().BuildRouteReferences(ctx, id, routeSource)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -87,7 +87,7 @@ func (api *RestAPI) stopsForAgencyHandler(w http.ResponseWriter, r *http.Request
 		// requested here (a stop can be served by more than one agency's routes).
 		// Every such route's agencyId must resolve against references.agencies too.
 		for _, route := range routeRefs {
-			api.appendRouteAgencyReference(ctx, references, route.AgencyID, id)
+			api.references().AppendRouteAgencyReference(ctx, references, route.AgencyID, id)
 		}
 	}
 
@@ -115,7 +115,7 @@ func (api *RestAPI) buildParentStationReferences(ctx context.Context, agencyID s
 		parentRawIDs = append(parentRawIDs, rawID)
 	}
 
-	parentRefs, _, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, agencyID, parentRawIDs)
+	parentRefs, _, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, parentRawIDs)
 	if err != nil {
 		return nil, err
 	}

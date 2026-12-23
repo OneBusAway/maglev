@@ -395,14 +395,14 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if len(stopIDs) > 0 {
-			stops, _, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, agencyID, stopIDs)
+			stops, _, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, stopIDs)
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
 			}
 			references.Stops = stops
 
-			routes, err := api.BuildRouteReferences(ctx, agencyID, stops)
+			routes, err := api.references().BuildRouteReferences(ctx, agencyID, stops)
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
@@ -411,7 +411,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 			references.Routes = routes
 		}
 
-		if err := api.appendTripRouteReferences(ctx, references, agencyID); err != nil {
+		if err := api.references().AppendTripRouteReferences(ctx, references, agencyID); err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}

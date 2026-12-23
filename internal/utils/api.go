@@ -505,3 +505,14 @@ func ClampRadius(radius float64) float64 {
 	}
 	return radius
 }
+
+// ExtractBareEntityID strips the agency prefix used to produce the ID. It returns
+// "" when agencyID is empty or is not the ID's prefix.
+func ExtractBareEntityID(combinedID, agencyID string) string {
+	if agencyID != "" {
+		if bareID, ok := strings.CutPrefix(combinedID, agencyID+"_"); ok {
+			return bareID
+		}
+	}
+	return ""
+}

@@ -179,7 +179,7 @@ func TestStopsForAgencyBuildStopsListPastSQLiteLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, stops)
 
-	refStops, _, err := stopModelsByIDs(api, ctx, testdata.Raba.ID, stopIDs)
+	refStops, _, err := api.references().StopModelsByIDs(ctx, testdata.Raba.ID, stopIDs)
 	require.NoError(t, err)
 	assert.Empty(t, refStops)
 }

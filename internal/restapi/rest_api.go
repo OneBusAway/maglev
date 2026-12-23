@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/internal/app"
+	"maglev.onebusaway.org/internal/reference"
 )
 
 type RestAPI struct {
@@ -21,3 +22,9 @@ func NewRestAPI(app *app.Application) *RestAPI {
 
 // Shutdown gracefully stops the RestAPI resources
 func (api *RestAPI) Shutdown() {}
+
+// references returns a builder for the stop, route and agency references a
+// response carries.
+func (api *RestAPI) references() *reference.Builder {
+	return reference.NewBuilder(api.GtfsManager, api.DirectionCalculator)
+}

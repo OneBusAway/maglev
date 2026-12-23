@@ -12,6 +12,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -236,7 +237,7 @@ func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
 				keptAgencyRows = append(keptAgencyRows, row)
 			}
 		}
-		references.Agencies = agencyReferencesForStops(keptAgencyRows)
+		references.Agencies = reference.AgencyReferencesForStops(keptAgencyRows)
 
 		var parentRoutes map[string]gtfsdb.GetRoutesForStopsRow
 		references.Stops, parentRoutes, err = api.buildSearchParentStationReferences(ctx, parentIDsByAgency)
@@ -253,13 +254,13 @@ func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, row := range parentRoutes {
 			if !existingAgencies[row.AgencyID] {
-				api.appendRouteAgencyReference(ctx, references, row.AgencyID, "")
+				api.references().AppendRouteAgencyReference(ctx, references, row.AgencyID, "")
 				existingAgencies[row.AgencyID] = true
 			}
 		}
 		utils.SortAgencyReferencesByID(references.Agencies)
 
-		references.Routes = mergeParentRouteReferences(routeReferencesForStops(keptRoutesRows), parentRoutes)
+		references.Routes = reference.MergeParentRouteReferences(reference.RouteReferencesForStops(keptRoutesRows), parentRoutes)
 		utils.SortModelRoutesByName(references.Routes)
 	}
 
@@ -286,7 +287,7 @@ func stopFromSearchRow(row gtfsdb.SearchStopsByNameRow) gtfsdb.Stop {
 
 // buildSearchStopModel builds a stop model for a search result.
 func (api *RestAPI) buildSearchStopModel(ctx context.Context, agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
-	return api.buildStopModel(ctx, agencyID, stop, combinedRouteIDs)
+	return api.references().BuildStopModel(ctx, agencyID, stop, combinedRouteIDs)
 }
 
 // buildSearchParentStationReferences resolves parent stations into references, emitting one
@@ -299,7 +300,7 @@ func (api *RestAPI) buildSearchParentStationReferences(ctx context.Context, pare
 	parentRoutes := make(map[string]gtfsdb.GetRoutesForStopsRow)
 
 	for agencyID, parentIDs := range parentIDsByAgency {
-		refs, routes, err := BuildStopReferencesAndRouteIDsForStops(api, ctx, agencyID, parentIDs)
+		refs, routes, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, parentIDs)
 		if err != nil {
 			return nil, nil, err
 		}

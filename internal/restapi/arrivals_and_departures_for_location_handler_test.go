@@ -1235,7 +1235,7 @@ func TestArrivalsAndDeparturesForLocation_UnderscoreAgencyReferences(t *testing.
 	api := createTestApiWithGTFSFixture(t, mockClock, "underscore-agency-location.zip", files)
 	defer api.Shutdown()
 
-	parents, _, err := api.missingParentStopsWithAgencies(context.Background(), []models.Stop{{
+	parents, _, err := api.references().MissingParentStopsWithAgencies(context.Background(), []models.Stop{{
 		ID:     "AGENCY_ONE_boarding_s3b",
 		Parent: "AGENCY_ONE_s3b",
 	}}, map[string]string{"AGENCY_ONE_boarding_s3b": "AGENCY_ONE"})

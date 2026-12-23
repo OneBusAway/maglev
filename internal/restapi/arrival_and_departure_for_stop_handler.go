@@ -11,6 +11,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
@@ -569,7 +570,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			if _, exists := routeIDSet[route.ID]; exists {
 				continue
 			}
-			routeCopy := routeFromStopRow(route)
+			routeCopy := reference.RouteFromStopRow(route)
 			routeIDSet[route.ID] = &routeCopy
 		}
 
@@ -579,7 +580,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			Lat:                stopData.Lat,
 			Lon:                stopData.Lon,
 			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
-			Parent:             parentStationID(stopAgencyID, stopData),
+			Parent:             reference.ParentStationID(stopAgencyID, stopData),
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
@@ -590,7 +591,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		references.Stops = append(references.Stops, stopRef)
 	}
 
-	addedParents, parentRoutes, err := api.missingParentStops(ctx, references.Stops)
+	addedParents, parentRoutes, err := api.references().MissingParentStops(ctx, references.Stops)
 	if err != nil {
 		reqLogger.Warn("failed to resolve parent stops", "error", err)
 	} else {
@@ -600,7 +601,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			if _, exists := routeIDSet[route.ID]; exists {
 				continue
 			}
-			routeCopy := routeFromStopRow(route)
+			routeCopy := reference.RouteFromStopRow(route)
 			routeIDSet[route.ID] = &routeCopy
 		}
 	}
@@ -635,7 +636,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		reqLogger.Warn("failed to batch fetch agencies", "error", err)
 		references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&stopAgency))
 	} else {
-		references.Agencies = buildAgencyReferences(agencies)
+		references.Agencies = reference.BuildAgencyReferences(agencies)
 	}
 
 	response := models.NewEntryResponse(arrival, *references, api.Clock)

@@ -1184,7 +1184,7 @@ func (rb *referenceBuilder) collectTripIDs(trips []models.TripsForLocationListEn
 
 // buildStopList emits the stop references and registers the routes serving them.
 func (rb *referenceBuilder) buildStopList(stops []gtfsdb.Stop, stopIDsByBareID map[string][]string) error {
-	stopList, routesByStop, err := rb.api.stopReferences(rb.ctx, stops, stopIDsByBareID)
+	stopList, routesByStop, err := rb.api.references().StopReferences(rb.ctx, stops, stopIDsByBareID)
 	if err != nil {
 		return err
 	}
@@ -1195,7 +1195,7 @@ func (rb *referenceBuilder) buildStopList(stops []gtfsdb.Stop, stopIDsByBareID m
 	// GetRoutesByIDs, which queries WHERE routes.id IN (?) using raw IDs.
 	for _, routes := range routesByStop {
 		for _, r := range routes {
-			rb.presentRoutes[r.routeID] = models.Route{}
+			rb.presentRoutes[r.RouteID] = models.Route{}
 		}
 	}
 	return nil
