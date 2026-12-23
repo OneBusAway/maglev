@@ -31,7 +31,7 @@ func (api *RestAPI) reportProblemWithStopHandler(w http.ResponseWriter, r *http.
 	}
 
 	query := r.URL.Query()
-	code := query.Get("code")
+	code := utils.TruncateReportField(query.Get("code"))
 	userComment := utils.TruncateComment(query.Get("userComment"))
 	var fieldErrors map[string][]string
 	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)

@@ -404,11 +404,25 @@ func PaginateSlice[T any](items []T, offset, limit int) ([]T, bool) {
 // MaxCommentLength defines the maximum allowed characters for a user comment
 const MaxCommentLength = 500
 
+// MaxReportFieldLength defines the maximum allowed characters for a problem
+// report's ID, code, date and vehicle number fields.
+const MaxReportFieldLength = 255
+
 // TruncateComment safely truncates a comment to MaxCommentLength runes.
 func TruncateComment(s string) string {
+	return truncateRunes(s, MaxCommentLength)
+}
+
+// TruncateReportField safely truncates a problem report field to
+// MaxReportFieldLength runes.
+func TruncateReportField(s string) string {
+	return truncateRunes(s, MaxReportFieldLength)
+}
+
+func truncateRunes(s string, maxRunes int) string {
 	runes := []rune(s)
-	if len(runes) > MaxCommentLength {
-		return string(runes[:MaxCommentLength])
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
 	}
 	return s
 }
