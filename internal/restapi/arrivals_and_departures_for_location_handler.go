@@ -938,6 +938,8 @@ func (api *RestAPI) parseArrivalsForLocationParams(r *http.Request) (arrivalsFor
 	// itself resolves after agencies are known; see the handler.
 	params.TimeParam, fieldErrors = utils.ParseArrivalTimeParam(queryParams.Get("time"), fieldErrors)
 	params.MaxCount = parseArrivalsForLocationMaxCount(queryParams, addError)
+	// routeType filters arrivals and nearby stops only — matching Java, the stop
+	// search itself is unfiltered, so stopIds is unaffected by routeType.
 	params.RouteTypes, fieldErrors = utils.ParseRouteTypesParam(queryParams, fieldErrors)
 	params.EmptyReturnsNotFound, fieldErrors = utils.ParseBoolParam(queryParams, "emptyReturnsNotFound", false, fieldErrors)
 	params.IncludeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
