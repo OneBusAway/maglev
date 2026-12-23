@@ -158,6 +158,32 @@ func TestVehiclesForAgencyHandler_OccupancyPropagation(t *testing.T) {
 		"tripStatus.occupancyStatus must receive the same GTFS-RT value")
 }
 
+// TestVehiclesForAgencyHandler_OccupancyDefaultsUnavailable verifies that when
+// occupancy capacity and count are unavailable, both the top-level VehicleStatus
+// and nested TripStatus default to -1.
+func TestVehiclesForAgencyHandler_OccupancyDefaultsUnavailable(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	trip := mustGetTrip(t, api)
+	const vehicleID = "v_occ_defaults"
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
+
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
+	vehicle := findVehicleStatusByID(model.Data.List, vehicleID)
+	require.NotNil(t, vehicle, "mock vehicle not returned by VehiclesForAgencyID")
+	assert.Equal(t, -1, vehicle.OccupancyCapacity,
+		"vehicleStatus.occupancyCapacity must default to -1 when unavailable")
+	assert.Equal(t, -1, vehicle.OccupancyCount,
+		"vehicleStatus.occupancyCount must default to -1 when unavailable")
+	require.NotNil(t, vehicle.TripStatus, "tripStatus must be present when vehicle has a trip")
+	assert.Equal(t, -1, vehicle.TripStatus.OccupancyCapacity,
+		"tripStatus.occupancyCapacity must default to -1 when unavailable")
+	assert.Equal(t, -1, vehicle.TripStatus.OccupancyCount,
+		"tripStatus.occupancyCount must default to -1 when unavailable")
+}
+
 // TestVehiclesForAgencyHandler_VehicleWithoutTrip verifies the invariant that vehicles
 // with Trip == nil are excluded from the vehicles-for-agency response.
 func TestVehiclesForAgencyHandler_VehicleWithoutTrip(t *testing.T) {
