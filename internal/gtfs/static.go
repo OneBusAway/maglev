@@ -211,6 +211,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 
 	translations, err := manager.GtfsDB.Queries.GetAllTranslations(ctx)
 	if err != nil {
+		manager.clearTranslations()
 		return false, err
 	}
 	manager.setTranslations(translations)

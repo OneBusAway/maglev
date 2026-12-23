@@ -401,12 +401,12 @@ func (manager *Manager) Shutdown(ctx context.Context) error {
 }
 
 type TranslationKey struct {
-	tableName  string
-	fieldName  string
-	recordID   string
-	subID      string
-	fieldValue string
-	language   string
+	TableName  string
+	FieldName  string
+	RecordID   string
+	SubID      string
+	FieldValue string
+	Language   string
 }
 
 func (manager *Manager) GetTranslation(key TranslationKey) (string, bool) {
@@ -416,23 +416,27 @@ func (manager *Manager) GetTranslation(key TranslationKey) (string, bool) {
 	return val, found
 }
 
-func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
+func (manager *Manager) clearTranslations() {
 	manager.translationsMutex.Lock()
 	defer manager.translationsMutex.Unlock()
 
 	clear(manager.translationsCache)
+}
+
+func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
+	manager.clearTranslations()
 
 	for _, translation := range translations {
 		key := TranslationKey{
-			tableName: translation.TableName,
-			fieldName: translation.FieldName,
-			language:  translation.Language,
+			TableName: translation.TableName,
+			FieldName: translation.FieldName,
+			Language:  translation.Language,
 		}
 		if translation.FieldValue.Valid {
-			key.fieldValue = translation.FieldValue.String
+			key.FieldValue = translation.FieldValue.String
 		} else {
-			key.recordID = translation.RecordID.String
-			key.subID = translation.RecordSubID.String
+			key.RecordID = translation.RecordID.String
+			key.SubID = translation.RecordSubID.String
 		}
 		manager.translationsCache[key] = translation.Translation
 	}
