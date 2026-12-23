@@ -765,6 +765,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
 		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
 		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
+		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -834,6 +835,52 @@ func TestStoreGtfsDataTranslationsImportAndReimport(t *testing.T) {
 	assert.Equal(t, "fr", gotAfter[0].Language)
 	assert.Equal(t, "Gare Centrale", gotAfter[0].Translation)
 	assert.Equal(t, "stop_1", gotAfter[0].RecordID.String)
+}
+
+// TestDatabaseMigration_RebuildsSearchIndexes checks that a version 3 database,
+// whose tokenizer split words at combining marks, gets its search indexes
+// rebuilt from the names already stored, without a new import.
+func TestDatabaseMigration_RebuildsSearchIndexes(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewClient(Config{DBPath: filepath.Join(t.TempDir(), "v3.db"), Env: appconf.Development})
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	_, err = client.DB.ExecContext(ctx, `
+		DROP TABLE routes_fts;
+		CREATE VIRTUAL TABLE routes_fts USING fts5 (
+			id UNINDEXED, agency_id UNINDEXED, short_name, long_name, desc,
+			content = 'routes', content_rowid = 'rowid'
+		);
+		DROP TABLE stops_fts;
+		CREATE VIRTUAL TABLE stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61');
+		INSERT INTO agencies (id, name, url, timezone) VALUES ('a', 'A', 'http://a.example', 'UTC');
+		INSERT INTO routes (id, agency_id, long_name, type) VALUES ('r1', 'a', 'की लाइन', 3), ('r2', 'a', 'कुतुब लाइन', 3);
+		INSERT INTO stops (id, name, lat, lon) VALUES ('s1', 'की बाज़ार', 28.6, 77.2), ('s2', 'कुतुब मीनार', 28.6, 77.2);
+		PRAGMA user_version = 3;
+	`)
+	require.NoError(t, err)
+
+	matches := func(table string) []string {
+		rows, err := client.DB.QueryContext(ctx, fmt.Sprintf(`SELECT id FROM %[1]s WHERE %[1]s MATCH '"की"*' ORDER BY id`, table))
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var ids []string
+		for rows.Next() {
+			var id string
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	require.Equal(t, []string{"r1", "r2"}, matches("routes_fts"))
+	require.Equal(t, []string{"s1", "s2"}, matches("stops_fts"))
+
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
+
+	assert.Equal(t, []string{"r1"}, matches("routes_fts"))
+	assert.Equal(t, []string{"s1"}, matches("stops_fts"))
 }
 
 func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {

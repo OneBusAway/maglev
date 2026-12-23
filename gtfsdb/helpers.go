@@ -166,7 +166,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -191,6 +191,19 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	}
 
 	if currentVersion < schemaVersion {
+		// CREATE ... IF NOT EXISTS keeps an existing table's old tokenizer, so
+		// drop the search indexes here and refill them after the DDL.
+		var searchIndexes int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('routes_fts', 'stops_fts')`,
+		).Scan(&searchIndexes); err != nil {
+			return fmt.Errorf("failed to inspect search indexes: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS routes_fts; DROP TABLE IF EXISTS stops_fts`); err != nil {
+			return fmt.Errorf("failed to drop search indexes: %w", err)
+		}
+
 		statements := strings.Split(ddl, "-- migrate")
 
 		for _, stmt := range statements {
@@ -205,6 +218,15 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 					trimmedStmt,
 					err,
 				)
+			}
+		}
+
+		if searchIndexes > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO routes_fts (routes_fts) VALUES ('rebuild');
+				INSERT INTO stops_fts (rowid, id, stop_name) SELECT rowid, id, name FROM stops;
+			`); err != nil {
+				return fmt.Errorf("failed to rebuild search indexes: %w", err)
 			}
 		}
 
