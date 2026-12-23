@@ -312,10 +312,10 @@ func TestReloadStatic_ReplacesTranslationsCache(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
 
 	staleKey := TranslationKey{
-		tableName: "stops",
-		fieldName: "stop_name",
-		recordID:  "OLD_STOP",
-		language:  "nl",
+		TableName: "stops",
+		FieldName: "stop_name",
+		RecordID:  "OLD_STOP",
+		Language:  "nl",
 	}
 	manager.translationsCache[staleKey] = "Oude Halte"
 
@@ -326,10 +326,10 @@ func TestReloadStatic_ReplacesTranslationsCache(t *testing.T) {
 	assert.False(t, foundOld, "stale manual translations should be cleared on reload")
 
 	got, foundNew := manager.GetTranslation(TranslationKey{
-		tableName: "stops",
-		fieldName: "stop_name",
-		recordID:  "S8815040",
-		language:  "nl",
+		TableName: "stops",
+		FieldName: "stop_name",
+		RecordID:  "S8815040",
+		Language:  "nl",
 	})
 	require.True(t, foundNew)
 	assert.Equal(t, "Brussel-West", got)
