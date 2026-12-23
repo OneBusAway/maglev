@@ -58,6 +58,58 @@ func TestTripUpdatesForAgencyHandler(t *testing.T) {
 	assert.Equal(t, "S1", feed.GetEntity()[0].GetTripUpdate().GetStopTimeUpdate()[0].GetStopId())
 }
 
+func TestTripUpdatesForAgencyExport_DuplicateRuns(t *testing.T) {
+	// Both duplicates use the same static trip in the RABA fixture.
+	const templateID = "84f4520e-88b6-4ee6-8975-856799bc1359"
+	const serviceDate = "20261223"
+	var entities []*gtfsrt.FeedEntity
+	for i, start := range []string{"13:30:00", "14:30:00"} {
+		runID := "duplicate-" + strconv.Itoa(i)
+		entities = append(entities, &gtfsrt.FeedEntity{
+			Id: proto.String(runID),
+			TripUpdate: &gtfsrt.TripUpdate{
+				Trip: &gtfsrt.TripDescriptor{
+					TripId:               proto.String(templateID),
+					ScheduleRelationship: gtfsrt.TripDescriptor_DUPLICATED.Enum(),
+				},
+				TripProperties: &gtfsrt.TripUpdate_TripProperties{
+					TripId:    proto.String(runID),
+					StartDate: proto.String(serviceDate),
+					StartTime: proto.String(start),
+				},
+				StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{{
+					StopSequence: proto.Uint32(1),
+					Arrival:      &gtfsrt.TripUpdate_StopTimeEvent{Delay: proto.Int32(int32(i + 1))},
+				}},
+			},
+		})
+	}
+	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0")},
+		Entity: entities,
+	})
+	require.NoError(t, err)
+	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload)
+	defer cleanup()
+
+	body, err := encodeTripUpdatesFeed(api.GtfsManager.TripUpdatesForAgency(testdata.Raba.ID))
+	require.NoError(t, err)
+	feed := decodeFeed(t, body)
+	require.Len(t, feed.GetEntity(), len(entities))
+	for i, entity := range feed.GetEntity() {
+		want := entities[i].GetTripUpdate()
+		got := entity.GetTripUpdate()
+		assert.Equal(t, templateID, got.GetTrip().GetTripId())
+		assert.Equal(t, "151", got.GetTrip().GetRouteId())
+		assert.Equal(t, gtfsrt.TripDescriptor_DUPLICATED, got.GetTrip().GetScheduleRelationship())
+		require.NotNil(t, got.GetTripProperties())
+		assert.True(t, proto.Equal(want.GetTripProperties(), got.GetTripProperties()))
+		require.Len(t, got.GetStopTimeUpdate(), 1)
+		assert.True(t, proto.Equal(want.GetStopTimeUpdate()[0], got.GetStopTimeUpdate()[0]))
+		assert.Equal(t, want.GetTripProperties().GetTripId()+"_"+serviceDate+"_"+want.GetTripProperties().GetStartTime(), entity.GetId())
+	}
+}
+
 func TestTripUpdatesForAgencyHandler_DistinctTripIdentities(t *testing.T) {
 	type tripFields struct {
 		tripID, date, startTime string
