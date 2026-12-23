@@ -240,13 +240,13 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	case params.ServiceDate != nil:
 		date = servicedate.FromInstant(*params.ServiceDate, loc)
 	case params.VehicleID != "":
-		date = api.tripUpdateVehicleServiceDate(ctx, trip.ID, currentTime, loc)
+		date, err = api.vehicleServiceDate(ctx, api.positionVehicleByID(params.VehicleID, agencyID), trip.ID, currentTime, loc)
 	default:
 		date, err = api.runningServiceDateForTrip(ctx, trip, currentTime, loc)
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
+	}
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
 	}
 	serviceDate := date.Midnight(loc)
 	serviceStart := date.Start(loc)
