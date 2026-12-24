@@ -164,6 +164,15 @@ func TestCalculateStopDirection_IgnoresNonIncreasingShapeDistances(t *testing.T)
 			shapeDistances: []string{"", "", "", "1400", "", "", ""},
 			expected:       correct,
 		},
+		{
+			name:          "negative increasing shape distances",
+			stopDistances: increasingStops,
+			shapeDistances: []string{
+				"-700", "-600", "-500", "-400",
+				"-300", "-200", "-100",
+			},
+			expected: correct,
+		},
 	}
 
 	for _, tt := range tests {
@@ -201,6 +210,10 @@ func TestShapeDistancesCanLocateAStop(t *testing.T) {
 		{"single distance", distance(nil, 100.0, nil), false},
 		{"none at all", distance(nil, nil), false},
 		{"empty", nil, false},
+		{"negative increasing", distance(-700.0, -600.0, -500.0), false},
+		{"NaN", distance(0.0, math.NaN(), 900.0), false},
+		{"positive infinity", distance(0.0, math.Inf(1)), false},
+		{"negative infinity", distance(math.Inf(-1), 900.0), false},
 	}
 
 	for _, tt := range tests {
