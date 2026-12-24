@@ -2,9 +2,12 @@ package gtfsdb
 
 import (
 	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +32,11 @@ func calendarFeedWithExceptions(calendarRows, serviceID, exceptionRows string) m
 	return files
 }
 
+// twoTripStopTimes gives two trips the stop times they need to survive the filter.
+const twoTripStopTimes = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+	"t1,08:00:00,08:00:00,st1,1\nt1,08:10:00,08:10:00,st2,2\n" +
+	"t2,09:00:00,09:00:00,st1,1\nt2,09:10:00,09:10:00,st2,2\n"
+
 // importCalendarFeed imports the feed and returns the client, so a test can check
 // that a refused refresh left the stored schedule alone.
 func importCalendarFeed(t *testing.T, files map[string]string, hashByte string) *Client {
@@ -43,22 +51,52 @@ func importCalendarFeed(t *testing.T, files map[string]string, hashByte string) 
 }
 
 // A feed whose only service is an inverted row plans no service on any date, so it is
-// refused. Importing it would leave the database with no planned service at all.
+// refused at parse time, before anything is stored.
 func TestStoreGtfsDataRefusesAFeedWhoseOnlyServiceIsInverted(t *testing.T) {
-	client := newTestClient(t)
 	feed := zipFiles(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
 	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("a", 64), Source: "source"})
 	require.ErrorContains(t, err, "plan no service", "an inverted-only feed is not a feed with service")
+}
 
-	var calendarRows, trips int
-	require.NoError(t, client.DB.QueryRow(`SELECT count(*) FROM calendar`).Scan(&calendarRows))
-	require.NoError(t, client.DB.QueryRow(`SELECT count(*) FROM trips`).Scan(&trips))
-	assert.Zero(t, calendarRows)
-	assert.Zero(t, trips)
+// A service can enable a weekday its own range never reaches. A Monday-only row whose
+// start and end are the same Sunday plans no operating date, so a refresh made of it
+// and an inverted row would store a schedule where nothing ever runs.
+func TestStoreGtfsDataRefusesAServiceWhoseEnabledWeekdayIsOutsideItsRange(t *testing.T) {
+	rows := "bad,1,1,1,1,1,0,0,20251231,20240101\n" +
+		"monday_only,1,0,0,0,0,0,0,20250601,20250601\n"
+	files := calendarFeed(rows, "monday_only")
+	files["trips.txt"] = "route_id,service_id,trip_id\nr,monday_only,t1\nr,bad,t2\n"
+	files["stop_times.txt"] = twoTripStopTimes
+
+	feed := zipFiles(t, files)
+	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("d", 64), Source: "source"})
+	require.ErrorContains(t, err, "plan no service",
+		"a weekday the range never reaches is not an operating date")
+	require.ErrorContains(t, err, "1 with no enabled weekday inside their date range")
+}
+
+// The other side of the same line: the same Monday-only service is service when its
+// range does reach a Monday, so the refusal must not take it.
+func TestStoreGtfsDataAcceptsAServiceWhoseEnabledWeekdayFallsInsideItsRange(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("monday_only,1,0,0,0,0,0,0,20250602,20250602\n", "monday_only"), "e")
+
+	ids, err := client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
+	require.NoError(t, err)
+	assert.Contains(t, ids, "monday_only")
+}
+
+// A calendar row with no weekday flags plans no regular day, so on its own it is not
+// service, even when a type-2 removal names it.
+func TestStoreGtfsDataRefusesAServiceWhoseOnlyEntryIsARemoval(t *testing.T) {
+	files := calendarFeedWithExceptions("no_days,0,0,0,0,0,0,0,20240101,20251231\n", "no_days", "no_days,20250602,2\n")
+	feed := zipFiles(t, files)
+	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("f", 64), Source: "source"})
+	require.ErrorContains(t, err, "plan no service", "a row with no weekday flags plans nothing, and a removal adds nothing")
 }
 
 // The same feed arriving as a refresh must not replace a working schedule with one that
-// plans no service: the previous feed stays in place and the refresh fails.
+// plans no service. The refusal happens while the feed is parsed, before StoreGtfsData
+// clears anything, so the stored schedule keeps serving.
 func TestStoreGtfsDataKeepsTheStoredFeedWhenTheReplacementPlansNoService(t *testing.T) {
 	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
 
@@ -105,6 +143,19 @@ func TestStoreGtfsDataRefusesARefreshWhoseTripsUseOnlyAServiceThatPlansNothing(t
 	assert.Equal(t, 1, calendarRows, "the refused feed leaves the stored calendar alone")
 }
 
+// The refusal names how many services the trips use, not how many trips there are.
+func TestStoreGtfsDataCountsDistinctServicesInTheRefusal(t *testing.T) {
+	rows := "bad,1,1,1,1,1,0,0,20251231,20240101\nunused,1,1,1,1,1,0,0,20240101,20251231\n"
+	files := calendarFeed(rows, "bad")
+	files["trips.txt"] = "route_id,service_id,trip_id\nr,bad,t1\nr,bad,t2\n"
+	files["stop_times.txt"] = twoTripStopTimes
+
+	feed := zipFiles(t, files)
+	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("c", 64), Source: "source"})
+	require.ErrorContains(t, err, "the 1 service(s) the trips use plan none",
+		"two trips on one unplanned service are one service")
+}
+
 // A type-2 exception removes service and adds none, so it is not service on its own: an
 // inverted row whose only companion is a removal still plans nothing and is refused.
 func TestStoreGtfsDataRefusesAnInvertedRowWhoseOnlyOtherEntryIsARemoval(t *testing.T) {
@@ -134,4 +185,53 @@ func TestStoreGtfsDataAcceptsAServiceWhoseOnlyEntryIsAnAddedDate(t *testing.T) {
 	ids, err := client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
 	require.NoError(t, err)
 	assert.Contains(t, ids, "add")
+}
+
+// go-gtfs drops a trip whose service id has no calendar row while it parses, so such a
+// feed still imports. This pins that the compatibility is real rather than assumed.
+func TestStoreGtfsDataAcceptsAFeedWithATripOnAnUndefinedService(t *testing.T) {
+	files := calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good")
+	files["trips.txt"] = "route_id,service_id,trip_id\nr,good,t1\nr,nosuchservice,t2\n"
+	files["stop_times.txt"] = twoTripStopTimes
+
+	client := importCalendarFeed(t, files, "9")
+
+	trips, err := client.Queries.ListTrips(t.Context())
+	require.NoError(t, err)
+	require.Len(t, trips, 1, "only the trip with a calendar row is stored")
+	assert.Equal(t, "t1", trips[0].ID)
+}
+
+// The undefined-service branch only sees data assembled in memory, because go-gtfs
+// drops those trips first. It logs rather than refuses, so such a feed still imports.
+func TestValidateAndFilterGTFSDataLogsATripOnAnUndefinedService(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	route := &gtfs.Route{Id: "r"}
+	service := &gtfs.Service{Id: "good"}
+	data := &gtfs.Static{
+		Agencies: []gtfs.Agency{{Id: "a"}},
+		Routes:   []gtfs.Route{*route},
+		Stops:    []gtfs.Stop{{Id: "st1"}},
+		Services: []gtfs.Service{{
+			Id:        service.Id,
+			Monday:    true,
+			StartDate: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
+			EndDate:   time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC),
+		}},
+		Trips: []gtfs.ScheduledTrip{
+			{ID: "t1", Route: route, Service: service},
+			{ID: "t2", Route: route, Service: &gtfs.Service{Id: "nosuchservice"}},
+		},
+	}
+
+	err := validateAndFilterGTFSData(data, nil, func(int) string { return "" })
+	require.NoError(t, err, "an undefined service reference is not fatal")
+
+	out := buf.String()
+	require.Contains(t, out, "trips reference service ids with no calendar or calendar_dates row")
+	require.Contains(t, out, "trips=1")
 }
