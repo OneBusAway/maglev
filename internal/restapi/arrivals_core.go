@@ -904,7 +904,7 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 	if inRange(arrival) || inRange(departure) {
 		return true
 	}
-	predictedArrival, predictedDeparture, predicted := api.getPredictedTimes(ctx, ast.TripID, ast.ServiceDate.Midnight(location), ast.StopID, int64(ast.StopSequence), arrival, departure)
+	predictedArrival, predictedDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, ast.ServiceDate.Midnight(location), ast.StopID, int64(ast.StopSequence), arrival, departure)
 	return predicted && (inRange(predictedArrival) || inRange(predictedDeparture))
 }
 
@@ -1128,7 +1128,7 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	// matching a prediction needs the unmodified value. The response's
 	// stopSequence field is a position within the trip instead — see
 	// tripStopIndex.stopPosition.
-	predictedArrivalTime, predictedDepartureTime, predicted := api.getPredictedTimes(
+	predictedArrivalTime, predictedDepartureTime, predicted, skipped := api.getPredictedTimes(
 		ctx,
 		st.TripID,
 		in.serviceDate.Midnight(in.location),
@@ -1137,6 +1137,10 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 		scheduledArrivalTime,
 		scheduledDepartureTime,
 	)
+
+	if skipped {
+		return nil, nil
+	}
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 

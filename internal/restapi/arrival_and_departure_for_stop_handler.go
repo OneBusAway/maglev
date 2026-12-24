@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -330,6 +331,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		return
 	}
 
+	predictedArrival, predictedDeparture, isPredicted, skipped := api.getPredictedTimes(
+		ctx, tripID, serviceMidnight, stopCode, matchedStopTime.StopSequence, scheduledArrivalTime, scheduledDepartureTime)
+	if skipped {
+		api.sendNotFound(w, r)
+		return
+	}
+
 	if vehicle != nil && vehicle.Trip != nil {
 		// Matches tripStatus.vehicleId (set by BuildTripStatus below), and clients
 		// round-trip it into /trip-for-vehicle/{id} and /trip-details/{id}?vehicleId=...
@@ -359,10 +367,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if status != nil {
 		startTripStatusAtServiceStart(status, freqMap, tripID, serviceStart, currentTime)
 		tripStatus = status
-
-		// getPredictedTimes now returns 3 values (arr, dep, isPredicted)
-		// and includes trip-level Delay fallback for consistency with the plural handler
-		predictedArrival, predictedDeparture, isPredicted := api.getPredictedTimes(ctx, tripID, serviceMidnight, stopCode, matchedStopTime.StopSequence, scheduledArrivalTime, scheduledDepartureTime)
 
 		if isPredicted {
 			predictedArrivalTime = predictedArrival
@@ -652,8 +656,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 //  2. Propagated delay — uses delay from the closest prior stop in the trip
 //  3. Trip-level delay — falls back to TripUpdate.Delay when no per-stop data exists
 //
-// Returns (predictedArrivalMs, predictedDepartureMs, isPredicted).
-// Returns (time.Time{}, time.Time{}, false) if no prediction can be made.
+// A skipped visit has no prediction and must be omitted from arrivals.
 //
 // The update expires with its vehicle's record. A later update from the same
 // vehicle can refresh it, but another vehicle's update cannot.
@@ -664,13 +667,13 @@ func (api *RestAPI) getPredictedTimes(
 	stopCode string,
 	targetStopSequence int64,
 	scheduledArrivalTime, scheduledDepartureTime time.Time,
-) (predictedArrivalTime, predictedDepartureTime time.Time, predicted bool) {
+) (predictedArrivalTime, predictedDepartureTime time.Time, predicted, skipped bool) {
 	realTimeTrip, _ := api.GtfsManager.GetTripUpdateByID(tripID)
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
-		return time.Time{}, time.Time{}, false
+		return time.Time{}, time.Time{}, false, false
 	}
 	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, serviceDate)) {
-		return time.Time{}, time.Time{}, false
+		return time.Time{}, time.Time{}, false, false
 	}
 
 	var arrivalOffset, departureOffset *time.Duration
@@ -707,7 +710,8 @@ func (api *RestAPI) getPredictedTimes(
 			}
 		}
 
-		if seq != -1 && seq < targetStopSequence && seq > closestPriorSequence {
+		if seq != -1 && seq < targetStopSequence && seq > closestPriorSequence &&
+			stu.ScheduleRelationship != gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
 			closestPriorSequence = seq
 			propagatedDelay = 0
 			if stu.Departure != nil && stu.Departure.Delay != nil {
@@ -722,6 +726,9 @@ func (api *RestAPI) getPredictedTimes(
 		target = stopIDFallback
 	}
 	if target != nil {
+		if target.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
+			return time.Time{}, time.Time{}, false, tripUpdateOnServiceDate(*realTimeTrip, serviceDate)
+		}
 		foundTarget = true
 		if target.Arrival != nil {
 			if target.Arrival.Time != nil {
@@ -759,7 +766,7 @@ func (api *RestAPI) getPredictedTimes(
 			arrivalOffset = &delay
 			departureOffset = &delay
 		} else {
-			return time.Time{}, time.Time{}, false
+			return time.Time{}, time.Time{}, false, false
 		}
 	}
 
@@ -797,7 +804,7 @@ func (api *RestAPI) getPredictedTimes(
 	predictedArrival := scheduledArrivalTime.Add(*arrivalOffset)
 	predictedDeparture := scheduledDepartureTime.Add(*departureOffset)
 
-	return predictedArrival, predictedDeparture, true
+	return predictedArrival, predictedDeparture, true, false
 }
 
 // findStopTimeForTripStop locates the stop_time row for stopCode within an
