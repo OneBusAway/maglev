@@ -37,7 +37,7 @@ func (api *RestAPI) reportProblemWithStopHandler(w http.ResponseWriter, r *http.
 	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
 	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
 	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
-	fieldErrors = validateUserCoordinates(query, userLat, userLon, fieldErrors)
+	fieldErrors = validateUserLocationParams(query, userLat, userLon, userLocationAccuracy, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return

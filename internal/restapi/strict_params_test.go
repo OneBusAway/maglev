@@ -67,6 +67,13 @@ func TestStrictProblemReportsWithStop(t *testing.T) {
 			})
 		}
 	}
+	for _, raw := range []string{"-10", "-0.1"} {
+		t.Run("userLocationAccuracy/"+raw, func(t *testing.T) {
+			resp, model := callAPIHandler[strictValidationResponse](t, api, endpoint+"&userLocationAccuracy="+url.QueryEscape(raw))
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.NotEmpty(t, model.Data.FieldErrors["userLocationAccuracy"])
+		})
+	}
 	var count int
 	require.NoError(t, api.GtfsManager.GtfsDB.DB.QueryRow("SELECT count(*) FROM problem_reports_stop"+filter).Scan(&count))
 	require.Zero(t, count, "rejected reports must not be stored")
@@ -124,6 +131,13 @@ func TestStrictProblemReportsWithTrip(t *testing.T) {
 				assert.NotEmpty(t, model.Data.FieldErrors[field])
 			})
 		}
+	}
+	for _, raw := range []string{"-10", "-0.1"} {
+		t.Run("userLocationAccuracy/"+raw, func(t *testing.T) {
+			resp, model := callAPIHandler[strictValidationResponse](t, api, endpoint+"&userLocationAccuracy="+url.QueryEscape(raw))
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.NotEmpty(t, model.Data.FieldErrors["userLocationAccuracy"])
+		})
 	}
 	for _, raw := range []string{"1", "0", "t", "f", "bad"} {
 		t.Run("userOnVehicle/"+raw, func(t *testing.T) {
