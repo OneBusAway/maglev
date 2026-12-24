@@ -1446,13 +1446,13 @@ ORDER BY created_at DESC;
 -- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) FILTER (WHERE calendar.id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar
     WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
-      AND EXISTS (SELECT 1 FROM trips WHERE trips.service_id = calendar.id)
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates
+    SELECT MAX(date) FILTER (WHERE calendar_dates.service_id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar_dates
     WHERE exception_type = 1
-      AND EXISTS (SELECT 1 FROM trips WHERE trips.service_id = calendar_dates.service_id)
 );
 
 -- name: GetRouteServiceSpan :one
