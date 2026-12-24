@@ -166,8 +166,8 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-// Version 5 reimports cached feeds to populate inherited wheelchair boarding.
-const schemaVersion = 5
+// Version 6 reimports cached feeds to restore explicit agency IDs.
+const schemaVersion = 6
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
