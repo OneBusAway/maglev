@@ -231,16 +231,31 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 		}
 
 		var hasTTSStopName int
+		var hasLevelID int
 		if err := tx.QueryRowContext(
 			ctx,
 			`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
 		).Scan(&hasTTSStopName); err != nil {
 			return fmt.Errorf("failed to inspect stops schema: %w", err)
 		}
-		if hasTTSStopName == 0 {
-			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
-				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'level_id'`,
+		).Scan(&hasLevelID); err != nil {
+			return fmt.Errorf("failed to inspect stops schema: %w", err)
+		}
+		if hasTTSStopName == 0 || hasLevelID == 0 {
+			if hasTTSStopName == 0 {
+				if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
+					return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+				}
 			}
+			if hasLevelID == 0 {
+				if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN level_id TEXT REFERENCES levels (id)`); err != nil {
+					return fmt.Errorf("failed to add level_id column to stops: %w", err)
+				}
+			}
+
 			// Invalidate file_source so the next startup re-imports the feed and
 			// populates tts_stop_name, while keeping file_hash intact (reimport logs
 			// slice FileHash[:8]).
@@ -499,6 +514,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	}
 
 	var allStopParams []CreateStopParams
+	retainedStopIDs := make(map[string]struct{})
 	for _, s := range data.Static.Stops {
 		// Skip stops without coordinates to prevent nil pointer dereference and avoid
 		// storing invalid (0,0) placeholder coordinates that would contaminate spatial
@@ -550,13 +566,27 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		}
 
 		allStopParams = append(allStopParams, params)
+		retainedStopIDs[s.Id] = struct{}{}
 	}
 	if err := c.bulkInsertStops(ctx, slices.Values(allStopParams), tx); err != nil {
 		return false, fmt.Errorf("unable to create stops: %w", err)
 	}
 
+	var skippedPathways int
 	var allPathwayParams []CreatePathwayParams
 	for _, p := range data.Static.Pathways {
+		if p.From == nil || p.To == nil {
+			skippedPathways++
+			continue
+		}
+		if _, ok := retainedStopIDs[p.From.Id]; !ok {
+			skippedPathways++
+			continue
+		}
+		if _, ok := retainedStopIDs[p.To.Id]; !ok {
+			skippedPathways++
+			continue
+		}
 		params := CreatePathwayParams{
 			ID:                   p.Id,
 			FromStopID:           p.From.Id,
@@ -576,6 +606,9 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	}
 	if err := c.bulkInsertPathways(ctx, slices.Values(allPathwayParams), tx); err != nil {
 		return false, fmt.Errorf("unable to create pathways: %w", err)
+	} else if skippedPathways > 0 {
+		logger.Warn("skipping pathways referencing stops excluded during import",
+			slog.Int("count", skippedPathways))
 	}
 
 	var allTranslationParams []CreateTranslationParams
@@ -1021,6 +1054,9 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 	if err := q.ClearCalendar(ctx); err != nil {
 		return fmt.Errorf("error clearing calendar: %w", err)
 	}
+	if err := q.ClearPathways(ctx); err != nil {
+		return fmt.Errorf("error clearing pathways: %w", err)
+	}
 	if err := q.ClearStops(ctx); err != nil {
 		return fmt.Errorf("error clearing stops: %w", err)
 	}
@@ -1035,9 +1071,6 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 	}
 	if err := q.ClearLevels(ctx); err != nil {
 		return fmt.Errorf("error clearing levels: %w", err)
-	}
-	if err := q.ClearPathways(ctx); err != nil {
-		return fmt.Errorf("error clearing pathways: %w", err)
 	}
 	return nil
 }
@@ -1226,10 +1259,10 @@ func (d *droppedRouteColors) log(logger *slog.Logger) {
 var stopInsert = batchInsert[CreateStopParams]{
 	table: "stops",
 	columns: []string{"id", "code", "name", "\"desc\"", "lat", "lon", "zone_id", "url",
-		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station", "tts_stop_name"},
+		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station", "tts_stop_name", "level_id"},
 	appendArgs: func(args []any, s CreateStopParams) []any {
 		return append(args, s.ID, s.Code, s.Name, s.Desc, s.Lat, s.Lon, s.ZoneID, s.Url,
-			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation, s.TtsStopName)
+			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation, s.TtsStopName, s.LevelID)
 	},
 	progressInterval: 10_000,
 	insertPrefix:     "INSERT OR REPLACE INTO",
