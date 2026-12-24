@@ -1363,7 +1363,7 @@ func TestInServiceTripIDs_BatchesLargeStopSets(t *testing.T) {
 	batched, err := api.inServiceTripIDs(ctx, stopIDs, resolver, map[string]struct{}{})
 	require.NoError(t, err)
 
-	sinceMidnightNs := wallClockSinceMidnightNs(currentTime)
+	sinceMidnightNs := int64(currentTime.Sub(servicedate.Of(currentTime).Start(currentTime.Location())))
 	singleQuery, err := api.GtfsManager.GtfsDB.Queries.GetInServiceTripIDsForStops(ctx, gtfsdb.GetInServiceTripIDsForStopsParams{
 		StopIds:     stopIDs[:len(stops)],
 		ServiceIds:  serviceIDs,

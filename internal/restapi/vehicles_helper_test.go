@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 )
 
 func TestGetVehicleStatusAndPhase_NilVehicle(t *testing.T) {
@@ -337,28 +339,30 @@ func TestResolveActiveTripID(t *testing.T) {
 		midWindowNs := (active.EarliestTime.Int64 + active.LatestTime.Int64) / 2
 		refTime := serviceDate.Add(time.Duration(midWindowNs))
 
-		got := api.resolveActiveTripID(ctx, nominal.ID, refTime)
+		got, gotDate := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, active.ID, got,
 			"expected the trip whose scheduled window contains the reference time")
+		assert.True(t, serviceDate.Equal(gotDate),
+			"a same-day match keeps the reference date, got %v", gotDate)
 	})
 
 	t.Run("returns nominal trip within its own window", func(t *testing.T) {
 		midWindowNs := (nominal.EarliestTime.Int64 + nominal.LatestTime.Int64) / 2
 		refTime := serviceDate.Add(time.Duration(midWindowNs))
 
-		got := api.resolveActiveTripID(ctx, nominal.ID, refTime)
+		got, _ := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, nominal.ID, got)
 	})
 
 	t.Run("falls back to nominal when no window matches", func(t *testing.T) {
 		// A time before any block trip starts.
 		refTime := serviceDate.Add(-1 * time.Hour)
-		got := api.resolveActiveTripID(ctx, nominal.ID, refTime)
+		got, _ := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, nominal.ID, got)
 	})
 
 	t.Run("falls back to nominal for unknown trip", func(t *testing.T) {
-		got := api.resolveActiveTripID(ctx, "nonexistent-trip", serviceDate)
+		got, _ := api.resolveActiveTripID(ctx, "nonexistent-trip", serviceDate)
 		assert.Equal(t, "nonexistent-trip", got)
 	})
 
@@ -396,9 +400,11 @@ func TestResolveActiveTripID(t *testing.T) {
 		// 01:15 on the day after the service date falls inside the 25:00-25:30 window
 		// of the previous service day.
 		refTime := serviceDate.AddDate(0, 0, 1).Add(75 * time.Minute)
-		got := api.resolveActiveTripID(ctx, "rollover-nominal", refTime)
+		got, gotDate := api.resolveActiveTripID(ctx, "rollover-nominal", refTime)
 		assert.Equal(t, "rollover-past-midnight", got,
 			"a trip whose window exceeds 24:00 must match a reference time on the next calendar day")
+		assert.True(t, serviceDate.Equal(gotDate),
+			"the matched trip runs on the previous service day, got %v", gotDate)
 	})
 
 	t.Run("matches wall-clock window across a DST transition", func(t *testing.T) {
@@ -438,24 +444,74 @@ func TestResolveActiveTripID(t *testing.T) {
 		require.NoError(t, err)
 
 		refTime := time.Date(2024, 11, 3, 10, 15, 0, 0, loc)
-		got := api.resolveActiveTripID(ctx, "dst-nominal", refTime)
+		got, _ := api.resolveActiveTripID(ctx, "dst-nominal", refTime)
 		assert.Equal(t, "dst-active", got,
 			"GTFS windows are wall-clock and must match across a DST transition")
 	})
 }
 
-func TestWallClockSinceMidnightNs(t *testing.T) {
-	loc, err := time.LoadLocation("America/Los_Angeles")
+// TestResolveActiveTripID_OffsetsFromServiceDayStart checks that block trips are
+// matched from noon less twelve hours on days when the clocks change.
+func TestResolveActiveTripID_OffsetsFromServiceDayStart(t *testing.T) {
+	api := createTestApi(t)
+	ctx := context.Background()
+	queries := api.GtfsManager.GtfsDB.Queries
+
+	routes, err := queries.ListRoutes(ctx)
 	require.NoError(t, err)
+	require.NotEmpty(t, routes)
 
-	// Fall-back day: 10:15 wall-clock is 11h15m of elapsed time since midnight, but
-	// the wall-clock value must remain 10h15m.
-	dst := time.Date(2024, 11, 3, 10, 15, 0, 0, loc)
-	assert.Equal(t, int64(10*time.Hour+15*time.Minute), wallClockSinceMidnightNs(dst))
+	const hour = int64(time.Hour)
+	for i, tc := range []struct {
+		name       string
+		timezone   string
+		now        [5]int // year, month, day, hour, minute
+		start, end int64
+		wantActive bool
+		wantDate   servicedate.Date
+	}{
+		// Noon less twelve hours is 01:00 EDT, so a 00:00-01:00 trip hasn't started at 00:30.
+		{"clocks go back", "America/New_York", [5]int{2026, 11, 1, 0, 30}, 0, hour,
+			false, servicedate.New(2026, time.November, 1)},
+		// 01:30 on Sunday is 24:30 on Saturday's service, because 00:00-01:00 is skipped.
+		{"clocks go forward at midnight", "America/Santiago", [5]int{2026, 9, 6, 1, 30}, 24 * hour, 25 * hour,
+			true, servicedate.New(2026, time.September, 5)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.timezone)
+			require.NoError(t, err)
 
-	// A normal day is unaffected.
-	normal := time.Date(2024, 6, 1, 10, 15, 30, 0, loc)
-	assert.Equal(t, int64(10*time.Hour+15*time.Minute+30*time.Second), wallClockSinceMidnightNs(normal))
+			serviceID := fmt.Sprintf("start-svc-%d", i)
+			_, err = queries.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+				ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+				StartDate: "20260101", EndDate: "20261231",
+			})
+			require.NoError(t, err)
+
+			nominalID, activeID := serviceID+"-nominal", serviceID+"-active"
+			for _, trip := range []struct {
+				id         string
+				start, end int64
+			}{{nominalID, 12 * hour, 13 * hour}, {activeID, tc.start, tc.end}} {
+				_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+					ID: trip.id, RouteID: routes[0].ID, ServiceID: serviceID,
+					BlockID:          nulls.String(serviceID + "-block"),
+					MinArrivalTime:   nulls.Int64(trip.start),
+					MaxDepartureTime: nulls.Int64(trip.end),
+				})
+				require.NoError(t, err)
+			}
+
+			now := time.Date(tc.now[0], time.Month(tc.now[1]), tc.now[2], tc.now[3], tc.now[4], 0, 0, loc)
+			want := nominalID
+			if tc.wantActive {
+				want = activeID
+			}
+			got, gotDate := api.resolveActiveTripID(ctx, nominalID, now)
+			assert.Equal(t, want, got)
+			assert.True(t, tc.wantDate.Midnight(loc).Equal(gotDate), "got service date %v", gotDate)
+		})
+	}
 }
 
 // TestVehicleSituationRefs_InterlinedActiveRouteAlert covers the cross-route
