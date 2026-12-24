@@ -524,7 +524,7 @@
         },
         {
           "code": "1038",
-          "direction": "S",
+          "direction": "SW",
           "id": "25_1038",
           "lat": 40.659037,
           "locationType": 0,
@@ -609,7 +609,7 @@
         },
         {
           "code": "1043",
-          "direction": "W",
+          "direction": "SW",
           "id": "25_1043",
           "lat": 40.633081,
           "locationType": 0,

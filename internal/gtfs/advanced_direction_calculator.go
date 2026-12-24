@@ -356,6 +356,7 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 	if err != nil {
 		return 0, err
 	}
+	rawPoints := shapePoints
 	shapePoints = withoutRepeatedPoints(shapePoints)
 	if len(shapePoints) < 2 {
 		// Insufficient points is a data condition, not a transient error.
@@ -429,6 +430,14 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 			} else {
 				fromIdx, toIdx = closestIdx, closestIdx+1
 			}
+		case locatedByDistance && shapePoints[closestIdx].ShapeDistTraveled.Valid &&
+			distTraveled == shapePoints[closestIdx].ShapeDistTraveled.Float64 &&
+			repeatsInShape(rawPoints, shapePoints[closestIdx]):
+			// The stop sits exactly at the distance of a point the shape repeats.
+			// Java's binary search finds the point and uses the segment that ends
+			// at it, so do the same rather than let the geometry pick the next
+			// segment by a hair.
+			fromIdx, toIdx = closestIdx-1, closestIdx
 		case prevD <= nextD:
 			fromIdx, toIdx = closestIdx-1, closestIdx
 		default:
@@ -494,6 +503,16 @@ func turnsBackOnItself(before, mid, after gtfsdb.GetShapePointsWithDistanceRow) 
 	}
 	cross := inLat*outLon - inLon*outLat
 	return math.Abs(cross) <= 1e-6*math.Hypot(inLat, inLon)*math.Hypot(outLat, outLon)
+}
+
+// repeatsInShape reports whether point appears twice in a row in points.
+func repeatsInShape(points []gtfsdb.GetShapePointsWithDistanceRow, point gtfsdb.GetShapePointsWithDistanceRow) bool {
+	for i := 1; i < len(points); i++ {
+		if samePlace(points[i], points[i-1]) && samePlace(points[i], point) {
+			return true
+		}
+	}
+	return false
 }
 
 func samePlace(a, b gtfsdb.GetShapePointsWithDistanceRow) bool {
