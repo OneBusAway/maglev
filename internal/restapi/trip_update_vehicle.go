@@ -91,6 +91,9 @@ func (api *RestAPI) tripBlockUpdates(ctx context.Context, tripID string, service
 // predictionRecordUpdates pairs anonymous updates with a position vehicle on
 // their block, or otherwise selects the named vehicle/block stand-in's record.
 func (api *RestAPI) predictionRecordUpdates(ctx context.Context, update gtfs.Trip, tripID string, serviceDate time.Time) []tripUpdateForTrip {
+	// This lookup is best-effort. It only picks whose record the update joins
+	// to judge expiry, so a failed lookup falls back to the update's own
+	// vehicle, as when no vehicle reports the block.
 	vehicle, err := api.positionVehicleForTrip(ctx, tripID, serviceDate)
 	warnIfRealDBError(err, "predictionRecordUpdates: vehicle lookup failed", "trip_id", tripID)
 	reportsBlock := vehicle != nil && !isTripUpdateVehicle(vehicle) && api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate)
