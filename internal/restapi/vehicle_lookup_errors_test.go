@@ -60,17 +60,24 @@ func failBlockTripsLookup(t *testing.T, api *RestAPI, blockID string) *failingBl
 	return failing
 }
 
+// tripBlockID returns the block ID of a combined trip ID, or "" if the trip
+// has no block.
+func tripBlockID(t *testing.T, api *RestAPI, combinedTripID string) string {
+	t.Helper()
+	_, tripID, err := utils.ExtractAgencyIDAndCodeID(combinedTripID)
+	require.NoError(t, err)
+	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(t.Context(), tripID)
+	require.NoError(t, err)
+	return nulls.StringOrEmpty(trip.BlockID)
+}
+
 // arrivalBlockIDs returns each arrival's block ID, keyed by combined trip ID.
 // A trip without a block maps to "".
 func arrivalBlockIDs(t *testing.T, api *RestAPI, arrivals []models.ArrivalAndDeparture) map[string]string {
 	t.Helper()
 	blockIDs := make(map[string]string, len(arrivals))
 	for _, arrival := range arrivals {
-		_, tripID, err := utils.ExtractAgencyIDAndCodeID(arrival.TripID)
-		require.NoError(t, err)
-		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(t.Context(), tripID)
-		require.NoError(t, err)
-		blockIDs[arrival.TripID] = nulls.StringOrEmpty(trip.BlockID)
+		blockIDs[arrival.TripID] = tripBlockID(t, api, arrival.TripID)
 	}
 	return blockIDs
 }
@@ -181,4 +188,37 @@ func TestArrivalsAndDeparturesForStopSkipsVehicleWhenBlockLookupFails(t *testing
 		intactRows++
 	}
 	require.Positive(t, intactRows, "the test stop needs rows on other blocks")
+}
+
+func TestTripsForRouteKeepsStatusWhenBlockLookupFails(t *testing.T) {
+	api := createTestApi(t)
+	api.Clock = clock.NewMockClock(arrivalsTestClock)
+	defer api.Shutdown()
+
+	_, list := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(arrivalsTestStopID, wideArrivalsWindow))
+	arrivals := list.Data.Entry.ArrivalsAndDepartures
+	routeID := firstArrivalWithBlock(t, arrivals, arrivalBlockIDs(t, api, arrivals)).RouteID
+	endpoint := fmt.Sprintf("/api/where/trips-for-route/%s.json?key=TEST&includeStatus=true", routeID)
+
+	_, healthy := callAPIHandler[TripsForRouteResponse](t, api, endpoint)
+	var tripID, blockID string
+	for _, entry := range healthy.Data.List {
+		if blockID = tripBlockID(t, api, entry.TripId); blockID != "" {
+			tripID = entry.TripId
+			require.NotNil(t, entry.Status, "a healthy entry has a status")
+			break
+		}
+	}
+	require.NotEmpty(t, tripID, "the route needs an active trip on a block")
+
+	failing := failBlockTripsLookup(t, api, blockID)
+	resp, model := callAPIHandler[TripsForRouteResponse](t, api, endpoint)
+
+	require.Positive(t, failing.failures.Load(), "the status's vehicle lookup must reach the injected error")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	idx := slices.IndexFunc(model.Data.List, func(e models.TripsForRouteListEntry) bool { return e.TripId == tripID })
+	require.NotEqual(t, -1, idx, "the entry on the failing block is still returned")
+	status := model.Data.List[idx].Status
+	require.NotNil(t, status, "the entry keeps a status built from the schedule")
+	assert.Empty(t, status.VehicleID)
 }
