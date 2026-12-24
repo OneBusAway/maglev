@@ -1,0 +1,141 @@
+package restapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/utils"
+)
+
+// wideArrivalsWindow covers enough of arrivalsTestStopID's service to include
+// trips on more than one block.
+var wideArrivalsWindow = url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}}
+
+// errInjectedBlockLookup is the error failingBlockTripsDB returns.
+var errInjectedBlockLookup = errors.New("injected block lookup failure")
+
+// failingBlockTripsDB fails GetTripsByBlockID for one block, standing in for a
+// database error in the vehicle lookup of that block's trips.
+type failingBlockTripsDB struct {
+	gtfsdb.DBTX
+	blockID  sql.NullString
+	failures atomic.Int32
+}
+
+func (db *failingBlockTripsDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(query, "-- name: GetTripsByBlockID :many") && slices.Contains(args, any(db.blockID)) {
+		db.failures.Add(1)
+		return nil, errInjectedBlockLookup
+	}
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+// failBlockTripsLookup makes GetTripsByBlockID fail for blockID until the test
+// ends, then restores the shared manager's queries.
+func failBlockTripsLookup(t *testing.T, api *RestAPI, blockID string) *failingBlockTripsDB {
+	t.Helper()
+	original := api.GtfsManager.GtfsDB.Queries
+	t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = original })
+
+	failing := &failingBlockTripsDB{
+		DBTX:    api.GtfsManager.GtfsDB.DB,
+		blockID: sql.NullString{String: blockID, Valid: true},
+	}
+	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(failing)
+	return failing
+}
+
+// arrivalBlockIDs returns each arrival's block ID, keyed by combined trip ID.
+// A trip without a block maps to "".
+func arrivalBlockIDs(t *testing.T, api *RestAPI, arrivals []models.ArrivalAndDeparture) map[string]string {
+	t.Helper()
+	blockIDs := make(map[string]string, len(arrivals))
+	for _, arrival := range arrivals {
+		_, tripID, err := utils.ExtractAgencyIDAndCodeID(arrival.TripID)
+		require.NoError(t, err)
+		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(t.Context(), tripID)
+		require.NoError(t, err)
+		blockIDs[arrival.TripID] = nulls.StringOrEmpty(trip.BlockID)
+	}
+	return blockIDs
+}
+
+// firstArrivalWithBlock returns the first arrival whose trip has a block.
+func firstArrivalWithBlock(t *testing.T, arrivals []models.ArrivalAndDeparture, blockIDs map[string]string) models.ArrivalAndDeparture {
+	t.Helper()
+	for _, arrival := range arrivals {
+		if blockIDs[arrival.TripID] != "" {
+			return arrival
+		}
+	}
+	require.FailNow(t, "the test stop needs an arrival on a trip with a block")
+	return models.ArrivalAndDeparture{}
+}
+
+func TestArrivalAndDepartureForStopFailsWhenBlockLookupFails(t *testing.T) {
+	api := createTestApi(t)
+	api.Clock = clock.NewMockClock(arrivalsTestClock)
+	defer api.Shutdown()
+
+	_, list := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(arrivalsTestStopID, wideArrivalsWindow))
+	arrivals := list.Data.Entry.ArrivalsAndDepartures
+	blockIDs := arrivalBlockIDs(t, api, arrivals)
+	arrival := firstArrivalWithBlock(t, arrivals, blockIDs)
+	endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+		arrivalsTestStopID, arrival.TripID, arrival.ServiceDate.UnixMilli())
+
+	healthyResp, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, healthyResp.StatusCode)
+
+	failing := failBlockTripsLookup(t, api, blockIDs[arrival.TripID])
+	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+	require.Positive(t, failing.failures.Load(), "the vehicle lookup must reach the injected error")
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, http.StatusInternalServerError, model.Code)
+}
+
+func TestArrivalsAndDeparturesForStopSkipsVehicleWhenBlockLookupFails(t *testing.T) {
+	api := createTestApi(t)
+	api.Clock = clock.NewMockClock(arrivalsTestClock)
+	defer api.Shutdown()
+
+	endpoint := arrivalsAndDeparturesURL(arrivalsTestStopID, wideArrivalsWindow)
+	_, healthy := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+	healthyArrivals := healthy.Data.Entry.ArrivalsAndDepartures
+	blockIDs := arrivalBlockIDs(t, api, healthyArrivals)
+	failingBlockID := blockIDs[firstArrivalWithBlock(t, healthyArrivals, blockIDs).TripID]
+
+	failing := failBlockTripsLookup(t, api, failingBlockID)
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+
+	require.Positive(t, failing.failures.Load(), "a row's vehicle lookup must reach the injected error")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	arrivals := model.Data.Entry.ArrivalsAndDepartures
+	require.Len(t, arrivals, len(healthyArrivals), "every row is still returned")
+
+	intactRows := 0
+	for i, arrival := range arrivals {
+		require.Equal(t, healthyArrivals[i].TripID, arrival.TripID, "row %d", i)
+		if blockIDs[arrival.TripID] == failingBlockID {
+			continue
+		}
+		assert.Equal(t, healthyArrivals[i], arrival, "row %d on another block is unchanged", i)
+		intactRows++
+	}
+	require.Positive(t, intactRows, "the test stop needs rows on other blocks")
+}
