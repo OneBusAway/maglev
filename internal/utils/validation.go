@@ -103,14 +103,6 @@ func ValidateSpan(span float64) error {
 	return nil
 }
 
-// ValidateLocationAccuracy validates user location accuracy values in meters.
-func ValidateLocationAccuracy(accuracy float64) error {
-	if math.IsNaN(accuracy) || math.IsInf(accuracy, 0) || accuracy < 0 {
-		return errors.New("userLocationAccuracy must be non-negative")
-	}
-	return nil
-}
-
 // ValidateServiceDate reports whether a service date parameter is parseable, in either
 // of the forms ParseServiceDate accepts. Handlers use it to reject a malformed date before
 // looking up the agency whose timezone ParseServiceDate then resolves the date against.

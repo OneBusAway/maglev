@@ -559,29 +559,3 @@ func TestValidateGtfsRealtimeTime(t *testing.T) {
 		})
 	}
 }
-
-func TestValidateLocationAccuracy(t *testing.T) {
-	tests := []struct {
-		name     string
-		accuracy float64
-		wantErr  bool
-	}{
-		{"zero accuracy", 0, false},
-		{"positive accuracy", 12.5, false},
-		{"negative integer", -10, true},
-		{"negative fraction", -0.1, true},
-		{"NaN", math.NaN(), true},
-		{"positive infinity", math.Inf(1), true},
-		{"negative infinity", math.Inf(-1), true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateLocationAccuracy(tt.accuracy)
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-}

@@ -39,11 +39,8 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 	userComment := utils.TruncateComment(query.Get("userComment"))
 	userVehicleNumber := utils.TruncateReportField(query.Get("userVehicleNumber"))
 	var fieldErrors map[string][]string
-	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
-	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
-	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
+	locParams, fieldErrors := parseReportLocationParams(query, fieldErrors)
 	userOnVehicle, fieldErrors := utils.ParseBoolParam(query, "userOnVehicle", false, fieldErrors)
-	fieldErrors = validateUserLocationParams(query, userLat, userLon, userLocationAccuracy, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
@@ -72,9 +69,9 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 		StopID:               nulls.NonEmptyString(stopID),
 		Code:                 nulls.NonEmptyString(code),
 		UserComment:          nulls.NonEmptyString(userComment),
-		UserLat:              nullableReportFloat(userLat, query.Get("userLat")),
-		UserLon:              nullableReportFloat(userLon, query.Get("userLon")),
-		UserLocationAccuracy: nullableReportFloat(userLocationAccuracy, query.Get("userLocationAccuracy")),
+		UserLat:              locParams.UserLat,
+		UserLon:              locParams.UserLon,
+		UserLocationAccuracy: locParams.UserLocationAccuracy,
 		UserOnVehicle:        sql.NullInt64{Int64: onVehicleValue, Valid: query.Get("userOnVehicle") != ""},
 		UserVehicleNumber:    nulls.NonEmptyString(userVehicleNumber),
 		CreatedAt:            now,

@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"database/sql"
 	"net/http"
 	"net/url"
 
@@ -53,11 +54,30 @@ func validateOptionalFloatField(query url.Values, field string, val float64, val
 	return fieldErrors
 }
 
-// validateUserLocationParams validates that userLat, userLon, and userLocationAccuracy
-// are within valid ranges when present.
-func validateUserLocationParams(query url.Values, userLat, userLon, userLocationAccuracy float64, fieldErrors map[string][]string) map[string][]string {
+type reportLocationParams struct {
+	UserLat              sql.NullFloat64
+	UserLon              sql.NullFloat64
+	UserLocationAccuracy sql.NullFloat64
+}
+
+// parseReportLocationParams parses userLat, userLon, and userLocationAccuracy for
+// problem reports. Negative userLocationAccuracy (sent by iOS when a location fix
+// is invalid) clears all three location fields to NULL while keeping the report.
+func parseReportLocationParams(query url.Values, fieldErrors map[string][]string) (reportLocationParams, map[string][]string) {
+	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
+	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
+	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
+
+	if query.Get("userLocationAccuracy") != "" && len(fieldErrors["userLocationAccuracy"]) == 0 && userLocationAccuracy < 0 {
+		return reportLocationParams{}, fieldErrors
+	}
+
 	fieldErrors = validateOptionalFloatField(query, "userLat", userLat, utils.ValidateLatitude, fieldErrors)
 	fieldErrors = validateOptionalFloatField(query, "userLon", userLon, utils.ValidateLongitude, fieldErrors)
-	fieldErrors = validateOptionalFloatField(query, "userLocationAccuracy", userLocationAccuracy, utils.ValidateLocationAccuracy, fieldErrors)
-	return fieldErrors
+
+	return reportLocationParams{
+		UserLat:              nullableReportFloat(userLat, query.Get("userLat")),
+		UserLon:              nullableReportFloat(userLon, query.Get("userLon")),
+		UserLocationAccuracy: nullableReportFloat(userLocationAccuracy, query.Get("userLocationAccuracy")),
+	}, fieldErrors
 }
