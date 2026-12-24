@@ -1699,7 +1699,7 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	// plans can be told apart from one that references no calendar row at all.
 	plannedServiceIDs := make(map[string]struct{}, len(data.Services))
 	knownServiceIDs := make(map[string]struct{}, len(data.Services))
-	invertedRows := 0
+	invertedRows, weekdaylessRows := 0, 0
 	for _, service := range data.Services {
 		knownServiceIDs[service.Id] = struct{}{}
 		// A type-1 exception adds service on its date, whatever the calendar row says.
@@ -1710,7 +1710,8 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		// A type-2 exception removes service and adds none, so on its own it is not
 		// service: a feed whose only calendar_dates entry is a removal still needs
 		// usable regular service, or it would replace a working schedule with none.
-		if !service.Monday && !service.Tuesday && !service.Wednesday && !service.Thursday && !service.Friday && !service.Saturday && !service.Sunday {
+		if !hasWeekdayFlag(service) {
+			weekdaylessRows++
 			continue
 		}
 		// A row whose end date precedes its start date plans no regular service day,
@@ -1720,11 +1721,18 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 			invertedRows++
 			continue
 		}
+		// An enabled weekday is not enough on its own: the range has to reach one of
+		// them. A Monday-only row whose start and end are the same Sunday plans no
+		// date at all, so it does not count as service either.
+		if !hasEnabledWeekdayInRange(service) {
+			weekdaylessRows++
+			continue
+		}
 		plannedServiceIDs[service.Id] = struct{}{}
 	}
 	if len(plannedServiceIDs) == 0 {
-		if invertedRows > 0 {
-			return fmt.Errorf("validation failed: no service calendars or calendar_dates found; %d calendar row(s) have an end date before their start date and plan no service", invertedRows)
+		if unplannedRows := invertedRows + weekdaylessRows; unplannedRows > 0 {
+			return fmt.Errorf("validation failed: no service calendars or calendar_dates found; %d calendar row(s) plan no service: %d with an end date before their start date and %d with no enabled weekday inside their date range", unplannedRows, invertedRows, weekdaylessRows)
 		}
 		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
 	}
@@ -1794,6 +1802,7 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	// plans nothing. A trip referencing a service with no calendar row at all is a
 	// different defect and is only logged, so such a feed still imports as before.
 	knownServiceTrips, plannedServiceTrips, unknownServiceTrips := 0, 0, 0
+	usedKnownServiceIDs := make(map[string]struct{}, len(validTrips))
 	for _, trip := range validTrips {
 		if trip.Service == nil {
 			continue
@@ -1803,17 +1812,21 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 			continue
 		}
 		knownServiceTrips++
+		usedKnownServiceIDs[trip.Service.Id] = struct{}{}
 		if _, ok := plannedServiceIDs[trip.Service.Id]; ok {
 			plannedServiceTrips++
 		}
 	}
+	// go-gtfs drops a trip whose service id has no calendar row while it parses, so
+	// this counts only a feed assembled in memory. It is logged rather than refused,
+	// because a feed that parses today has to keep importing.
 	if unknownServiceTrips > 0 {
 		logger.Warn("trips reference service ids with no calendar or calendar_dates row",
 			slog.Int("trips", unknownServiceTrips),
 		)
 	}
 	if knownServiceTrips > 0 && plannedServiceTrips == 0 {
-		return fmt.Errorf("validation failed: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", invertedRows, knownServiceTrips)
+		return fmt.Errorf("validation failed: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", invertedRows+weekdaylessRows, len(usedKnownServiceIDs))
 	}
 
 	filteredCount := len(data.Trips) - len(validTrips)
@@ -1835,4 +1848,37 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	}
 
 	return nil
+}
+
+// hasWeekdayFlag reports whether a calendar row enables any weekday at all. A row
+// with none is how a calendar_dates-only service is stored, and on its own it
+// plans no regular day.
+func hasWeekdayFlag(service gtfs.Service) bool {
+	return service.Monday || service.Tuesday || service.Wednesday || service.Thursday ||
+		service.Friday || service.Saturday || service.Sunday
+}
+
+// hasEnabledWeekdayInRange reports whether at least one enabled weekday falls on a
+// date inside the row's inclusive [start, end] range. A row can enable a weekday
+// that its own range never reaches, and then it plans no operating date.
+func hasEnabledWeekdayInRange(service gtfs.Service) bool {
+	enabled := [7]bool{
+		time.Sunday:    service.Sunday,
+		time.Monday:    service.Monday,
+		time.Tuesday:   service.Tuesday,
+		time.Wednesday: service.Wednesday,
+		time.Thursday:  service.Thursday,
+		time.Friday:    service.Friday,
+		time.Saturday:  service.Saturday,
+	}
+	for weekday, on := range enabled {
+		if !on {
+			continue
+		}
+		daysAhead := (weekday - int(service.StartDate.Weekday()) + 7) % 7
+		if !service.StartDate.AddDate(0, 0, daysAhead).After(service.EndDate) {
+			return true
+		}
+	}
+	return false
 }
