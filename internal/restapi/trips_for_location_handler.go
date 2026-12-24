@@ -342,14 +342,9 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 	return visible, nil
 }
 
-// blocklessTripVisibleAt reports whether a trip with no block_id should be
-// listed: it must be inside its own scheduled span, or have a live vehicle, and
-// its scheduled position must fall inside bounds. The running window only finds
-// candidates. Outside its span a trip with no real-time data is not running, and
-// projecting it onto its shape would otherwise park it at its first or last
-// stop. A trip a vehicle is running stays listed for the whole window, the same
-// way nullBlockTripsRunning keeps it on trips-for-route: it can finish late or
-// start early, and a feed that only publishes trip updates still names a vehicle.
+// blocklessTripVisibleAt reports whether a trip with no block_id is running and
+// inside bounds. A trip with a live vehicle counts as running outside its
+// scheduled span, since it can be late or early.
 func (api *RestAPI) blocklessTripVisibleAt(
 	ctx context.Context,
 	trip gtfsdb.Trip,

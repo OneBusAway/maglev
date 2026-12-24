@@ -1237,11 +1237,8 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 	return blockIDs, nullBlockTrips, nil
 }
 
-// nullBlockTripsRunning narrows the null-block trips found in the discovery
-// window to those that are actually running. The -30m/+10m window only finds
-// candidates: a blocked trip is kept only while sinceStartNs is inside its
-// scheduled span, so a trip with no block_id has to meet the same test. One with
-// a live vehicle stays for the whole window, since it may be running late or early.
+// nullBlockTripsRunning keeps the trips that are inside their scheduled span or
+// have a live vehicle, which can run late or early.
 func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, sinceStartNs int64) ([]string, error) {
 	if len(tripIDs) == 0 {
 		return nil, nil
@@ -1269,8 +1266,8 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 	return running, nil
 }
 
-// scheduledSpanCovers reports whether sinceStartNs, nanoseconds since the
-// service day's start, falls within a trip's first arrival and last departure.
+// scheduledSpanCovers reports whether sinceStartNs is between a trip's first
+// arrival and last departure.
 func scheduledSpanCovers(minArrival, maxDeparture sql.NullInt64, sinceStartNs int64) bool {
 	return minArrival.Valid && maxDeparture.Valid &&
 		minArrival.Int64 <= sinceStartNs && sinceStartNs <= maxDeparture.Int64

@@ -39,11 +39,6 @@ func blocklessWindowFiles() map[string]string {
 	}
 }
 
-// TestScheduledOnlyTrips_BlocklessMatchesBlockedOutsideScheduledSpan checks that
-// with no real-time data a trip is listed only while the clock is inside its
-// scheduled span, whether or not it has a block_id. The -30m/+10m window only
-// finds candidates; it must not keep a blockless trip listed after it has
-// finished or before it has started.
 func TestScheduledOnlyTrips_BlocklessMatchesBlockedOutsideScheduledSpan(t *testing.T) {
 	endpoints := map[string]string{
 		"trips-for-route":    "/api/where/trips-for-route/agency_route.json?key=TEST",
@@ -79,9 +74,6 @@ func TestScheduledOnlyTrips_BlocklessMatchesBlockedOutsideScheduledSpan(t *testi
 	}
 }
 
-// TestTripsForRoute_BlocklessTripWithVehicleStaysListedWhileRunningLate checks
-// that the scheduled-span test does not drop a blockless trip a live vehicle is
-// running: it can finish after its scheduled end.
 func TestTripsForRoute_BlocklessTripWithVehicleStaysListedWhileRunningLate(t *testing.T) {
 	at := time.Date(2025, 6, 12, 10, 40, 0, 0, time.UTC)
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "blockless-window.zip", blocklessWindowFiles())
@@ -100,10 +92,7 @@ func TestTripsForRoute_BlocklessTripWithVehicleStaysListedWhileRunningLate(t *te
 	assert.Equal(t, []string{"agency_blockless"}, got)
 }
 
-// TestTripsForLocation_BlocklessTripWithVehicleStaysListedWhileRunningLate is the
-// trips-for-location counterpart of the trips-for-route case above: a feed that
-// only publishes trip updates still names a vehicle, so the trip has a vehicle
-// with no position, and the span test must not drop it while that vehicle runs.
+// A feed with only trip updates gives the trip a vehicle with no position.
 func TestTripsForLocation_BlocklessTripWithVehicleStaysListedWhileRunningLate(t *testing.T) {
 	at := time.Date(2025, 6, 12, 10, 40, 0, 0, time.UTC)
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "blockless-window.zip", blocklessWindowFiles())
@@ -134,9 +123,6 @@ func blocklessAfterMidnightFiles() map[string]string {
 	return files
 }
 
-// TestBlocklessAfterMidnightSpan checks the span test for a trip that runs past
-// midnight: hidden before it starts, listed while it runs on the next calendar
-// day, and hidden again once it has ended.
 func TestBlocklessAfterMidnightSpan(t *testing.T) {
 	endpoints := map[string]string{
 		"trips-for-route":    "/api/where/trips-for-route/agency_route.json?key=TEST",
