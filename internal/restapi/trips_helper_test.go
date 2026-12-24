@@ -1565,6 +1565,23 @@ func TestFindStopsByScheduleDeviation_OnTime(t *testing.T) {
 	assert.Equal(t, 3600, nextOffset)
 }
 
+func TestFindStopsByScheduleDeviation_MidnightArrivalWithLaterDeparture(t *testing.T) {
+	api := &RestAPI{}
+	serviceDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	currentTime := serviceDate.Add(2 * time.Minute)
+	stops := makeStopTimePtrs([]gtfsdb.StopTime{
+		{StopID: "midnight", StopSequence: 1, ArrivalTime: 0, DepartureTime: secondsToNanos(5 * 60)},
+		{StopID: "later", StopSequence: 2, ArrivalTime: secondsToNanos(10 * 60), DepartureTime: secondsToNanos(10 * 60)},
+	})
+
+	closest, closestOffset, next, nextOffset := api.findStopsByScheduleDeviation(stops, currentTime, serviceDate, 0)
+
+	assert.Equal(t, "midnight", closest)
+	assert.Equal(t, -120, closestOffset, "arrival was two minutes ago, not three minutes ahead")
+	assert.Equal(t, "later", next)
+	assert.Equal(t, 480, nextOffset)
+}
+
 func TestFindStopsByScheduleDeviation_Late(t *testing.T) {
 	api := &RestAPI{}
 

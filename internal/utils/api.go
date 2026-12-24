@@ -60,14 +60,11 @@ func NanosToSeconds(nanos int64) int64 {
 	return int64(time.Duration(nanos) / time.Second)
 }
 
-// EffectiveStopTimeSeconds returns the effective stop time in seconds since midnight,
-// using arrivalTimeNanos with a fallback to departureTimeNanos when arrival is zero.
-// Both inputs are nanoseconds since midnight (the GTFS database storage format).
-func EffectiveStopTimeSeconds(arrivalTimeNanos, departureTimeNanos int64) int64 {
-	if arrivalTimeNanos > 0 {
-		return int64(time.Duration(arrivalTimeNanos) / time.Second)
-	}
-	return int64(time.Duration(departureTimeNanos) / time.Second)
+// EffectiveStopTimeSeconds returns the effective arrival time in seconds since midnight.
+// The GTFS importer fills a missing arrival_time from departure_time before
+// storing stop_times, so a stored zero is a valid 00:00:00 arrival.
+func EffectiveStopTimeSeconds(arrivalTimeNanos, _ int64) int64 {
+	return NanosToSeconds(arrivalTimeNanos)
 }
 
 // ExtractCodeID extracts the `code_id` from a string in the format `{agency_id}_{code_id}`.
