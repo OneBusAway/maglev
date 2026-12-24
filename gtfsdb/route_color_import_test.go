@@ -189,12 +189,28 @@ func TestImportReportsALoneHashButNotAWhitespaceCell(t *testing.T) {
 		name       string
 		color      string
 		textColor  string
+		wantColor  string
+		wantText   string
 		wantLogged bool
 	}{
-		// The color is reported and the whitespace-only text color is not, so
-		// both sides of the line are pinned by one import.
-		{"lone hash next to a whitespace-only cell", "#", " ", true},
-		{"whitespace-only cells", " ", "\t", false},
+		// TestImportReportsALoneHashButNotAWhitespaceCell verifies that
+		// whitespace-only color cells are normalized to GTFS defaults by go-gtfs,
+		// while a lone '#' remains an unusable value and is reported by Maglev.
+		{
+			name:       "lone hash next to a whitespace-only cell",
+			color:      "#",
+			textColor:  " ",
+			wantColor:  "",
+			wantText:   "000000",
+			wantLogged: true,
+		},
+		{
+			name:      "whitespace-only cells",
+			color:     " ",
+			textColor: "\t",
+			wantColor: "FFFFFF",
+			wantText:  "000000",
+		},
 	}
 
 	for _, tc := range cases {
@@ -205,8 +221,19 @@ func TestImportReportsALoneHashButNotAWhitespaceCell(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 
 			bad, _ := importFeedWithRouteColors(t, tc.color, tc.textColor)
-			require.False(t, bad.Color.Valid, "neither value is stored")
-			require.False(t, bad.TextColor.Valid, "neither value is stored")
+			if tc.wantColor == "" {
+				require.False(t, bad.Color.Valid)
+			} else {
+				require.True(t, bad.Color.Valid)
+				require.Equal(t, tc.wantColor, bad.Color.String)
+			}
+
+			if tc.wantText == "" {
+				require.False(t, bad.TextColor.Valid)
+			} else {
+				require.True(t, bad.TextColor.Valid)
+				require.Equal(t, tc.wantText, bad.TextColor.String)
+			}
 
 			out := buf.String()
 			if !tc.wantLogged {
