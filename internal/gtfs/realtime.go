@@ -520,10 +520,6 @@ func dedupeFeedAlerts(src []FeedAlert, firstStaticAgencyID string) []FeedAlert {
 
 // Fetches GTFS-RT data from a URL with per-feed headers.
 func loadRealtimeData(ctx context.Context, source string, headers map[string]string) (*gtfs.Realtime, error) {
-	return loadRealtimeDataWithOptions(ctx, source, headers, &gtfs.ParseRealtimeOptions{})
-}
-
-func loadRealtimeDataWithOptions(ctx context.Context, source string, headers map[string]string, opts *gtfs.ParseRealtimeOptions) (*gtfs.Realtime, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", source, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid GTFS-RT source URL: %w", appconf.RedactURLError(err, source))
@@ -562,7 +558,7 @@ func loadRealtimeDataWithOptions(ctx context.Context, source string, headers map
 		return nil, fmt.Errorf("GTFS-RT response exceeds size limit of %d bytes", maxBodySize)
 	}
 
-	return gtfs.ParseRealtime(body, opts)
+	return gtfs.ParseRealtime(body, &gtfs.ParseRealtimeOptions{})
 }
 
 // isContextCanceled reports whether an error or its context failed due to
@@ -591,14 +587,13 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	var tripData, vehicleData, alertData *gtfs.Realtime
 	var tripErr, vehicleErr, alertErr error
 	var alertReceivedAt time.Time
-	var duplicates duplicatedTripCapture
 
 	// Fetch trip updates, vehicle positions, and alerts in parallel
 	if feedCfg.TripUpdatesURL != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tripData, tripErr = loadRealtimeDataWithOptions(ctx, feedCfg.TripUpdatesURL, feedCfg.Headers, &gtfs.ParseRealtimeOptions{Extension: &duplicates})
+			tripData, tripErr = loadRealtimeData(ctx, feedCfg.TripUpdatesURL, feedCfg.Headers)
 			logRealtimeFetchError(ctx, logger, "Error loading GTFS-RT trip updates data", tripErr, feedID, feedCfg.TripUpdatesURL)
 		}()
 	}
@@ -646,8 +641,6 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		trips, ok = manager.attributeFeedTrips(ctx, logger, feedCfg, tripData.Trips)
 		if !ok {
 			tripErr = errors.New("trip attribution failed")
-		} else {
-			trips.duplicates = duplicates.matchParsedTrips(tripData.Trips)
 		}
 	}
 	if len(agencyFilter) > 0 && alertData != nil && alertErr == nil {
@@ -1137,8 +1130,7 @@ type tripAttribution struct {
 	unattributed []gtfs.Trip
 	// agencies maps trip ID to agency. Trips without one have no entry. It is
 	// nil only when the attribution lookup failed.
-	agencies   map[string]string
-	duplicates duplicatedTripUpdates
+	agencies map[string]string
 }
 
 // attributeTrips gives each trip of a feed update one agency: the agency of
@@ -1233,14 +1225,6 @@ func (manager *Manager) storeFeedTrips(feedID string, trips tripAttribution, hea
 	manager.feedUnattributedTrips[feedID] = trips.unattributed
 	manager.feedTripAgency[feedID] = agencies
 	manager.feedTripDataTime[feedID] = headerTime
-	if len(trips.duplicates) == 0 {
-		delete(manager.feedDuplicatedTripUpdates, feedID)
-	} else {
-		if manager.feedDuplicatedTripUpdates == nil {
-			manager.feedDuplicatedTripUpdates = make(map[string]duplicatedTripUpdates)
-		}
-		manager.feedDuplicatedTripUpdates[feedID] = trips.duplicates
-	}
 }
 
 // lastKnownTripAgencies returns the previous agencies of the trips still in

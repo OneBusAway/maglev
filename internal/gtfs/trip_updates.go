@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
-	"github.com/OneBusAway/go-gtfs/extensions"
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 )
 
@@ -32,88 +31,6 @@ type TripUpdate struct {
 	Trip     gtfs.Trip
 	// Timestamp is when the trip's source feed produced its data.
 	Timestamp time.Time
-	// Duplicate is the original update for a duplicated run. It is read-only.
-	Duplicate *gtfsrt.TripUpdate
-}
-
-// PredictionTime is when the trip's individual prediction was produced.
-// A captured run has its own timestamp; a parsed template may represent a
-// different run when go-gtfs merged several runs before attribution.
-func (update TripUpdate) PredictionTime() time.Time {
-	if update.Duplicate != nil {
-		if seconds := int64(update.Duplicate.GetTimestamp()); seconds > 0 {
-			return timestampInSeconds(time.Unix(seconds, 0), update.Timestamp)
-		}
-	} else if measuredAt := update.Trip.Timestamp; measuredAt != nil && measuredAt.Unix() > 0 {
-		return *measuredAt
-	}
-	return update.Timestamp
-}
-
-// duplicatedTripUpdates is keyed by the original entity index of each parsed
-// trip, which stays stable after static route attribution.
-type duplicatedTripUpdates map[int][]*gtfsrt.TripUpdate
-
-type duplicateTemplate struct {
-	identity    tripUpdateIdentity
-	routeID     string
-	directionID gtfs.DirectionID
-}
-
-// duplicatedTripCapture keeps the runs before go-gtfs merges updates by
-// TripDescriptor and discards TripProperties.
-type duplicatedTripCapture struct {
-	extensions.NoExtensionImpl
-	byDescriptor map[duplicateTemplate][]*gtfsrt.TripUpdate
-}
-
-func (capture *duplicatedTripCapture) UpdateTrip(update *gtfsrt.TripUpdate, _ uint64) extensions.UpdateTripResult {
-	trip := update.GetTrip()
-	properties := update.GetTripProperties()
-	if trip.GetScheduleRelationship() != gtfsrt.TripDescriptor_DUPLICATED ||
-		trip.GetTripId() == "" || properties.GetTripId() == "" ||
-		properties.GetStartDate() == "" || properties.GetStartTime() == "" {
-		return extensions.UpdateTripResult{}
-	}
-	template := duplicateTemplate{
-		identity:    tripUpdateIdentity{trip.GetTripId(), trip.GetStartDate(), trip.GetStartTime()},
-		routeID:     trip.GetRouteId(),
-		directionID: gtfs.DirectionID_Unspecified,
-	}
-	if trip.DirectionId != nil {
-		template.directionID = gtfs.DirectionID_True
-		if trip.GetDirectionId() == 0 {
-			template.directionID = gtfs.DirectionID_False
-		}
-	}
-	if capture.byDescriptor == nil {
-		capture.byDescriptor = make(map[duplicateTemplate][]*gtfsrt.TripUpdate)
-	}
-	capture.byDescriptor[template] = append(capture.byDescriptor[template], update)
-	return extensions.UpdateTripResult{}
-}
-
-// matchParsedTrips associates a capture only with the template the parser
-// read it from. Match before attribution can replace a route ID.
-func (capture *duplicatedTripCapture) matchParsedTrips(trips []gtfs.Trip) duplicatedTripUpdates {
-	if len(capture.byDescriptor) == 0 {
-		return nil
-	}
-	matched := make(duplicatedTripUpdates, len(capture.byDescriptor))
-	for _, trip := range trips {
-		if trip.ID.ScheduleRelationship != gtfsrt.TripDescriptor_DUPLICATED {
-			continue
-		}
-		template := duplicateTemplate{
-			identity:    exportTripUpdateIdentity(trip.ID),
-			routeID:     trip.ID.RouteID,
-			directionID: trip.ID.DirectionID,
-		}
-		if updates := capture.byDescriptor[template]; len(updates) != 0 {
-			matched[trip.EntityIndex] = updates
-		}
-	}
-	return matched
 }
 
 // encodedTripUpdates holds one serialization of an agency's trip updates,
@@ -206,7 +123,7 @@ func (manager *Manager) buildTripUpdatesByAgency(feedIDs []string, builtAt time.
 		agencies := manager.feedTripAgency[feedID]
 		dataTime := manager.feedTripDataTime[feedID]
 		for _, trip := range slices.Concat(manager.feedTrips[feedID], manager.feedUnattributedTrips[feedID]) {
-			collector.add(trip, agencies[trip.ID.ID], dataTime, manager.feedDuplicatedTripUpdates[feedID][trip.EntityIndex])
+			collector.add(trip, agencies[trip.ID.ID], dataTime)
 		}
 	}
 
@@ -232,33 +149,27 @@ type tripUpdateCollector struct {
 // add files a trip under its agency. Trips go-gtfs made up from vehicle
 // entities aren't trip updates, and trips without a trip_id or an agency
 // can't be exported.
-func (collector *tripUpdateCollector) add(trip gtfs.Trip, agencyID string, dataTime time.Time, duplicates []*gtfsrt.TripUpdate) {
+func (collector *tripUpdateCollector) add(trip gtfs.Trip, agencyID string, dataTime time.Time) {
 	if !trip.IsEntityInMessage || trip.ID.ID == "" || agencyID == "" {
 		return
 	}
-	update := TripUpdate{Trip: trip, Timestamp: dataTime}
-	if len(duplicates) == 0 {
-		collector.addUpdate(agencyID, exportTripUpdateIdentity(trip.ID), update)
-		return
-	}
-	for _, duplicate := range duplicates {
-		properties := duplicate.GetTripProperties()
-		identity := tripUpdateIdentity{
+	identity := exportTripUpdateIdentity(trip.ID)
+	if properties := trip.TripProperties; trip.ID.ScheduleRelationship == gtfsrt.TripDescriptor_DUPLICATED &&
+		properties.GetTripId() != "" && properties.GetStartDate() != "" && properties.GetStartTime() != "" {
+		identity = tripUpdateIdentity{
 			tripID: properties.GetTripId(), startDate: properties.GetStartDate(), startTime: properties.GetStartTime(),
 		}
-		update.Duplicate = duplicate
-		collector.addUpdate(agencyID, identity, update)
 	}
-}
-
-func (collector *tripUpdateCollector) addUpdate(agencyID string, identity tripUpdateIdentity, update TripUpdate) {
 	key := agencyTripUpdateKey{agencyID: agencyID, trip: identity}
 	if collector.seen[key] {
 		return
 	}
 	collector.seen[key] = true
-	update.EntityID = identity.entityID()
-	collector.updatesByAgency[agencyID] = append(collector.updatesByAgency[agencyID], update)
+	collector.updatesByAgency[agencyID] = append(collector.updatesByAgency[agencyID], TripUpdate{
+		EntityID:  key.trip.entityID(),
+		Trip:      trip,
+		Timestamp: dataTime,
+	})
 }
 
 func assembleAgencyTripUpdates(updates []TripUpdate, builtAt time.Time) AgencyTripUpdates {

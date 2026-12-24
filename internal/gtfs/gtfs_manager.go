@@ -84,8 +84,6 @@ type Manager struct {
 	// Per-feed time its trip data was produced: the trip-updates feed's
 	// header timestamp, else its fetch time.
 	feedTripDataTime map[string]time.Time
-	// Raw duplicate runs, keyed by feed and static trip ID.
-	feedDuplicatedTripUpdates map[string]duplicatedTripUpdates
 	// Per-feed, per-trip moment the trip update's current timestamp first arrived.
 	feedTripUpdateSeen map[string]map[string]tripUpdateSeen
 	// Per-feed agency filter: feedID -> set of allowed agency IDs.
@@ -134,7 +132,6 @@ func (manager *Manager) clearFeedData(feedID string) {
 	delete(manager.feedUnattributedTrips, feedID)
 	delete(manager.feedTripAgency, feedID)
 	delete(manager.feedTripDataTime, feedID)
-	delete(manager.feedDuplicatedTripUpdates, feedID)
 	delete(manager.feedTripUpdateSeen, feedID)
 	manager.feedVehicles[feedID] = nil
 	manager.feedAlerts[feedID] = nil
@@ -171,7 +168,6 @@ func (manager *Manager) clearStaleTripUpdates(feedID string) bool {
 	delete(manager.feedUnattributedTrips, feedID)
 	delete(manager.feedTripAgency, feedID)
 	delete(manager.feedTripDataTime, feedID)
-	delete(manager.feedDuplicatedTripUpdates, feedID)
 	delete(manager.feedTripUpdateSeen, feedID)
 	manager.rebuildMergedRealtimeLocked()
 	return true

@@ -128,38 +128,30 @@ func newTripUpdatesFeed(updates internalgtfs.AgencyTripUpdates) *gtfsrt.FeedMess
 }
 
 func exportTripUpdate(update internalgtfs.TripUpdate) *gtfsrt.TripUpdate {
-	var tripUpdate *gtfsrt.TripUpdate
-	if update.Duplicate != nil {
-		tripUpdate = proto.CloneOf(update.Duplicate)
-		if routeID := update.Trip.ID.RouteID; routeID != "" && tripUpdate.GetTrip().GetRouteId() == "" {
-			tripUpdate.Trip.RouteId = proto.String(routeID)
-		}
-		tripUpdate.Timestamp = nil
-	} else {
-		tripUpdate = exportParsedTripUpdate(update.Trip)
-	}
-	predictionTime := update.PredictionTime()
-	if predictionTime.Unix() > 0 {
-		tripUpdate.Timestamp = proto.Uint64(uint64(predictionTime.Unix()))
-	}
-	return tripUpdate
-}
-
-func exportParsedTripUpdate(trip gtfs.Trip) *gtfsrt.TripUpdate {
 	tripUpdate := &gtfsrt.TripUpdate{
-		Trip:           exportTripDescriptor(trip.ID),
-		StopTimeUpdate: make([]*gtfsrt.TripUpdate_StopTimeUpdate, 0, len(trip.StopTimeUpdates)),
+		Trip:           exportTripDescriptor(update.Trip.ID),
+		StopTimeUpdate: make([]*gtfsrt.TripUpdate_StopTimeUpdate, 0, len(update.Trip.StopTimeUpdates)),
 	}
 	// Trip-updates sources set the relationship on every trip. SCHEDULED is
 	// the protocol default, so writing it never misstates an absent value.
-	tripUpdate.Trip.ScheduleRelationship = trip.ID.ScheduleRelationship.Enum()
-	if vehicle := trip.Vehicle; vehicle != nil && vehicle.ID != nil {
+	tripUpdate.Trip.ScheduleRelationship = update.Trip.ID.ScheduleRelationship.Enum()
+	if update.Trip.ID.ScheduleRelationship == gtfsrt.TripDescriptor_DUPLICATED {
+		tripUpdate.TripProperties = update.Trip.TripProperties
+	}
+	predictionTime := update.Timestamp
+	if measuredAt := update.Trip.Timestamp; measuredAt != nil && measuredAt.Unix() > 0 {
+		predictionTime = *measuredAt
+	}
+	if predictionTime.Unix() > 0 {
+		tripUpdate.Timestamp = proto.Uint64(uint64(predictionTime.Unix()))
+	}
+	if vehicle := update.Trip.Vehicle; vehicle != nil && vehicle.ID != nil {
 		tripUpdate.Vehicle = exportVehicleDescriptor(*vehicle.ID)
 	}
-	if trip.Delay != nil {
-		tripUpdate.Delay = proto.Int32(int32(*trip.Delay / time.Second))
+	if update.Trip.Delay != nil {
+		tripUpdate.Delay = proto.Int32(int32(*update.Trip.Delay / time.Second))
 	}
-	for _, stopTimeUpdate := range trip.StopTimeUpdates {
+	for _, stopTimeUpdate := range update.Trip.StopTimeUpdates {
 		tripUpdate.StopTimeUpdate = append(tripUpdate.StopTimeUpdate, exportStopTimeUpdate(stopTimeUpdate))
 	}
 	return tripUpdate

@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/internal/clock"
-	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 )
 
@@ -131,10 +130,20 @@ func TestTripUpdatesForAgencyExport_DuplicateRuns(t *testing.T) {
 			}},
 		},
 	})
+	// An unattributed template still keeps the route supplied by its feed.
+	const unknownRunID = "unknown-template-copy"
+	unattributed := proto.Clone(entities[0]).(*gtfsrt.FeedEntity)
+	unattributed.Id = proto.String(unknownRunID)
+	unattributed.TripUpdate.Trip.TripId = proto.String("missing-template")
+	unattributed.TripUpdate.Trip.RouteId = proto.String("published-route")
+	unattributed.TripUpdate.TripProperties.TripId = proto.String(unknownRunID)
+	entities = append(entities, unattributed)
+
 	wantByID := map[string]*gtfsrt.TripUpdate{
 		"duplicate-0_" + serviceDate + "_13:30:00": entities[0].GetTripUpdate(),
 		"duplicate-1_" + serviceDate + "_14:30:00": entities[1].GetTripUpdate(),
 		legacyID: entities[2].GetTripUpdate(),
+		unknownRunID + "_" + serviceDate + "_13:30:00": unattributed.GetTripUpdate(),
 	}
 
 	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
@@ -142,7 +151,7 @@ func TestTripUpdatesForAgencyExport_DuplicateRuns(t *testing.T) {
 		Entity: entities,
 	})
 	require.NoError(t, err)
-	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload)
+	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload, testdata.Raba.ID)
 	defer cleanup()
 
 	resp, body := callAPIHandler[[]byte](t, api, tripUpdatesURL(testdata.Raba.ID, "TEST"))
@@ -156,31 +165,16 @@ func TestTripUpdatesForAgencyExport_DuplicateRuns(t *testing.T) {
 		delete(wantByID, entity.GetId())
 		got := entity.GetTripUpdate()
 		assert.Equal(t, want.GetTimestamp(), got.GetTimestamp())
-		assert.Equal(t, templateID, got.GetTrip().GetTripId())
-		assert.Equal(t, "151", got.GetTrip().GetRouteId())
+		assert.Equal(t, want.GetTrip().GetTripId(), got.GetTrip().GetTripId())
+		wantRoute := want.GetTrip().GetRouteId()
+		if wantRoute == "" {
+			wantRoute = "151"
+		}
+		assert.Equal(t, wantRoute, got.GetTrip().GetRouteId())
 		assert.Equal(t, gtfsrt.TripDescriptor_DUPLICATED, got.GetTrip().GetScheduleRelationship())
 		assert.True(t, proto.Equal(want.GetTripProperties(), got.GetTripProperties()))
 		require.Len(t, got.GetStopTimeUpdate(), 1)
 		assert.True(t, proto.Equal(want.GetStopTimeUpdate()[0], got.GetStopTimeUpdate()[0]))
-	}
-}
-
-func TestTripUpdatesForAgencyExport_PreservesDuplicateRoute(t *testing.T) {
-	for _, tc := range []struct{ raw, parsed, want string }{
-		{raw: "published-route", want: "published-route"},
-		{parsed: "static-route", want: "static-route"},
-		{raw: "published-route", parsed: "static-route", want: "published-route"},
-	} {
-		rawTrip := &gtfsrt.TripDescriptor{}
-		if tc.raw != "" {
-			rawTrip.RouteId = proto.String(tc.raw)
-		}
-		update := internalgtfs.TripUpdate{
-			Trip:      gtfs.Trip{ID: gtfs.TripID{RouteID: tc.parsed}},
-			Duplicate: &gtfsrt.TripUpdate{Trip: rawTrip},
-		}
-		assert.Equal(t, tc.want, exportTripUpdate(update).GetTrip().GetRouteId())
-		assert.Equal(t, tc.raw, rawTrip.GetRouteId(), "the stored protobuf remains read-only")
 	}
 }
 
