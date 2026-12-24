@@ -787,6 +787,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
 		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		6: "9f05fb9e60922d612eed2b37d61fddd669412cd874970254430be3cabfb30fd7",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -1057,7 +1058,7 @@ func setupMigrationTestDB(t *testing.T, ctx context.Context, version int, extraD
 
 func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
 	ctx := t.Context()
-	db := setupMigrationTestDB(t, ctx, 1, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT);`)
+	db := setupMigrationTestDB(t, ctx, 1, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, parent_station TEXT);`)
 
 	err := performDatabaseMigration(ctx, db)
 	require.NoError(t, err)
@@ -1069,11 +1070,24 @@ func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
 	assert.Empty(t, fileSource)
 }
 
+func TestMigrationClearsImportMetadataFromV2(t *testing.T) {
+	ctx := t.Context()
+	db := setupMigrationTestDB(t, ctx, 2, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT, parent_station TEXT);`)
+
+	err := performDatabaseMigration(ctx, db)
+	require.NoError(t, err)
+
+	var fileHash string
+	err = db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
+	require.NoError(t, err)
+	assert.Empty(t, fileHash)
+}
+
 func TestMigrationClearsImportMetadataFromV2ThroughV4(t *testing.T) {
 	for _, version := range []int{2, 3, 4} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			ctx := t.Context()
-			db := setupMigrationTestDB(t, ctx, version, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT);`)
+			db := setupMigrationTestDB(t, ctx, version, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT, parent_station TEXT);`)
 			require.NoError(t, performDatabaseMigration(ctx, db))
 
 			var fileHash string
@@ -1082,4 +1096,17 @@ func TestMigrationClearsImportMetadataFromV2ThroughV4(t *testing.T) {
 			assert.Empty(t, fileHash)
 		})
 	}
+}
+
+func TestMigrationClearsImportMetadataFromV5(t *testing.T) {
+	ctx := t.Context()
+	db := setupMigrationTestDB(t, ctx, 4, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT, parent_station TEXT);`)
+
+	err := performDatabaseMigration(ctx, db)
+	require.NoError(t, err)
+
+	var fileHash string
+	err = db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
+	require.NoError(t, err)
+	assert.Empty(t, fileHash)
 }

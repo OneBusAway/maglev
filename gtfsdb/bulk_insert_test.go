@@ -757,3 +757,168 @@ func TestBulkInsertTranslations(t *testing.T) {
 		})
 	}
 }
+
+func TestBulkInsertLevels(t *testing.T) {
+	config := Config{
+		DBPath: ":memory:",
+		Env:    appconf.Test,
+	}
+
+	client, err := NewClient(config)
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	ctx := context.Background()
+
+	batchSize := client.config.SafeBatchSize(len(levelInsert.columns))
+
+	testCases := []struct {
+		name  string
+		count int
+	}{
+		{"Empty batch", 0},
+		{"Single level", 1},
+		{"Small batch", 100},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.DB.ExecContext(ctx, "DELETE FROM levels")
+			require.NoError(t, err)
+
+			levels := make([]CreateLevelParams, tc.count)
+			for i := 0; i < tc.count; i++ {
+				levels[i] = CreateLevelParams{
+					ID:         fmt.Sprintf("level_%d", i),
+					LevelIndex: float64(i),
+					LevelName:  nulls.String(fmt.Sprintf("Level %d", i)),
+				}
+			}
+
+			err = client.bulkInsertLevels(ctx, slices.Values(levels), nil)
+			require.NoError(t, err, "Bulk insert should succeed")
+
+			var count int
+			err = client.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM levels").Scan(&count)
+			require.NoError(t, err)
+			assert.Equal(t, tc.count, count, "Should insert exactly %d records", tc.count)
+
+			if tc.count > 0 {
+				var firstID string
+				var firstIndex float64
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT id, level_index FROM levels ORDER BY level_index ASC LIMIT 1").Scan(&firstID, &firstIndex)
+				require.NoError(t, err)
+				assert.Equal(t, "level_0", firstID)
+				assert.Equal(t, 0.0, firstIndex)
+
+				var lastID string
+				var lastIndex float64
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT id, level_index FROM levels ORDER BY level_index DESC LIMIT 1").Scan(&lastID, &lastIndex)
+				require.NoError(t, err)
+				assert.Equal(t, fmt.Sprintf("level_%d", tc.count-1), lastID)
+				assert.Equal(t, float64(tc.count-1), lastIndex)
+			}
+		})
+	}
+}
+
+func TestBulkInsertPathways(t *testing.T) {
+	config := Config{
+		DBPath: ":memory:",
+		Env:    appconf.Test,
+	}
+
+	client, err := NewClient(config)
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	ctx := context.Background()
+
+	_, err = client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:           "stop_from",
+		Name:         nulls.String("Platform A"),
+		Lat:          50.855,
+		Lon:          4.321,
+		LocationType: nulls.Int64(0),
+	})
+	require.NoError(t, err)
+
+	_, err = client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:           "stop_to",
+		Name:         nulls.String("Entrance B"),
+		Lat:          50.845,
+		Lon:          4.357,
+		LocationType: nulls.Int64(2),
+	})
+	require.NoError(t, err)
+
+	batchSize := client.config.SafeBatchSize(len(pathwayInsert.columns))
+
+	testCases := []struct {
+		name  string
+		count int
+	}{
+		{"Empty batch", 0},
+		{"Single pathway", 1},
+		{"Small batch", 100},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.DB.ExecContext(ctx, "DELETE FROM pathways")
+			require.NoError(t, err)
+
+			pathways := make([]CreatePathwayParams, tc.count)
+			for i := 0; i < tc.count; i++ {
+				length := 25.0
+				slope := 0.0
+				width := 2.0
+				pathways[i] = CreatePathwayParams{
+					ID:                   fmt.Sprintf("pathway_%d", i),
+					FromStopID:           "stop_from",
+					ToStopID:             "stop_to",
+					PathwayMode:          1,
+					IsBidirectional:      1,
+					Length:               nulls.Float64FromPtr(&length),
+					TraversalTime:        nulls.Int64(30),
+					StairCount:           nulls.Int64(0),
+					MaxSlope:             nulls.Float64FromPtr(&slope),
+					MinWidth:             nulls.Float64FromPtr(&width),
+					SignpostedAs:         nulls.String("Exit"),
+					ReversedSignpostedAs: nulls.String("Platforms"),
+				}
+			}
+
+			err = client.bulkInsertPathways(ctx, slices.Values(pathways), nil)
+			require.NoError(t, err, "Bulk insert should succeed")
+
+			var count int
+			err = client.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM pathways").Scan(&count)
+			require.NoError(t, err)
+			assert.Equal(t, tc.count, count, "Should insert exactly %d records", tc.count)
+
+			if tc.count > 0 {
+				var firstID string
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT id FROM pathways ORDER BY id ASC LIMIT 1").Scan(&firstID)
+				require.NoError(t, err)
+				assert.Equal(t, "pathway_0", firstID)
+
+				expectedLastID := fmt.Sprintf("pathway_%d", tc.count-1)
+				var lastID string
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT id FROM pathways WHERE id = ?", expectedLastID).Scan(&lastID)
+				require.NoError(t, err)
+				assert.Equal(t, expectedLastID, lastID)
+			}
+		})
+	}
+}

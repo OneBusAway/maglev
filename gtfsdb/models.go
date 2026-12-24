@@ -82,6 +82,27 @@ type ImportMetadatum struct {
 	FeedExpiresAt sql.NullInt64
 }
 
+type Level struct {
+	ID         string
+	LevelIndex float64
+	LevelName  sql.NullString
+}
+
+type Pathway struct {
+	ID                   string
+	FromStopID           string
+	ToStopID             string
+	PathwayMode          int64
+	IsBidirectional      int64
+	Length               sql.NullFloat64
+	TraversalTime        sql.NullInt64
+	StairCount           sql.NullInt64
+	MaxSlope             sql.NullFloat64
+	MinWidth             sql.NullFloat64
+	SignpostedAs         sql.NullString
+	ReversedSignpostedAs sql.NullString
+}
+
 type ProblemReportsStop struct {
 	ID                   int64
 	StopID               string
@@ -158,6 +179,7 @@ type Stop struct {
 	Direction          sql.NullString
 	ParentStation      sql.NullString
 	TtsStopName        sql.NullString
+	LevelID            sql.NullString
 }
 
 type StopAgency struct {

@@ -166,8 +166,7 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-// Version 5 reimports cached feeds to populate inherited wheelchair boarding.
-const schemaVersion = 5
+const schemaVersion = 6
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -485,6 +484,20 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		}
 	}
 
+	var allLevelParams []CreateLevelParams
+	for _, l := range data.Static.Levels {
+		params := CreateLevelParams{
+			ID:         l.Id,
+			LevelIndex: l.Index,
+			LevelName:  nulls.NonEmptyString(l.Name),
+		}
+
+		allLevelParams = append(allLevelParams, params)
+	}
+	if err := c.bulkInsertLevels(ctx, slices.Values(allLevelParams), tx); err != nil {
+		return false, fmt.Errorf("unable to create levels: %w", err)
+	}
+
 	var allStopParams []CreateStopParams
 	for _, s := range data.Static.Stops {
 		// Skip stops without coordinates to prevent nil pointer dereference and avoid
@@ -510,6 +523,10 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 				boarding = s.Parent.WheelchairBoarding
 			}
 		}
+		var levelID string
+		if s.Level != nil {
+			levelID = s.Level.Id
+		}
 		params := CreateStopParams{
 			ID: s.Id,
 			// [nulls.NonEmptyString] turns empty codes to sql.NullString with Valid: false
@@ -529,12 +546,36 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
 			TtsStopName:        nulls.NonEmptyString(s.TtsName),
+			LevelID:            nulls.NonEmptyString(levelID),
 		}
 
 		allStopParams = append(allStopParams, params)
 	}
 	if err := c.bulkInsertStops(ctx, slices.Values(allStopParams), tx); err != nil {
 		return false, fmt.Errorf("unable to create stops: %w", err)
+	}
+
+	var allPathwayParams []CreatePathwayParams
+	for _, p := range data.Static.Pathways {
+		params := CreatePathwayParams{
+			ID:                   p.Id,
+			FromStopID:           p.From.Id,
+			ToStopID:             p.To.Id,
+			PathwayMode:          int64(p.Mode),
+			IsBidirectional:      boolToInt(p.IsBidirectional),
+			Length:               nulls.Float64FromPtr(p.Length),
+			TraversalTime:        nulls.Int32FromPtr(p.TraversalTime),
+			StairCount:           nulls.Int32FromPtr(p.StairCount),
+			MaxSlope:             nulls.Float64FromPtr(p.MaxSlope),
+			MinWidth:             nulls.Float64FromPtr(p.MinWidth),
+			SignpostedAs:         nulls.NonEmptyString(p.SignpostedAs),
+			ReversedSignpostedAs: nulls.NonEmptyString(p.ReversedSignpostedAs),
+		}
+
+		allPathwayParams = append(allPathwayParams, params)
+	}
+	if err := c.bulkInsertPathways(ctx, slices.Values(allPathwayParams), tx); err != nil {
+		return false, fmt.Errorf("unable to create pathways: %w", err)
 	}
 
 	var allTranslationParams []CreateTranslationParams
@@ -992,6 +1033,12 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 	if err := q.ClearTranslations(ctx); err != nil {
 		return fmt.Errorf("error clearing translations: %w", err)
 	}
+	if err := q.ClearLevels(ctx); err != nil {
+		return fmt.Errorf("error clearing levels: %w", err)
+	}
+	if err := q.ClearPathways(ctx); err != nil {
+		return fmt.Errorf("error clearing pathways: %w", err)
+	}
 	return nil
 }
 
@@ -1212,6 +1259,66 @@ var translationInsert = batchInsert[CreateTranslationParams]{
 // nil it starts its own and commits.
 func (c *Client) bulkInsertTranslations(ctx context.Context, translations iter.Seq[CreateTranslationParams], tx *sql.Tx) error {
 	return bulkInsertRows(ctx, c, tx, translationInsert, translations)
+}
+
+// levelInsert inserts levels rows for insertInBatches.
+var levelInsert = batchInsert[CreateLevelParams]{
+	table:   "levels",
+	columns: []string{"id", "level_index", "level_name"},
+	appendArgs: func(args []any, l CreateLevelParams) []any {
+		return append(args, l.ID, l.LevelIndex, l.LevelName)
+	},
+	progressInterval: 10_000,
+}
+
+// bulkInsertLevels inserts levels in the order they arrive, holding one batch at
+// a time. If tx is non-nil it uses that transaction and does not commit; if
+// nil it starts its own and commits.
+func (c *Client) bulkInsertLevels(ctx context.Context, levels iter.Seq[CreateLevelParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, levelInsert, levels)
+}
+
+// pathwayInsert inserts pathways rows for insertInBatches.
+var pathwayInsert = batchInsert[CreatePathwayParams]{
+	table: "pathways",
+	columns: []string{
+		"id",
+		"from_stop_id",
+		"to_stop_id",
+		"pathway_mode",
+		"is_bidirectional",
+		"length",
+		"traversal_time",
+		"stair_count",
+		"max_slope",
+		"min_width",
+		"signposted_as",
+		"reversed_signposted_as",
+	},
+	appendArgs: func(args []any, p CreatePathwayParams) []any {
+		return append(args,
+			p.ID,
+			p.FromStopID,
+			p.ToStopID,
+			p.PathwayMode,
+			p.IsBidirectional,
+			p.Length,
+			p.TraversalTime,
+			p.StairCount,
+			p.MaxSlope,
+			p.MinWidth,
+			p.SignpostedAs,
+			p.ReversedSignpostedAs,
+		)
+	},
+	progressInterval: 10_000,
+}
+
+// bulkInsertPathways inserts pathways in the order they arrive, holding one batch at
+// a time. If tx is non-nil it uses that transaction and does not commit; if
+// nil it starts its own and commits.
+func (c *Client) bulkInsertPathways(ctx context.Context, pathways iter.Seq[CreatePathwayParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, pathwayInsert, pathways)
 }
 
 // tripInsert inserts trips rows for insertInBatches.

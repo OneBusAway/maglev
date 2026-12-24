@@ -173,9 +173,14 @@ CREATE TABLE
         direction TEXT,
         parent_station TEXT,
         tts_stop_name TEXT,
+        level_id TEXT,
         -- Add DEFERRABLE so that we don't get constraint violations during bulk inserts.
-        FOREIGN KEY (parent_station) REFERENCES stops (id) DEFERRABLE INITIALLY DEFERRED
+        FOREIGN KEY (parent_station) REFERENCES stops (id) DEFERRABLE INITIALLY DEFERRED,
+        FOREIGN KEY (level_id) REFERENCES levels (id)
     ) STRICT;
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_stops_parent_station ON stops (parent_station);
 
 -- migrate
 -- Precomputed agency membership for each stop: one row per (stop, agency) pair, for every
@@ -639,3 +644,36 @@ CREATE TABLE
         record_sub_id TEXT,
         field_value TEXT
     ) STRICT;
+
+-- migrate
+CREATE TABLE
+    IF NOT EXISTS levels (
+        id TEXT PRIMARY KEY,
+        level_index REAL NOT NULL,
+        level_name TEXT
+) STRICT;
+
+-- migrate
+CREATE TABLE
+    IF NOT EXISTS pathways (
+        id TEXT PRIMARY KEY,
+        from_stop_id TEXT NOT NULL,
+        to_stop_id TEXT NOT NULL,
+        pathway_mode INTEGER NOT NULL CHECK (pathway_mode BETWEEN 1 AND 7),
+        is_bidirectional INTEGER NOT NULL CHECK (is_bidirectional IN (0, 1)),
+        length REAL CHECK (length >= 0),
+        traversal_time INTEGER CHECK (traversal_time > 0),
+        stair_count INTEGER,
+        max_slope REAL,
+        min_width REAL CHECK (min_width > 0),
+        signposted_as TEXT,
+        reversed_signposted_as TEXT,
+        FOREIGN KEY (from_stop_id) REFERENCES stops (id),
+        FOREIGN KEY (to_stop_id) REFERENCES stops (id)
+    ) STRICT;
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_pathways_from_stop ON pathways (from_stop_id);
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_pathways_to_stop ON pathways (to_stop_id);

@@ -107,3 +107,15 @@ func Float64FromPtr(value *float64) sql.NullFloat64 {
 		Valid:   true,
 	}
 }
+
+// Int32FromPtr creates a sql.NullInt64 from an optional int32, treating only a
+// nil pointer as null.
+func Int32FromPtr(value *int32) sql.NullInt64 {
+	if value == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{
+		Int64: int64(*value),
+		Valid: true,
+	}
+}

@@ -82,10 +82,11 @@ OR REPLACE INTO stops (
     platform_code,
     direction,
     parent_station,
-    tts_stop_name
+    tts_stop_name,
+    level_id
 )
 VALUES
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: CreateCalendar :one
 INSERT
@@ -333,13 +334,21 @@ SELECT
     platform_code,
     direction,
     parent_station,
-    tts_stop_name
+    tts_stop_name,
+    level_id
 FROM
     stops
 WHERE
     id = ?
 LIMIT
     1;
+
+-- name: GetStopsByParentStation :many
+SELECT
+    *
+FROM
+    stops
+WHERE parent_station = ?;
 
 -- name: GetStopsByCode :many
 -- A stop without a code is shown with its id as the code, so match the id
@@ -359,7 +368,8 @@ SELECT
     platform_code,
     direction,
     parent_station,
-    tts_stop_name
+    tts_stop_name,
+    level_id
 FROM
     stops
 WHERE
@@ -387,7 +397,8 @@ SELECT DISTINCT
     stops.wheelchair_boarding,
     stops.platform_code,
     stops.direction,
-    stops.tts_stop_name
+    stops.tts_stop_name,
+    stops.level_id
 FROM
     stops
     JOIN stop_times ON stops.id = stop_times.stop_id
@@ -808,7 +819,8 @@ SELECT DISTINCT
     stops.wheelchair_boarding,
     stops.platform_code,
     stops.direction,
-    stops.tts_stop_name
+    stops.tts_stop_name,
+    stops.level_id
 FROM
     stop_times
     JOIN trips ON stop_times.trip_id = trips.id
@@ -1567,3 +1579,42 @@ FROM translations;
 
 -- name: ClearTranslations :exec
 DELETE FROM translations;
+
+-- name: GetPathwaysForStopIDs :many
+SELECT DISTINCT *
+FROM pathways
+WHERE from_stop_id IN (sqlc.slice('stop_ids'))
+   OR to_stop_id IN (sqlc.slice('stop_ids'));
+
+-- name: CreatePathway :exec
+INSERT OR REPLACE INTO pathways (
+    id,
+    from_stop_id,
+    to_stop_id,
+    pathway_mode,
+    is_bidirectional,
+    length,
+    traversal_time,
+    stair_count,
+    max_slope,
+    min_width,
+    signposted_as,
+    reversed_signposted_as
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ClearPathways :exec
+DELETE FROM pathways;
+
+-- name: GetLevelsByIDs :many
+SELECT *
+FROM levels
+WHERE id IN (sqlc.slice('level_ids'))
+ORDER BY level_index;
+
+-- name: CreateLevel :exec
+INSERT OR REPLACE INTO levels (id, level_index, level_name)
+VALUES (?, ?, ?);
+
+-- name: ClearLevels :exec
+DELETE FROM levels;

@@ -60,6 +60,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearFrequenciesStmt, err = db.PrepareContext(ctx, clearFrequencies); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearFrequencies: %w", err)
 	}
+	if q.clearLevelsStmt, err = db.PrepareContext(ctx, clearLevels); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearLevels: %w", err)
+	}
+	if q.clearPathwaysStmt, err = db.PrepareContext(ctx, clearPathways); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearPathways: %w", err)
+	}
 	if q.clearRoutesStmt, err = db.PrepareContext(ctx, clearRoutes); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearRoutes: %w", err)
 	}
@@ -116,6 +122,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createFrequencyStmt, err = db.PrepareContext(ctx, createFrequency); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateFrequency: %w", err)
+	}
+	if q.createLevelStmt, err = db.PrepareContext(ctx, createLevel); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateLevel: %w", err)
+	}
+	if q.createPathwayStmt, err = db.PrepareContext(ctx, createPathway); err != nil {
+		return nil, fmt.Errorf("error preparing query CreatePathway: %w", err)
 	}
 	if q.createProblemReportStopStmt, err = db.PrepareContext(ctx, createProblemReportStop); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateProblemReportStop: %w", err)
@@ -249,11 +261,17 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getLatestTripDepartureStmt, err = db.PrepareContext(ctx, getLatestTripDeparture); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLatestTripDeparture: %w", err)
 	}
+	if q.getLevelsByIDsStmt, err = db.PrepareContext(ctx, getLevelsByIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetLevelsByIDs: %w", err)
+	}
 	if q.getNextAndPreviousTripsInBlockStmt, err = db.PrepareContext(ctx, getNextAndPreviousTripsInBlock); err != nil {
 		return nil, fmt.Errorf("error preparing query GetNextAndPreviousTripsInBlock: %w", err)
 	}
 	if q.getNextStopInTripStmt, err = db.PrepareContext(ctx, getNextStopInTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetNextStopInTrip: %w", err)
+	}
+	if q.getPathwaysForStopIDsStmt, err = db.PrepareContext(ctx, getPathwaysForStopIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetPathwaysForStopIDs: %w", err)
 	}
 	if q.getProblemReportsByStopStmt, err = db.PrepareContext(ctx, getProblemReportsByStop); err != nil {
 		return nil, fmt.Errorf("error preparing query GetProblemReportsByStop: %w", err)
@@ -353,6 +371,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getStopsByIDsStmt, err = db.PrepareContext(ctx, getStopsByIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopsByIDs: %w", err)
+	}
+	if q.getStopsByParentStationStmt, err = db.PrepareContext(ctx, getStopsByParentStation); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStopsByParentStation: %w", err)
 	}
 	if q.getStopsForRouteStmt, err = db.PrepareContext(ctx, getStopsForRoute); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopsForRoute: %w", err)
@@ -494,6 +515,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing clearFrequenciesStmt: %w", cerr)
 		}
 	}
+	if q.clearLevelsStmt != nil {
+		if cerr := q.clearLevelsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearLevelsStmt: %w", cerr)
+		}
+	}
+	if q.clearPathwaysStmt != nil {
+		if cerr := q.clearPathwaysStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearPathwaysStmt: %w", cerr)
+		}
+	}
 	if q.clearRoutesStmt != nil {
 		if cerr := q.clearRoutesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearRoutesStmt: %w", cerr)
@@ -587,6 +618,16 @@ func (q *Queries) Close() error {
 	if q.createFrequencyStmt != nil {
 		if cerr := q.createFrequencyStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createFrequencyStmt: %w", cerr)
+		}
+	}
+	if q.createLevelStmt != nil {
+		if cerr := q.createLevelStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createLevelStmt: %w", cerr)
+		}
+	}
+	if q.createPathwayStmt != nil {
+		if cerr := q.createPathwayStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createPathwayStmt: %w", cerr)
 		}
 	}
 	if q.createProblemReportStopStmt != nil {
@@ -809,6 +850,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getLatestTripDepartureStmt: %w", cerr)
 		}
 	}
+	if q.getLevelsByIDsStmt != nil {
+		if cerr := q.getLevelsByIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getLevelsByIDsStmt: %w", cerr)
+		}
+	}
 	if q.getNextAndPreviousTripsInBlockStmt != nil {
 		if cerr := q.getNextAndPreviousTripsInBlockStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getNextAndPreviousTripsInBlockStmt: %w", cerr)
@@ -817,6 +863,11 @@ func (q *Queries) Close() error {
 	if q.getNextStopInTripStmt != nil {
 		if cerr := q.getNextStopInTripStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getNextStopInTripStmt: %w", cerr)
+		}
+	}
+	if q.getPathwaysForStopIDsStmt != nil {
+		if cerr := q.getPathwaysForStopIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getPathwaysForStopIDsStmt: %w", cerr)
 		}
 	}
 	if q.getProblemReportsByStopStmt != nil {
@@ -982,6 +1033,11 @@ func (q *Queries) Close() error {
 	if q.getStopsByIDsStmt != nil {
 		if cerr := q.getStopsByIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getStopsByIDsStmt: %w", cerr)
+		}
+	}
+	if q.getStopsByParentStationStmt != nil {
+		if cerr := q.getStopsByParentStationStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStopsByParentStationStmt: %w", cerr)
 		}
 	}
 	if q.getStopsForRouteStmt != nil {
@@ -1160,6 +1216,8 @@ type Queries struct {
 	clearCalendarStmt                         *sql.Stmt
 	clearCalendarDatesStmt                    *sql.Stmt
 	clearFrequenciesStmt                      *sql.Stmt
+	clearLevelsStmt                           *sql.Stmt
+	clearPathwaysStmt                         *sql.Stmt
 	clearRoutesStmt                           *sql.Stmt
 	clearShapesStmt                           *sql.Stmt
 	clearStopAgenciesStmt                     *sql.Stmt
@@ -1179,6 +1237,8 @@ type Queries struct {
 	createCalendarStmt                        *sql.Stmt
 	createCalendarDateStmt                    *sql.Stmt
 	createFrequencyStmt                       *sql.Stmt
+	createLevelStmt                           *sql.Stmt
+	createPathwayStmt                         *sql.Stmt
 	createProblemReportStopStmt               *sql.Stmt
 	createProblemReportTripStmt               *sql.Stmt
 	createRouteStmt                           *sql.Stmt
@@ -1223,8 +1283,10 @@ type Queries struct {
 	getInServiceTripIDsForStopsStmt           *sql.Stmt
 	getLatestDepartureForStopsStmt            *sql.Stmt
 	getLatestTripDepartureStmt                *sql.Stmt
+	getLevelsByIDsStmt                        *sql.Stmt
 	getNextAndPreviousTripsInBlockStmt        *sql.Stmt
 	getNextStopInTripStmt                     *sql.Stmt
+	getPathwaysForStopIDsStmt                 *sql.Stmt
 	getProblemReportsByStopStmt               *sql.Stmt
 	getProblemReportsByTripStmt               *sql.Stmt
 	getRouteStmt                              *sql.Stmt
@@ -1258,6 +1320,7 @@ type Queries struct {
 	getStopTimesForTripIDsStmt                *sql.Stmt
 	getStopsByCodeStmt                        *sql.Stmt
 	getStopsByIDsStmt                         *sql.Stmt
+	getStopsByParentStationStmt               *sql.Stmt
 	getStopsForRouteStmt                      *sql.Stmt
 	getStopsWithShapeContextStmt              *sql.Stmt
 	getStopsWithShapeContextByIDsStmt         *sql.Stmt
@@ -1301,6 +1364,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		clearCalendarStmt:                         q.clearCalendarStmt,
 		clearCalendarDatesStmt:                    q.clearCalendarDatesStmt,
 		clearFrequenciesStmt:                      q.clearFrequenciesStmt,
+		clearLevelsStmt:                           q.clearLevelsStmt,
+		clearPathwaysStmt:                         q.clearPathwaysStmt,
 		clearRoutesStmt:                           q.clearRoutesStmt,
 		clearShapesStmt:                           q.clearShapesStmt,
 		clearStopAgenciesStmt:                     q.clearStopAgenciesStmt,
@@ -1320,6 +1385,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createCalendarStmt:                        q.createCalendarStmt,
 		createCalendarDateStmt:                    q.createCalendarDateStmt,
 		createFrequencyStmt:                       q.createFrequencyStmt,
+		createLevelStmt:                           q.createLevelStmt,
+		createPathwayStmt:                         q.createPathwayStmt,
 		createProblemReportStopStmt:               q.createProblemReportStopStmt,
 		createProblemReportTripStmt:               q.createProblemReportTripStmt,
 		createRouteStmt:                           q.createRouteStmt,
@@ -1364,8 +1431,10 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getInServiceTripIDsForStopsStmt:           q.getInServiceTripIDsForStopsStmt,
 		getLatestDepartureForStopsStmt:            q.getLatestDepartureForStopsStmt,
 		getLatestTripDepartureStmt:                q.getLatestTripDepartureStmt,
+		getLevelsByIDsStmt:                        q.getLevelsByIDsStmt,
 		getNextAndPreviousTripsInBlockStmt:        q.getNextAndPreviousTripsInBlockStmt,
 		getNextStopInTripStmt:                     q.getNextStopInTripStmt,
+		getPathwaysForStopIDsStmt:                 q.getPathwaysForStopIDsStmt,
 		getProblemReportsByStopStmt:               q.getProblemReportsByStopStmt,
 		getProblemReportsByTripStmt:               q.getProblemReportsByTripStmt,
 		getRouteStmt:                              q.getRouteStmt,
@@ -1399,6 +1468,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getStopTimesForTripIDsStmt:                q.getStopTimesForTripIDsStmt,
 		getStopsByCodeStmt:                        q.getStopsByCodeStmt,
 		getStopsByIDsStmt:                         q.getStopsByIDsStmt,
+		getStopsByParentStationStmt:               q.getStopsByParentStationStmt,
 		getStopsForRouteStmt:                      q.getStopsForRouteStmt,
 		getStopsWithShapeContextStmt:              q.getStopsWithShapeContextStmt,
 		getStopsWithShapeContextByIDsStmt:         q.getStopsWithShapeContextByIDsStmt,

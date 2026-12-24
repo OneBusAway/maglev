@@ -141,6 +141,24 @@ func (q *Queries) ClearFrequencies(ctx context.Context) error {
 	return err
 }
 
+const clearLevels = `-- name: ClearLevels :exec
+DELETE FROM levels
+`
+
+func (q *Queries) ClearLevels(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearLevelsStmt, clearLevels)
+	return err
+}
+
+const clearPathways = `-- name: ClearPathways :exec
+DELETE FROM pathways
+`
+
+func (q *Queries) ClearPathways(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearPathwaysStmt, clearPathways)
+	return err
+}
+
 const clearRoutes = `-- name: ClearRoutes :exec
 DELETE FROM routes
 `
@@ -523,6 +541,73 @@ func (q *Queries) CreateFrequency(ctx context.Context, arg CreateFrequencyParams
 	return err
 }
 
+const createLevel = `-- name: CreateLevel :exec
+INSERT OR REPLACE INTO levels (id, level_index, level_name)
+VALUES (?, ?, ?)
+`
+
+type CreateLevelParams struct {
+	ID         string
+	LevelIndex float64
+	LevelName  sql.NullString
+}
+
+func (q *Queries) CreateLevel(ctx context.Context, arg CreateLevelParams) error {
+	_, err := q.exec(ctx, q.createLevelStmt, createLevel, arg.ID, arg.LevelIndex, arg.LevelName)
+	return err
+}
+
+const createPathway = `-- name: CreatePathway :exec
+INSERT OR REPLACE INTO pathways (
+    id,
+    from_stop_id,
+    to_stop_id,
+    pathway_mode,
+    is_bidirectional,
+    length,
+    traversal_time,
+    stair_count,
+    max_slope,
+    min_width,
+    signposted_as,
+    reversed_signposted_as
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreatePathwayParams struct {
+	ID                   string
+	FromStopID           string
+	ToStopID             string
+	PathwayMode          int64
+	IsBidirectional      int64
+	Length               sql.NullFloat64
+	TraversalTime        sql.NullInt64
+	StairCount           sql.NullInt64
+	MaxSlope             sql.NullFloat64
+	MinWidth             sql.NullFloat64
+	SignpostedAs         sql.NullString
+	ReversedSignpostedAs sql.NullString
+}
+
+func (q *Queries) CreatePathway(ctx context.Context, arg CreatePathwayParams) error {
+	_, err := q.exec(ctx, q.createPathwayStmt, createPathway,
+		arg.ID,
+		arg.FromStopID,
+		arg.ToStopID,
+		arg.PathwayMode,
+		arg.IsBidirectional,
+		arg.Length,
+		arg.TraversalTime,
+		arg.StairCount,
+		arg.MaxSlope,
+		arg.MinWidth,
+		arg.SignpostedAs,
+		arg.ReversedSignpostedAs,
+	)
+	return err
+}
+
 const createProblemReportStop = `-- name: CreateProblemReportStop :exec
 INSERT INTO problem_reports_stop (
     stop_id,
@@ -732,10 +817,11 @@ OR REPLACE INTO stops (
     platform_code,
     direction,
     parent_station,
-    tts_stop_name
+    tts_stop_name,
+    level_id
 )
 VALUES
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name, level_id
 `
 
 type CreateStopParams struct {
@@ -754,6 +840,7 @@ type CreateStopParams struct {
 	Direction          sql.NullString
 	ParentStation      sql.NullString
 	TtsStopName        sql.NullString
+	LevelID            sql.NullString
 }
 
 func (q *Queries) CreateStop(ctx context.Context, arg CreateStopParams) (Stop, error) {
@@ -773,6 +860,7 @@ func (q *Queries) CreateStop(ctx context.Context, arg CreateStopParams) (Stop, e
 		arg.Direction,
 		arg.ParentStation,
 		arg.TtsStopName,
+		arg.LevelID,
 	)
 	var i Stop
 	err := row.Scan(
@@ -791,6 +879,7 @@ func (q *Queries) CreateStop(ctx context.Context, arg CreateStopParams) (Stop, e
 		&i.Direction,
 		&i.ParentStation,
 		&i.TtsStopName,
+		&i.LevelID,
 	)
 	return i, err
 }
@@ -1285,7 +1374,7 @@ func (q *Queries) GetActiveServiceIDsForDate(ctx context.Context, startDate stri
 
 const getActiveStops = `-- name: GetActiveStops :many
 SELECT DISTINCT
-    s.id, s.code, s.name, s."desc", s.lat, s.lon, s.zone_id, s.url, s.location_type, s.timezone, s.wheelchair_boarding, s.platform_code, s.direction, s.parent_station, s.tts_stop_name
+    s.id, s.code, s.name, s."desc", s.lat, s.lon, s.zone_id, s.url, s.location_type, s.timezone, s.wheelchair_boarding, s.platform_code, s.direction, s.parent_station, s.tts_stop_name, s.level_id
 FROM
     stops s
     INNER JOIN stop_times st ON s.id = st.stop_id
@@ -1316,6 +1405,7 @@ func (q *Queries) GetActiveStops(ctx context.Context) ([]Stop, error) {
 			&i.Direction,
 			&i.ParentStation,
 			&i.TtsStopName,
+			&i.LevelID,
 		); err != nil {
 			return nil, err
 		}
@@ -2785,6 +2875,46 @@ func (q *Queries) GetLatestTripDeparture(ctx context.Context) (int64, error) {
 	return latest_departure_nanos, err
 }
 
+const getLevelsByIDs = `-- name: GetLevelsByIDs :many
+SELECT id, level_index, level_name
+FROM levels
+WHERE id IN (/*SLICE:level_ids*/?)
+ORDER BY level_index
+`
+
+func (q *Queries) GetLevelsByIDs(ctx context.Context, levelIds []string) ([]Level, error) {
+	query := getLevelsByIDs
+	var queryParams []interface{}
+	if len(levelIds) > 0 {
+		for _, v := range levelIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:level_ids*/?", strings.Repeat(",?", len(levelIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:level_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Level
+	for rows.Next() {
+		var i Level
+		if err := rows.Scan(&i.ID, &i.LevelIndex, &i.LevelName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getNextAndPreviousTripsInBlock = `-- name: GetNextAndPreviousTripsInBlock :one
 WITH NavTrips AS (
     SELECT
@@ -2857,6 +2987,59 @@ func (q *Queries) GetNextStopInTrip(ctx context.Context, arg GetNextStopInTripPa
 	var i GetNextStopInTripRow
 	err := row.Scan(&i.Lat, &i.Lon, &i.ID)
 	return i, err
+}
+
+const getPathwaysForStopIDs = `-- name: GetPathwaysForStopIDs :many
+SELECT DISTINCT id, from_stop_id, to_stop_id, pathway_mode, is_bidirectional, length, traversal_time, stair_count, max_slope, min_width, signposted_as, reversed_signposted_as
+FROM pathways
+WHERE from_stop_id IN (/*SLICE:stop_ids*/?)
+   OR to_stop_id IN (/*SLICE:stop_ids*/?)
+`
+
+func (q *Queries) GetPathwaysForStopIDs(ctx context.Context, stopIds []string) ([]Pathway, error) {
+	query := getPathwaysForStopIDs
+	var queryParams []interface{}
+	if len(stopIds) > 0 {
+		for _, v := range stopIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", strings.Repeat(",?", len(stopIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Pathway
+	for rows.Next() {
+		var i Pathway
+		if err := rows.Scan(
+			&i.ID,
+			&i.FromStopID,
+			&i.ToStopID,
+			&i.PathwayMode,
+			&i.IsBidirectional,
+			&i.Length,
+			&i.TraversalTime,
+			&i.StairCount,
+			&i.MaxSlope,
+			&i.MinWidth,
+			&i.SignpostedAs,
+			&i.ReversedSignpostedAs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getProblemReportsByStop = `-- name: GetProblemReportsByStop :many
@@ -3962,7 +4145,8 @@ SELECT
     platform_code,
     direction,
     parent_station,
-    tts_stop_name
+    tts_stop_name,
+    level_id
 FROM
     stops
 WHERE
@@ -3990,6 +4174,7 @@ func (q *Queries) GetStop(ctx context.Context, id string) (Stop, error) {
 		&i.Direction,
 		&i.ParentStation,
 		&i.TtsStopName,
+		&i.LevelID,
 	)
 	return i, err
 }
@@ -4065,7 +4250,8 @@ SELECT DISTINCT
     stops.wheelchair_boarding,
     stops.platform_code,
     stops.direction,
-    stops.tts_stop_name
+    stops.tts_stop_name,
+    stops.level_id
 FROM
     stops
     JOIN stop_times ON stops.id = stop_times.stop_id
@@ -4096,6 +4282,7 @@ type GetStopForAgencyRow struct {
 	PlatformCode       sql.NullString
 	Direction          sql.NullString
 	TtsStopName        sql.NullString
+	LevelID            sql.NullString
 }
 
 // Return the stop only if it is served by any route that belongs to the specified agency.
@@ -4118,6 +4305,7 @@ func (q *Queries) GetStopForAgency(ctx context.Context, arg GetStopForAgencyPara
 		&i.PlatformCode,
 		&i.Direction,
 		&i.TtsStopName,
+		&i.LevelID,
 	)
 	return i, err
 }
@@ -4534,7 +4722,8 @@ SELECT
     platform_code,
     direction,
     parent_station,
-    tts_stop_name
+    tts_stop_name,
+    level_id
 FROM
     stops
 WHERE
@@ -4573,6 +4762,7 @@ func (q *Queries) GetStopsByCode(ctx context.Context, code sql.NullString) ([]St
 			&i.Direction,
 			&i.ParentStation,
 			&i.TtsStopName,
+			&i.LevelID,
 		); err != nil {
 			return nil, err
 		}
@@ -4589,7 +4779,7 @@ func (q *Queries) GetStopsByCode(ctx context.Context, code sql.NullString) ([]St
 
 const getStopsByIDs = `-- name: GetStopsByIDs :many
 SELECT
-    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name
+    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name, level_id
 FROM
     stops
 WHERE
@@ -4633,6 +4823,55 @@ func (q *Queries) GetStopsByIDs(ctx context.Context, stopIds []string) ([]Stop, 
 			&i.Direction,
 			&i.ParentStation,
 			&i.TtsStopName,
+			&i.LevelID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getStopsByParentStation = `-- name: GetStopsByParentStation :many
+SELECT
+    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name, level_id
+FROM
+    stops
+WHERE parent_station = ?
+`
+
+func (q *Queries) GetStopsByParentStation(ctx context.Context, parentStation sql.NullString) ([]Stop, error) {
+	rows, err := q.query(ctx, q.getStopsByParentStationStmt, getStopsByParentStation, parentStation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Stop
+	for rows.Next() {
+		var i Stop
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Name,
+			&i.Desc,
+			&i.Lat,
+			&i.Lon,
+			&i.ZoneID,
+			&i.Url,
+			&i.LocationType,
+			&i.Timezone,
+			&i.WheelchairBoarding,
+			&i.PlatformCode,
+			&i.Direction,
+			&i.ParentStation,
+			&i.TtsStopName,
+			&i.LevelID,
 		); err != nil {
 			return nil, err
 		}
@@ -4662,7 +4901,8 @@ SELECT DISTINCT
     stops.wheelchair_boarding,
     stops.platform_code,
     stops.direction,
-    stops.tts_stop_name
+    stops.tts_stop_name,
+    stops.level_id
 FROM
     stop_times
     JOIN trips ON stop_times.trip_id = trips.id
@@ -4687,6 +4927,7 @@ type GetStopsForRouteRow struct {
 	PlatformCode       sql.NullString
 	Direction          sql.NullString
 	TtsStopName        sql.NullString
+	LevelID            sql.NullString
 }
 
 func (q *Queries) GetStopsForRoute(ctx context.Context, id string) ([]GetStopsForRouteRow, error) {
@@ -4713,6 +4954,7 @@ func (q *Queries) GetStopsForRoute(ctx context.Context, id string) ([]GetStopsFo
 			&i.PlatformCode,
 			&i.Direction,
 			&i.TtsStopName,
+			&i.LevelID,
 		); err != nil {
 			return nil, err
 		}
@@ -5660,7 +5902,7 @@ func (q *Queries) ListRoutes(ctx context.Context) ([]Route, error) {
 
 const listStops = `-- name: ListStops :many
 SELECT
-    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name
+    id, code, name, "desc", lat, lon, zone_id, url, location_type, timezone, wheelchair_boarding, platform_code, direction, parent_station, tts_stop_name, level_id
 FROM
     stops
 ORDER BY
@@ -5692,6 +5934,7 @@ func (q *Queries) ListStops(ctx context.Context) ([]Stop, error) {
 			&i.Direction,
 			&i.ParentStation,
 			&i.TtsStopName,
+			&i.LevelID,
 		); err != nil {
 			return nil, err
 		}
