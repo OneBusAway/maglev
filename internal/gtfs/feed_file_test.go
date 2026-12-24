@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -650,4 +652,26 @@ func TestFetchFeedFileLogRedactsSource(t *testing.T) {
 	require.Contains(t, output, `"msg":"reading_gtfs_data"`)
 	assert.Contains(t, output, server.URL+"/feed.zip?"+appconf.RedactedValue)
 	assert.NotContains(t, output, secret)
+}
+
+func TestRemoteStaticRefreshUsesConfiguredInterval(t *testing.T) {
+	raba, err := os.ReadFile(models.GetFixturePath(t, "raba.zip"))
+	require.NoError(t, err)
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write(raba)
+	}))
+	t.Cleanup(server.Close)
+
+	ctx := context.Background()
+	manager, err := InitGTFSManager(ctx, Config{
+		GtfsURL:               server.URL,
+		GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticRefreshInterval: 50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, manager.Shutdown(ctx)) })
+	require.Eventually(t, func() bool { return downloads.Load() >= 2 }, 5*time.Second, 10*time.Millisecond,
+		"the background worker should fetch the remote feed again using the configured interval")
 }

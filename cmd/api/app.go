@@ -40,6 +40,8 @@ func gtfsConfigFromData(gtfsCfgData appconf.GtfsConfigData) gtfs.Config {
 		BundleInputsURL: gtfsCfgData.BundleInputsURL,
 		GTFSDataPath:    gtfsCfgData.GTFSDataPath,
 		Env:             gtfsCfgData.Env,
+
+		StaticRefreshInterval: gtfsCfgData.StaticRefreshInterval,
 	}
 	// The importer still loads only the first static feed.
 	if len(gtfsCfgData.StaticFeeds) > 0 {
@@ -398,6 +400,12 @@ func dumpConfigJSON(cfg appconf.Config, gtfsCfg gtfs.Config) {
 		"rate-limit":         cfg.RateLimit,
 		"data-path":          gtfsCfg.GTFSDataPath,
 	}
+
+	refreshInterval := gtfsCfg.StaticRefreshInterval
+	if refreshInterval == 0 {
+		refreshInterval = appconf.DefaultStaticRefreshInterval
+	}
+	jsonConfig["gtfs-static-refresh-interval"] = refreshInterval.String()
 
 	// In manifest mode the manifest is the source of truth, and the config
 	// rejects it next to gtfs-static-feeds. The startup log lists the feeds

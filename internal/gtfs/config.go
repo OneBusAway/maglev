@@ -37,6 +37,7 @@ type Config struct {
 	GTFSDataPath          string
 	Env                   appconf.Environment
 	EnableGTFSTidy        bool
+	StaticRefreshInterval time.Duration
 	StartupRetries        []time.Duration
 	Metrics               *metrics.Metrics
 	Clock                 clock.Clock

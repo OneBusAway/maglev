@@ -12,11 +12,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
 // defaultStaticFeedURL is used when no static feed key is configured.
 const defaultStaticFeedURL = "https://www.soundtransit.org/GTFS-rail/40_gtfs.zip"
+
+// DefaultStaticRefreshInterval is the refresh cadence for remote static feeds.
+const DefaultStaticRefreshInterval = 24 * time.Hour
+
+func parseStaticRefreshInterval(value string) (time.Duration, error) {
+	if value == "" {
+		return DefaultStaticRefreshInterval, nil
+	}
+	interval, err := time.ParseDuration(value)
+	if err != nil || interval <= 0 {
+		return 0, fmt.Errorf("gtfs-static-refresh-interval must be a positive duration, got %q", value)
+	}
+	return interval, nil
+}
 
 // GtfsStaticFeed represents one static GTFS feed configuration
 type GtfsStaticFeed struct {
@@ -309,6 +324,8 @@ type JSONConfig struct {
 	TLSCertPath     string       `json:"tls-cert-path"`
 	TLSKeyPath      string       `json:"tls-key-path"`
 
+	StaticRefreshInterval string `json:"gtfs-static-refresh-interval,omitempty"`
+
 	// staticFeedsKey names the key GtfsStaticFeeds came from, for errors.
 	staticFeedsKey string
 }
@@ -522,6 +539,10 @@ func (j *JSONConfig) Validate() error {
 		return fmt.Errorf("role must be one of [all, ingester, server], got %q", j.Role)
 	}
 
+	if _, err := parseStaticRefreshInterval(j.StaticRefreshInterval); err != nil {
+		return err
+	}
+
 	// Validate DataPath for path traversal attempts
 	if err := validatePath(j.DataPath, "data-path"); err != nil {
 		return err
@@ -704,6 +725,8 @@ type GtfsConfigData struct {
 	RTFeeds         []RTFeedConfigData
 	GTFSDataPath    string
 	Env             Environment
+
+	StaticRefreshInterval time.Duration
 }
 
 // UseStaticFeeds replaces the static feed list, as manifest mode does once
@@ -719,11 +742,17 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 		return GtfsConfigData{}, err
 	}
 
+	refreshInterval, err := parseStaticRefreshInterval(j.StaticRefreshInterval)
+	if err != nil {
+		return GtfsConfigData{}, err
+	}
+
 	cfg := GtfsConfigData{
-		StaticFeeds:     j.GtfsStaticFeeds,
-		BundleInputsURL: j.BundleInputsURL,
-		GTFSDataPath:    j.DataPath,
-		Env:             EnvFlagToEnvironment(j.Env),
+		StaticRefreshInterval: refreshInterval,
+		StaticFeeds:           j.GtfsStaticFeeds,
+		BundleInputsURL:       j.BundleInputsURL,
+		GTFSDataPath:          j.DataPath,
+		Env:                   EnvFlagToEnvironment(j.Env),
 	}
 	// The importer still loads only the first static feed.
 	feeds := j.GtfsStaticFeeds
