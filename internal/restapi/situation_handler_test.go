@@ -217,6 +217,19 @@ func TestSituationHandler_ParityAllAffectsAndConsequences(t *testing.T) {
 		Header: []gtfs.AlertText{{Text: "Info only", Language: "en"}},
 	})
 
+	api.GtfsManager.MockAddAlert("feed-a", gtfs.Alert{
+		ID:        "alert-explicit-unknown-effect",
+		Effect:    gtfs.UnknownEffect, // explicit UNKNOWN_EFFECT in protobuf
+		HasEffect: true,
+		InformedEntities: []gtfs.AlertInformedEntity{
+			{
+				AgencyID: &agency40,
+				RouteID:  &route2Line,
+			},
+		},
+		Header: []gtfs.AlertText{{Text: "Explicit unknown effect", Language: "en"}},
+	})
+
 	rawUnder := "r_under"
 	alreadyPrefixed := "25_151"
 	tripID := "TRIP_1"
@@ -324,12 +337,24 @@ func TestSituationHandler_ParityAllAffectsAndConsequences(t *testing.T) {
 		assert.Equal(t, "", model.Data.Entry.Consequences[0].Condition)
 	})
 
-	t.Run("emits empty consequences when alert effect is unset or unknown_effect", func(t *testing.T) {
+	t.Run("emits empty consequences when alert effect is unset", func(t *testing.T) {
 		resp, model := callAPIHandler[SituationResponse](t, api, "/api/where/situation/40_alert-no-effect.json?key=TEST")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Equal(t, "40_alert-no-effect", model.Data.Entry.ID)
 
 		assert.Empty(t, model.Data.Entry.Consequences, "consequences must be empty array when effect is unset")
+	})
+
+	t.Run("emits consequence when alert effect is explicitly UNKNOWN_EFFECT", func(t *testing.T) {
+		resp, model := callAPIHandler[SituationResponse](t, api, "/api/where/situation/40_alert-explicit-unknown-effect.json?key=TEST")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "40_alert-explicit-unknown-effect", model.Data.Entry.ID)
+
+		require.Len(t, model.Data.Entry.Consequences, 1)
+		assert.Equal(t, "", model.Data.Entry.Consequences[0].Condition)
+		consequenceJSON, err := json.Marshal(model.Data.Entry.Consequences[0].ConditionDetails)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(consequenceJSON))
 	})
 
 	t.Run("qualifies raw underscore IDs, preserves already-prefixed IDs, and ignores trip routeId when trip_id is present", func(t *testing.T) {
