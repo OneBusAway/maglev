@@ -1229,7 +1229,48 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 		reqLogger.Warn("trips-for-route: failed to fetch null-block trips", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
 	}
+	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day.sinceStartNs)
+	if err != nil {
+		reqLogger.Warn("trips-for-route: failed to check null-block trip schedules", "route_id", routeID, "error", err)
+		return blockIDs, nil, nil
+	}
 	return blockIDs, nullBlockTrips, nil
+}
+
+// nullBlockTripsRunning keeps the trips that are inside their scheduled span or
+// have a live vehicle, which can run late or early.
+func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, sinceStartNs int64) ([]string, error) {
+	if len(tripIDs) == 0 {
+		return nil, nil
+	}
+	trips, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetch null-block trips: %w", err)
+	}
+	tripsByID := make(map[string]gtfsdb.Trip, len(trips))
+	for _, trip := range trips {
+		tripsByID[trip.ID] = trip
+	}
+
+	running := make([]string, 0, len(tripIDs))
+	for _, id := range tripIDs {
+		trip, found := tripsByID[id]
+		if !found {
+			continue
+		}
+		if scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) ||
+			api.GtfsManager.GetVehicleForTrip(ctx, id) != nil {
+			running = append(running, id)
+		}
+	}
+	return running, nil
+}
+
+// scheduledSpanCovers reports whether sinceStartNs is between a trip's first
+// arrival and last departure.
+func scheduledSpanCovers(minArrival, maxDeparture sql.NullInt64, sinceStartNs int64) bool {
+	return minArrival.Valid && maxDeparture.Valid &&
+		minArrival.Int64 <= sinceStartNs && sinceStartNs <= maxDeparture.Int64
 }
 
 // tripWindowOverlapsRange reports whether the trip's scheduled window
