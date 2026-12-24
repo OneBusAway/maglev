@@ -1118,8 +1118,6 @@ func TestArrivalsAndDeparturesForLocationHandler_MultiDayWindow(t *testing.T) {
 			beyondDay++
 		}
 	}
-	// The 1440-minute cap Maglev applied hid arrivals beyond the first day;
-	// the scan extended to the full window surfaces next-day service.
 	assert.Positive(t, beyondDay, "multi-day window should return arrivals beyond 1440 minutes out")
 }
 

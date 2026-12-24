@@ -310,10 +310,6 @@ func TestArrivalFrequencyWindowsSharedStopTimezones(t *testing.T) {
 	}
 }
 
-// TestArrivalFrequencyWindowReachesServiceDayTwo verifies the day scan is driven
-// by the window the day queries use, not the ordinary minutes: a frequency window
-// reaching two days out must surface the third service day's frequency arrivals,
-// which the old after/24h+1 range cut off.
 func TestArrivalFrequencyWindowReachesServiceDayTwo(t *testing.T) {
 	files := frequencyFixtureFiles()
 	files["stop_times.txt"] = strings.ReplaceAll(files["stop_times.txt"], "06:00:00", "24:00:00")
@@ -324,10 +320,8 @@ func TestArrivalFrequencyWindowReachesServiceDayTwo(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-day-two.zip", files)
 	defer api.Shutdown()
 
-	// The frequency block runs 23:00-26:00 on every service day. Querying at
-	// 23:00 with frequencyMinutesAfter=2960 reaches 49h20m out: inside the
-	// third service day's (Jun 14) block, whose 24:00 row lands 49h after the
-	// query. The fixed range (after/24h+1 while after=0) never reached it.
+	// The block runs 23:00-26:00 every day. A 2960 minute window from 23:00 on
+	// Jun 12 ends 49h20m later, inside the Jun 14 block.
 	params := url.Values{
 		"minutesBefore":          {"0"},
 		"minutesAfter":           {"0"},
@@ -341,13 +335,8 @@ func TestArrivalFrequencyWindowReachesServiceDayTwo(t *testing.T) {
 			for _, arrival := range arrivals {
 				serviceDays[arrival.ServiceDate.UTC().Format("2006-01-02")]++
 			}
-			// The frequency block runs 23:00-26:00 every service day, so its
-			// departures land in the window on day 0 (Jun 12), day 1 (Jun 13)
-			// and day 2 (Jun 14): the block starts 48h after the query.
 			assert.Positive(t, serviceDays["2025-06-12"], "day-0 frequency arrivals expected")
 			assert.Positive(t, serviceDays["2025-06-13"], "day-one frequency arrivals expected")
-			// The third service day (Jun 14) departs 48h after the query: the
-			// fixed range (after/24h+1 while after=0) never scanned it.
 			assert.Positive(t, serviceDays["2025-06-14"], "day-two frequency arrivals expected but never scanned")
 			beyondTwoDays := 0
 			for _, arrival := range arrivals {
@@ -360,11 +349,6 @@ func TestArrivalFrequencyWindowReachesServiceDayTwo(t *testing.T) {
 	}
 }
 
-// TestArrivalWindowLookbackSpansMidnight verifies the lookback side of the day
-// scan: a trip whose 24:30 stop time departs two days and 22 hours behind the
-// query must surface when minutesBefore extends the window just past it, which
-// needs the service day of the window start (minus one spillover day) on the
-// lookback side, not the fixed before/24h+1 estimate.
 func TestArrivalWindowLookbackSpansMidnight(t *testing.T) {
 	files := frequencyFixtureFiles()
 	const lookbackTripID = "lookback-trip"
@@ -378,19 +362,14 @@ func TestArrivalWindowLookbackSpansMidnight(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "lookback-midnight.zip", files)
 	defer api.Shutdown()
 
-	// minutesBefore=2865 reaches 47h45m back: Jun 11 00:25, just before the
-	// 24:30 departure on the Jun 10 service date (Jun 11 00:30 absolute).
-	// int(before/24h)+1 still misses that service day entirely.
+	// minutesBefore=2865 reaches back to Jun 11 00:25, just before the 24:30
+	// departure of the Jun 10 service day.
 	params := url.Values{"minutesBefore": {"2865"}, "minutesAfter": {"0"}}
 	for _, endpoint := range []string{"stop", "location"} {
 		t.Run(endpoint, func(t *testing.T) {
 			arrivals := frequencyWindowArrivals(t, api, endpoint, params)
-			// The window covers Jun 11 00:25 to Jun 13 00:10. Midnight-spanning
-			// rows can match two service days ("24:30" departs Jun 11 00:30 on
-			// the Jun 10 date and Jun 12 00:30 on the Jun 11 date), and the
-			// scheduled 08:00 runs of Jun 11 and Jun 12 are also inside. All
-			// four must be present; the fixed lookback only found the day -2
-			// base and dropped the Jun 10 instance.
+			// 24:30 on the Jun 10 and Jun 11 service days, and 08:00 on Jun 11 and
+			// Jun 12.
 			assertFrequencyWindowTrips(t, arrivals, []string{
 				lookbackTripID, lookbackTripID, freqNormalTripD, freqNormalTripD,
 			})
@@ -505,16 +484,9 @@ func TestArrivalWindow_RunningLateAndEarlyCandidates(t *testing.T) {
 	}
 }
 
-// TestArrivalWindow_RunningEarlyCrossesMidnight verifies that the service-day
-// scan covers the padded candidate window: a trip scheduled on the next
-// service date whose predicted time falls before midnight is still returned.
 func TestArrivalWindow_RunningEarlyCrossesMidnight(t *testing.T) {
-	// Query at 23:50 with a ±5 minute window: 23:45–23:55. Padded by
-	// runningLate (30m) and runningEarly (10m), the day queries search
-	// 23:15–00:05, which reaches the next service date. A trip scheduled
-	// 00:02 running 9 minutes early is predicted at 23:53, inside the
-	// requested window. Unpadded, the window ends at 23:55 and maxDay is 0,
-	// so service day +1 is never scanned and the arrival is dropped.
+	// A 00:02 trip running 9 minutes early is predicted at 23:53, inside the
+	// 23:45-23:55 window, but belongs to the next service day.
 	files := frequencyFixtureFiles()
 	files["trips.txt"] += freqRouteID + "," + freqServiceID + ",early-midnight-trip,Buffered Trip,0,early-midnight-block\n"
 	files["stop_times.txt"] += "early-midnight-trip,00:02:00,00:02:00," + freqStopAID + ",1\n"
@@ -566,8 +538,6 @@ func referencedStopCombinedIDs(stops []models.Stop) []string {
 	return ids
 }
 
-// TestArrivalWindowScheduledArrivalBeyond24Hours verifies a window wider than
-// 24h returns scheduled arrivals from later service days, not only day 0.
 func TestArrivalWindowScheduledArrivalBeyond24Hours(t *testing.T) {
 	files := frequencyFixtureFiles()
 	queryTime := time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC)

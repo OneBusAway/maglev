@@ -296,18 +296,11 @@ func groupAgenciesByTimezone(locations map[string]*time.Location) (map[string]*t
 	return groups, slices.Sorted(maps.Keys(groups))
 }
 
-// arrivalDayRange computes the inclusive [minDay, maxDay] service day offsets,
-// relative to the query time's service day, whose stop_times must be scanned to
-// cover [windowStart, windowEnd]. Callers pass the padded candidate window the
-// day queries search, including frequency minutes and the running-late/early
-// buffer, so a window whose candidates reach past midnight is not cut short.
-// Trips can run past midnight (e.g. 25:30), so the earliest day that can
-// contribute is the window start's own service day minus one: a trip like 24:30
-// runs on an earlier service date yet can still fall inside the window. The
-// latest contributing day normally matches the window end's calendar date.
-// GTFS offsets use service-date noon minus twelve hours, not midnight: before
-// a spring-forward day, that next day's offset base can already have started
-// on this calendar date. Include it when its base is within the window.
+// arrivalDayRange returns the first and last service day, as offsets from the
+// query's service day, that can have stop times inside the window. It starts one
+// day early because trips can run past midnight. GTFS days start at noon minus
+// twelve hours, so on a spring-forward date the next service day can start before
+// midnight.
 func arrivalDayRange(queryTime, windowStart, windowEnd time.Time, loc *time.Location) (int, int) {
 	queryDay := servicedate.Of(queryTime.In(loc))
 	minDay := serviceDayOffset(queryDay, servicedate.Of(windowStart.In(loc))) - 1
@@ -319,8 +312,8 @@ func arrivalDayRange(queryTime, windowStart, windowEnd time.Time, loc *time.Loca
 	return minDay, maxDay
 }
 
-// serviceDayOffset returns n so that reference.AddDays(n) equals d. Both days are
-// compared as UTC calendar days, which stays exact across DST transitions.
+// serviceDayOffset returns the number of calendar days from reference to d.
+// It counts in UTC so DST changes do not matter.
 func serviceDayOffset(reference, d servicedate.Date) int {
 	ref := time.Date(reference.Year, reference.Month, reference.Day, 12, 0, 0, 0, time.UTC)
 	day := time.Date(d.Year, d.Month, d.Day, 12, 0, 0, 0, time.UTC)
@@ -338,11 +331,8 @@ func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput
 	queryDate := servicedate.Of(in.QueryTime.In(group.location))
 
 	var groupRows []activeStopTime
-	// Union of both bounds. The past bound is the feed-aware one: a trip can run
-	// days past its service date, which the window alone cannot show. The future
-	// bound is the window's, which reaches past tomorrow when minutesAfter is
-	// large, but never narrower than tomorrow, which holds a next-day trip that
-	// runs early enough to arrive inside a short window.
+	// A trip can run for days, so look back as far as the feed needs. Always
+	// include tomorrow, whose trips can run early into the window.
 	minDay, maxDay := arrivalDayRange(in.QueryTime, windowStart, windowEnd, group.location)
 	minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode}))
 	maxDay = max(maxDay, 1)
@@ -701,8 +691,7 @@ func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArriva
 		windowStart, windowEnd := arrivalCandidateWindow(group.queryTime,
 			max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
 		queryDate := servicedate.Of(group.queryTime.In(group.location))
-		// Same union as collectGroupWindow: the feed-aware past bound, the
-		// window-derived future bound, never narrower than tomorrow.
+		// Same day range as collectGroupWindow.
 		minDay, maxDay := arrivalDayRange(group.queryTime, windowStart, windowEnd, group.location)
 		minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, group.stopIDs))
 		maxDay = max(maxDay, 1)
