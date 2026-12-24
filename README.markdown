@@ -214,7 +214,7 @@ Each entry in `gtfs-static-feeds` (and `gtfs-static-feed`) supports:
 | `agency-id-mappings` | object  | `{}`                             | Map of `old` to `new` agency IDs for `agency.txt` and `routes.txt`; targets must be non-empty and omit `_` (validated; not applied until multi-feed import lands) |
 | `auth-header-name`   | string  | `""`                             | Optional HTTP header name for static GTFS feed auth (must be paired with `auth-header-value`) |
 | `auth-header-value`  | string  | `""`                             | Optional HTTP header value for static GTFS feed auth (must be paired with `auth-header-name`) |
-| `headers`            | object  | `{}`                             | Optional HTTP headers for feed requests (accepted; not applied until multi-feed import lands — use `auth-header-name`/`auth-header-value` for now) |
+| `headers`            | object  | `{}`                             | Optional HTTP headers sent with the static GTFS feed download. A header here overrides the same name in `auth-header-name` |
 | `enable-gtfs-tidy`   | boolean | `false`                          | Enable GTFS tidying with `gtfstidy` (requires `gtfstidy` to be installed) |
 
 #### GTFS-RT Feed Options

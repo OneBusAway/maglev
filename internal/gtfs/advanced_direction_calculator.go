@@ -73,10 +73,17 @@ func shapeDistancesCanLocateAStop(points []gtfsdb.GetShapePointsWithDistanceRow)
 		if !point.ShapeDistTraveled.Valid {
 			continue
 		}
-		if withDistance > 0 && point.ShapeDistTraveled.Float64 <= previous {
+		value := point.ShapeDistTraveled.Float64
+
+		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 			return false
 		}
-		previous = point.ShapeDistTraveled.Float64
+
+		if withDistance > 0 && value <= previous {
+			return false
+		}
+
+		previous = value
 		withDistance++
 	}
 	return withDistance >= 2

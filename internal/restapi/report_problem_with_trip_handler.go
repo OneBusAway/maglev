@@ -32,12 +32,12 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 
 	query := r.URL.Query()
 
-	serviceDate := query.Get("serviceDate")
-	vehicleID := query.Get("vehicleId")
-	stopID := query.Get("stopId")
-	code := query.Get("code")
+	serviceDate := utils.TruncateReportField(query.Get("serviceDate"))
+	vehicleID := utils.TruncateReportField(query.Get("vehicleId"))
+	stopID := utils.TruncateReportField(query.Get("stopId"))
+	code := utils.TruncateReportField(query.Get("code"))
 	userComment := utils.TruncateComment(query.Get("userComment"))
-	userVehicleNumber := query.Get("userVehicleNumber")
+	userVehicleNumber := utils.TruncateReportField(query.Get("userVehicleNumber"))
 	var fieldErrors map[string][]string
 	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
 	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)

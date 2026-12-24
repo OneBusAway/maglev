@@ -86,7 +86,7 @@ func exportPosition(position *gtfs.Position) *gtfsrt.Position {
 }
 
 func exportTripDescriptor(trip gtfs.TripID) *gtfsrt.TripDescriptor {
-	descriptor := &gtfsrt.TripDescriptor{DirectionId: exportDirectionID(trip.DirectionID)}
+	descriptor := &gtfsrt.TripDescriptor{DirectionId: internalgtfs.ExportDirectionID(trip.DirectionID)}
 	if trip.ID != "" {
 		descriptor.TripId = proto.String(trip.ID)
 	}
@@ -131,15 +131,16 @@ func exportTripUpdate(update internalgtfs.TripUpdate) *gtfsrt.TripUpdate {
 	var tripUpdate *gtfsrt.TripUpdate
 	if update.Duplicate != nil {
 		tripUpdate = proto.CloneOf(update.Duplicate)
-		if routeID := update.Trip.ID.RouteID; routeID != tripUpdate.GetTrip().GetRouteId() {
+		if routeID := update.Trip.ID.RouteID; routeID != "" && tripUpdate.GetTrip().GetRouteId() == "" {
 			tripUpdate.Trip.RouteId = proto.String(routeID)
 		}
 		tripUpdate.Timestamp = nil
 	} else {
 		tripUpdate = exportParsedTripUpdate(update.Trip)
 	}
-	if !update.Timestamp.IsZero() {
-		tripUpdate.Timestamp = proto.Uint64(uint64(update.Timestamp.Unix()))
+	predictionTime := update.PredictionTime()
+	if predictionTime.Unix() > 0 {
+		tripUpdate.Timestamp = proto.Uint64(uint64(predictionTime.Unix()))
 	}
 	return tripUpdate
 }
@@ -190,18 +191,6 @@ func exportStopTimeEvent(event *gtfs.StopTimeEvent) *gtfsrt.TripUpdate_StopTimeE
 		exported.Delay = proto.Int32(int32(*event.Delay / time.Second))
 	}
 	return exported
-}
-
-// exportDirectionID maps a direction to its GTFS-RT value, leaving it out
-// when unspecified.
-func exportDirectionID(direction gtfs.DirectionID) *uint32 {
-	switch direction {
-	case gtfs.DirectionID_True:
-		return proto.Uint32(1)
-	case gtfs.DirectionID_False:
-		return proto.Uint32(0)
-	}
-	return nil
 }
 
 // encodeGtfsRealtimeFeed serializes a feed deterministically, so the same

@@ -959,8 +959,9 @@ func captureDumpConfig(t *testing.T, cfg appconf.Config, gtfsCfg gtfs.Config) []
 }
 
 func TestGtfsConfigFromData_DerivesFlattenedFieldsFromFirstFeed(t *testing.T) {
+	headers := map[string]string{"Authorization": "Bearer token", "X-Custom": "val"}
 	staticFeeds := []appconf.GtfsStaticFeed{
-		{ID: "a", URL: "https://example.com/a.zip", AuthHeaderName: "X-Key", AuthHeaderValue: "secret", EnableGTFSTidy: true},
+		{ID: "a", URL: "https://example.com/a.zip", AuthHeaderName: "X-Key", AuthHeaderValue: "secret", Headers: headers, EnableGTFSTidy: true},
 		{ID: "b", URL: "https://example.com/b.zip"},
 	}
 
@@ -970,6 +971,7 @@ func TestGtfsConfigFromData_DerivesFlattenedFieldsFromFirstFeed(t *testing.T) {
 	assert.Equal(t, "https://example.com/a.zip", gtfsCfg.GtfsURL)
 	assert.Equal(t, "X-Key", gtfsCfg.StaticAuthHeaderKey)
 	assert.Equal(t, "secret", gtfsCfg.StaticAuthHeaderValue)
+	assert.Equal(t, headers, gtfsCfg.StaticHeaders)
 	assert.True(t, gtfsCfg.EnableGTFSTidy)
 }
 

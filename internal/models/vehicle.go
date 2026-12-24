@@ -18,3 +18,13 @@ type Location struct {
 	Lat float64 `json:"lat"`
 	Lon float64 `json:"lon"`
 }
+
+// NewVehicleStatus returns a VehicleStatus with its defaults set.
+// OccupancyCapacity and OccupancyCount are -1, matching Java's
+// BeanFactoryV2 when no occupancy data is available.
+func NewVehicleStatus() VehicleStatus {
+	return VehicleStatus{
+		OccupancyCapacity: -1,
+		OccupancyCount:    -1,
+	}
+}

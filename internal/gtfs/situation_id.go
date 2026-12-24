@@ -30,3 +30,16 @@ func AlertAgencyID(alert gtfs.Alert) string {
 	}
 	return ""
 }
+
+// AgencyIDForAlert returns the agency whose prefix the alert's situation ID
+// carries. It prefers the alert's own informed entity, then the feed's first
+// configured agency, and finally the first static agency.
+func AgencyIDForAlert(alert FeedAlert, firstStaticAgencyID string) string {
+	if agencyID := AlertAgencyID(alert.Alert); agencyID != "" {
+		return agencyID
+	}
+	if alert.FeedAgencyID != "" {
+		return alert.FeedAgencyID
+	}
+	return firstStaticAgencyID
+}

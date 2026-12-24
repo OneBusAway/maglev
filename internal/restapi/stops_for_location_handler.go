@@ -7,8 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -29,40 +27,7 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	maxCount, fieldErrors := utils.ParseMaxCountClamped(queryParams, models.DefaultMaxCountForStops, fieldErrors)
 	query := queryParams.Get("query")
 
-	var routeTypes []int
-	if routeTypeStr := queryParams.Get("routeType"); routeTypeStr != "" {
-		routeTypeStrs := strings.Split(routeTypeStr, ",")
-
-		const maxRouteTypeTokens = 100
-
-		if len(routeTypeStrs) > maxRouteTypeTokens {
-			if fieldErrors == nil {
-				fieldErrors = make(map[string][]string)
-			}
-			fieldErrors["routeType"] = []string{
-				fmt.Sprintf("too many route types (maximum %d allowed)", maxRouteTypeTokens),
-			}
-		} else {
-			for _, rtStr := range routeTypeStrs {
-				rtStr = strings.TrimSpace(rtStr)
-				if rtStr != "" {
-					rt, err := strconv.ParseInt(rtStr, 10, 32)
-					if err != nil {
-						if fieldErrors == nil {
-							fieldErrors = make(map[string][]string)
-						}
-						if _, exists := fieldErrors["routeType"]; !exists {
-							fieldErrors["routeType"] = []string{
-								`Invalid field value for field "routeType".`,
-							}
-						}
-					} else {
-						routeTypes = append(routeTypes, int(rt))
-					}
-				}
-			}
-		}
-	}
+	routeTypes, fieldErrors := utils.ParseRouteTypesParam(queryParams, fieldErrors)
 
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)

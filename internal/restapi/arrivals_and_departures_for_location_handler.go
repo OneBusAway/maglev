@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,10 +31,6 @@ type arrivalsForLocationParams struct {
 	EmptyReturnsNotFound bool
 	IncludeReferences    bool
 }
-
-// maxRouteTypeValues bounds how many routeType values one request may send, so
-// a pathological query string cannot expand the per-route filter unboundedly.
-const maxRouteTypeValues = 100
 
 func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWriter, r *http.Request) {
 	params, fieldErrors := api.parseArrivalsForLocationParams(r)
@@ -943,7 +938,9 @@ func (api *RestAPI) parseArrivalsForLocationParams(r *http.Request) (arrivalsFor
 	// itself resolves after agencies are known; see the handler.
 	params.TimeParam, fieldErrors = utils.ParseArrivalTimeParam(queryParams.Get("time"), fieldErrors)
 	params.MaxCount = parseArrivalsForLocationMaxCount(queryParams, addError)
-	params.RouteTypes = parseRouteTypesParam(queryParams, addError)
+	// routeType filters arrivals and nearby stops only — matching Java, the stop
+	// search itself is unfiltered, so stopIds is unaffected by routeType.
+	params.RouteTypes, fieldErrors = utils.ParseRouteTypesParam(queryParams, fieldErrors)
 	params.EmptyReturnsNotFound, fieldErrors = utils.ParseBoolParam(queryParams, "emptyReturnsNotFound", false, fieldErrors)
 	params.IncludeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
 
@@ -959,35 +956,4 @@ func parseArrivalsForLocationMaxCount(queryParams map[string][]string, addError 
 		}
 	}
 	return maxCount
-}
-
-// parseRouteTypesParam reads the comma-delimited routeType filter. Note this
-// filters arrivals and nearby stops only — matching Java, the stop search
-// itself is unfiltered, so stopIds is unaffected by routeType.
-func parseRouteTypesParam(queryParams map[string][]string, addError func(string, string)) []int {
-	values, ok := queryParams["routeType"]
-	if !ok || len(values) == 0 || values[0] == "" {
-		return nil
-	}
-
-	tokens := strings.Split(values[0], ",")
-	if len(tokens) > maxRouteTypeValues {
-		addError("routeType", "too many values")
-		return nil
-	}
-
-	routeTypes := make([]int, 0, len(tokens))
-	for _, token := range tokens {
-		token = strings.TrimSpace(token)
-		if token == "" {
-			continue
-		}
-		routeType, err := strconv.ParseInt(token, 10, 32)
-		if err != nil {
-			addError("routeType", "must be a comma-delimited list of integers")
-			return nil
-		}
-		routeTypes = append(routeTypes, int(routeType))
-	}
-	return routeTypes
 }

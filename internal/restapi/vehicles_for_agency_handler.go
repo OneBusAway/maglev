@@ -87,9 +87,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		referenceTime = parsedTime
 	}
 
-	// Service date is midnight of the reference date in the agency timezone.
-	serviceDate := models.NewModelTime(utils.CalculateServiceDate(referenceTime))
-
 	vehiclesForAgency, err := api.GtfsManager.VehiclesForAgencyID(ctx, id)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
@@ -140,10 +137,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	// references.stops, otherwise those IDs point at nothing.
 	var stopIDs []string
 
-	// serviceDate above is the response-shaped value; BuildTripStatus wants the
-	// underlying time.
-	serviceDateTime := utils.CalculateServiceDate(referenceTime)
-
 	// Populated lazily by frequencyForEntry, so trips shared by several vehicles
 	// are queried once per request rather than once per vehicle.
 	freqMap := make(map[string][]gtfsdb.Frequency)
@@ -159,9 +152,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		vid := vehicle.ID.ID
-		vehicleStatus := models.VehicleStatus{
-			VehicleID: vid,
-		}
+		vehicleStatus := models.NewVehicleStatus()
+		vehicleStatus.VehicleID = vid
 
 		// Update times default to 0 when no real update exists.
 		if vehicle.Timestamp != nil {
@@ -187,7 +179,9 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			tripStatus := models.NewTripStatus()
 			// Resolve the executing trip; may differ from the nominal trip when interlining.
-			activeTripID := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
+			// serviceDateTime is the local midnight of the service day the active
+			// trip runs on: the previous day's for a trip running past 24:00.
+			activeTripID, serviceDateTime := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
 			// so it reflects the position of the trip actually being executed.
@@ -230,11 +224,11 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				tripStatus.LastLocationUpdateTime = ts
 			}
 
-			tripStatus.ServiceDate = serviceDate
+			tripStatus.ServiceDate = models.NewModelTime(serviceDateTime)
 
 			// Propagate occupancy status from GTFS-RT to both TripStatus and VehicleStatus.
-			// There is no source for occupancyCapacity or occupancyCount anywhere in maglev — not in the SQLite DB,
-			// not in GTFS-RT. Those fields will remain omitted.
+			// Neither SQLite nor GTFS-RT provides occupancyCapacity or occupancyCount,
+			// so both remain at their -1 constructor defaults.
 			if vehicle.OccupancyStatus != nil {
 				occupancy := vehicle.OccupancyStatus.String()
 				tripStatus.OccupancyStatus = occupancy
@@ -366,7 +360,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 // fillTripStatusFromSharedBuilder populates the tripStatus fields this handler
 // does not compute itself: the stop-relative fields, the distance fields,
-// scheduleDeviation and predicted. Every other real-time endpoint gets them from
+// scheduleDeviation, predicted and lastKnownLocation, plus orientation when the
+// vehicle has no bearing. Every other real-time endpoint gets them from
 // BuildTripStatus; this one carried a reduced copy of the logic and left them at
 // their zero values (#1195).
 //
@@ -407,6 +402,16 @@ func (api *RestAPI) fillTripStatusFromSharedBuilder(
 	status.DistanceAlongTrip = built.DistanceAlongTrip
 	// SetPredicted keeps Scheduled as its inverse.
 	status.SetPredicted(built.Predicted)
+
+	// The builder only sets LastKnownLocation from a live position, so a stale
+	// vehicle keeps its old output. Without a bearing, the handler has no
+	// orientation of its own and the builder's is inferred from the shape (#2483).
+	if built.LastKnownLocation != nil {
+		status.LastKnownLocation = built.LastKnownLocation
+		if vehicle.Position == nil || vehicle.Position.Bearing == nil {
+			status.Orientation = built.Orientation
+		}
+	}
 }
 
 // addRouteReference inserts a route reference keyed by its combined agencyID_routeID.

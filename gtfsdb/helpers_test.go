@@ -418,7 +418,16 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			lang TEXT, phone TEXT, fare_url TEXT, email TEXT
 		);
 		INSERT INTO agencies (id, name, url, timezone) VALUES ('1', 'Test', 'https://example.com', 'UTC');
-		CREATE TABLE calendar (end_date TEXT);
+		CREATE TABLE calendar (
+			end_date TEXT,
+			monday INTEGER NOT NULL DEFAULT 1,
+			tuesday INTEGER NOT NULL DEFAULT 1,
+			wednesday INTEGER NOT NULL DEFAULT 1,
+			thursday INTEGER NOT NULL DEFAULT 1,
+			friday INTEGER NOT NULL DEFAULT 1,
+			saturday INTEGER NOT NULL DEFAULT 1,
+			sunday INTEGER NOT NULL DEFAULT 1
+		);
 		CREATE TABLE calendar_dates (date TEXT, exception_type INTEGER);
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -473,7 +482,18 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	require.True(t, got.Valid)
 	assert.Equal(t, expected.Unix(), got.Int64)
 
-	// 3. Re-running with empty calendar resets to NULL.
+	// 3. A row with no weekday flags plans no regular service, so it cannot
+	// move the expiry. That is how a calendar row whose end_date came before
+	// its start_date is stored.
+	_, err = db.Exec(`INSERT INTO calendar
+		(end_date, monday, tuesday, wednesday, thursday, friday, saturday, sunday)
+		VALUES ('20280401', 0, 0, 0, 0, 0, 0, 0)`)
+	require.NoError(t, err)
+	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
+	assert.Equal(t, expected.Unix(), readExpiresAt(t).Int64,
+		"a calendar row with no weekday flags must not extend the feed's expiry")
+
+	// 4. Re-running with empty calendar resets to NULL.
 	_, err = db.Exec("DELETE FROM calendar")
 	require.NoError(t, err)
 	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
@@ -765,6 +785,8 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
 		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
 		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
+		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -834,6 +856,52 @@ func TestStoreGtfsDataTranslationsImportAndReimport(t *testing.T) {
 	assert.Equal(t, "fr", gotAfter[0].Language)
 	assert.Equal(t, "Gare Centrale", gotAfter[0].Translation)
 	assert.Equal(t, "stop_1", gotAfter[0].RecordID.String)
+}
+
+// TestDatabaseMigration_RebuildsSearchIndexes checks that a version 3 database,
+// whose tokenizer split words at combining marks, gets its search indexes
+// rebuilt from the names already stored, without a new import.
+func TestDatabaseMigration_RebuildsSearchIndexes(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewClient(Config{DBPath: filepath.Join(t.TempDir(), "v3.db"), Env: appconf.Development})
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	_, err = client.DB.ExecContext(ctx, `
+		DROP TABLE routes_fts;
+		CREATE VIRTUAL TABLE routes_fts USING fts5 (
+			id UNINDEXED, agency_id UNINDEXED, short_name, long_name, desc,
+			content = 'routes', content_rowid = 'rowid'
+		);
+		DROP TABLE stops_fts;
+		CREATE VIRTUAL TABLE stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61');
+		INSERT INTO agencies (id, name, url, timezone) VALUES ('a', 'A', 'http://a.example', 'UTC');
+		INSERT INTO routes (id, agency_id, long_name, type) VALUES ('r1', 'a', 'की लाइन', 3), ('r2', 'a', 'कुतुब लाइन', 3);
+		INSERT INTO stops (id, name, lat, lon) VALUES ('s1', 'की बाज़ार', 28.6, 77.2), ('s2', 'कुतुब मीनार', 28.6, 77.2);
+		PRAGMA user_version = 3;
+	`)
+	require.NoError(t, err)
+
+	matches := func(table string) []string {
+		rows, err := client.DB.QueryContext(ctx, fmt.Sprintf(`SELECT id FROM %[1]s WHERE %[1]s MATCH '"की"*' ORDER BY id`, table))
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var ids []string
+		for rows.Next() {
+			var id string
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	require.Equal(t, []string{"r1", "r2"}, matches("routes_fts"))
+	require.Equal(t, []string{"s1", "s2"}, matches("stops_fts"))
+
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
+
+	assert.Equal(t, []string{"r1"}, matches("routes_fts"))
+	assert.Equal(t, []string{"s1"}, matches("stops_fts"))
 }
 
 func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {
@@ -1001,15 +1069,17 @@ func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
 	assert.Empty(t, fileSource)
 }
 
-func TestMigrationClearsImportMetadataFromV2(t *testing.T) {
-	ctx := t.Context()
-	db := setupMigrationTestDB(t, ctx, 2, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT);`)
+func TestMigrationClearsImportMetadataFromV2ThroughV4(t *testing.T) {
+	for _, version := range []int{2, 3, 4} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			ctx := t.Context()
+			db := setupMigrationTestDB(t, ctx, version, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT);`)
+			require.NoError(t, performDatabaseMigration(ctx, db))
 
-	err := performDatabaseMigration(ctx, db)
-	require.NoError(t, err)
-
-	var fileHash string
-	err = db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
-	require.NoError(t, err)
-	assert.Empty(t, fileHash)
+			var fileHash string
+			err := db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
+			require.NoError(t, err)
+			assert.Empty(t, fileHash)
+		})
+	}
 }
