@@ -535,7 +535,16 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	logging.LogOperation(logger, "inserting_calendar",
 		slog.Int("count", len(data.Static.Services)))
 
+	// calendar is CHECK (start_date <= end_date). A feed with a row the other
+	// way round used to abort the whole import, taking every valid service with
+	// it. Java gives that service no regular days and keeps serving the rest of
+	// the feed, so the row is normalized instead: every weekday flag is cleared
+	// and the dates collapse to the original end_date. Trips and calendar_dates
+	// rows reference the service by id, so the row itself has to stay.
+	var invertedServices invertedCalendarRows
 	for _, s := range data.Static.Services {
+		startDate := s.StartDate.Format("20060102")
+		endDate := s.EndDate.Format("20060102")
 		params := CreateCalendarParams{
 			ID:        s.Id,
 			Monday:    boolToInt(s.Monday),
@@ -545,8 +554,23 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Friday:    boolToInt(s.Friday),
 			Saturday:  boolToInt(s.Saturday),
 			Sunday:    boolToInt(s.Sunday),
-			StartDate: s.StartDate.Format("20060102"),
-			EndDate:   s.EndDate.Format("20060102"),
+			StartDate: startDate,
+			EndDate:   endDate,
+		}
+
+		if startDate > endDate {
+			// A service with no weekday flags is how a calendar_dates-only
+			// service is already stored, so no new kind of row appears, and the
+			// add-exceptions in calendar_dates still apply to it.
+			params.Monday = 0
+			params.Tuesday = 0
+			params.Wednesday = 0
+			params.Thursday = 0
+			params.Friday = 0
+			params.Saturday = 0
+			params.Sunday = 0
+			params.StartDate = endDate
+			invertedServices.add(s.Id, startDate, endDate)
 		}
 
 		_, err := qtx.CreateCalendar(ctx, params)
@@ -727,6 +751,8 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("error committing import transaction: %w", err)
 	}
+
+	invertedServices.log(logger)
 
 	logging.LogOperation(logger, "optimizing_database")
 	if err := c.OptimizeDatabase(ctx); err != nil {
@@ -952,6 +978,48 @@ func (c *Client) clearAllGTFSData(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// invertedCalendarRows collects the calendar rows an import normalized because
+// end_date came before start_date, with a bounded set of examples so the
+// warning stays readable on a feed with hundreds of them.
+type invertedCalendarRows struct {
+	total    int
+	examples []string
+}
+
+const invertedCalendarExamples = 5
+
+func (r *invertedCalendarRows) add(serviceID, startDate, endDate string) {
+	r.total++
+	if len(r.examples) < invertedCalendarExamples {
+		r.examples = append(r.examples, fmt.Sprintf("%s start_date=%s end_date=%s",
+			shortenForLog(serviceID), startDate, endDate))
+	}
+}
+
+// log reports the normalized rows once the import has committed, so a
+// rolled-back import does not warn about rows it never stored.
+func (r *invertedCalendarRows) log(logger *slog.Logger) {
+	if r == nil || r.total == 0 {
+		return
+	}
+	logger.Warn("stored calendar rows with end_date before start_date as services with no regular days",
+		slog.Int("services", r.total),
+		slog.String("examples", strings.Join(r.examples, "; ")),
+		slog.Int("examples_shown", len(r.examples)))
+}
+
+// shortenForLog bounds one field of a warning example, cutting on runes so a
+// long service id cannot make the line unreadable and no value is split into
+// invalid UTF-8.
+func shortenForLog(value string) string {
+	const maxRunes = 32
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 func boolToInt(b bool) int64 {

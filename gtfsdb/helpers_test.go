@@ -418,7 +418,16 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			lang TEXT, phone TEXT, fare_url TEXT, email TEXT
 		);
 		INSERT INTO agencies (id, name, url, timezone) VALUES ('1', 'Test', 'https://example.com', 'UTC');
-		CREATE TABLE calendar (end_date TEXT);
+		CREATE TABLE calendar (
+			end_date TEXT,
+			monday INTEGER NOT NULL DEFAULT 1,
+			tuesday INTEGER NOT NULL DEFAULT 1,
+			wednesday INTEGER NOT NULL DEFAULT 1,
+			thursday INTEGER NOT NULL DEFAULT 1,
+			friday INTEGER NOT NULL DEFAULT 1,
+			saturday INTEGER NOT NULL DEFAULT 1,
+			sunday INTEGER NOT NULL DEFAULT 1
+		);
 		CREATE TABLE calendar_dates (date TEXT, exception_type INTEGER);
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -473,7 +482,18 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	require.True(t, got.Valid)
 	assert.Equal(t, expected.Unix(), got.Int64)
 
-	// 3. Re-running with empty calendar resets to NULL.
+	// 3. A row with no weekday flags plans no regular service, so it cannot
+	// move the expiry. That is how a calendar row whose end_date came before
+	// its start_date is stored.
+	_, err = db.Exec(`INSERT INTO calendar
+		(end_date, monday, tuesday, wednesday, thursday, friday, saturday, sunday)
+		VALUES ('20280401', 0, 0, 0, 0, 0, 0, 0)`)
+	require.NoError(t, err)
+	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
+	assert.Equal(t, expected.Unix(), readExpiresAt(t).Int64,
+		"a calendar row with no weekday flags must not extend the feed's expiry")
+
+	// 4. Re-running with empty calendar resets to NULL.
 	_, err = db.Exec("DELETE FROM calendar")
 	require.NoError(t, err)
 	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
