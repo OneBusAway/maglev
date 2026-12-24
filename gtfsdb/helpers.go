@@ -166,7 +166,8 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-const schemaVersion = 4
+// Version 5 reimports cached feeds to populate inherited wheelchair boarding.
+const schemaVersion = 5
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -500,8 +501,14 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			continue
 		}
 		parentStation := ""
+		boarding := s.WheelchairBoarding
 		if s.Parent != nil {
 			parentStation = s.Parent.Id
+			if boarding == gtfs.WheelchairBoarding_NotSpecified &&
+				s.Parent.Type == gtfs.StopType_Station &&
+				(s.Type == gtfs.StopType_Stop || s.Type == gtfs.StopType_EntranceOrExit) {
+				boarding = s.Parent.WheelchairBoarding
+			}
 		}
 		params := CreateStopParams{
 			ID: s.Id,
@@ -517,7 +524,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Url:                nulls.String(s.Url),
 			LocationType:       toNullInt64(int64(s.Type)),
 			Timezone:           nulls.String(s.Timezone),
-			WheelchairBoarding: toNullInt64(int64(s.WheelchairBoarding)),
+			WheelchairBoarding: toNullInt64(int64(boarding)),
 			PlatformCode:       nulls.String(s.PlatformCode),
 			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
