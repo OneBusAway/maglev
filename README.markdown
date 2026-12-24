@@ -266,6 +266,16 @@ CGO_ENABLED=1 go build -tags "sqlite_fts5 sqlite_math_functions" ./...
 
 Ensure you have a working C toolchain when CGO is enabled.
 
+### GTFS-Realtime Source Timestamps
+
+`/api/v2/metadata.json` reports the latest stored `FeedHeader.timestamp` for
+each realtime component under `realtimeSourceTimestamps`, keyed by feed ID.
+The component keys are `tripUpdates`, `vehiclePositions`, and `serviceAlerts`.
+A component is omitted if its latest accepted payload had no timestamp. The
+existing `realtimeFeeds` values report when Maglev last applied any component
+of a feed. Compare the two when monitoring a publisher that keeps returning
+the same payload or a feed whose components update independently.
+
 ## SQLite Drivers (Fast Mode vs. Compatible Mode)
 
 Maglev uses SQLite and supports two different drivers via Go build tags to balance production performance with developer experience:

@@ -26,8 +26,8 @@ type DataFreshness struct {
 // and which static bundle is loaded. A database with no import yet is not an
 // error: the static fields are left empty. Any other query failure is
 // returned, so callers don't report a missing bundle when the read failed.
-func (api *RestAPI) dataFreshness(ctx context.Context) (DataFreshness, error) {
-	freshness := DataFreshness{RealtimeFeeds: api.GtfsManager.GetFeedUpdateTimes()}
+func (api *RestAPI) dataFreshness(ctx context.Context, feedUpdates map[string]time.Time) (DataFreshness, error) {
+	freshness := DataFreshness{RealtimeFeeds: feedUpdates}
 
 	metadata, err := api.GtfsManager.GtfsDB.Queries.GetImportMetadata(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -95,7 +95,7 @@ func (api *RestAPI) healthHandler(w http.ResponseWriter, r *http.Request) {
 	// Fetch data freshness from the manager only if verbose=true is passed
 	var freshness *DataFreshness
 	if r.URL.Query().Get("verbose") == "true" {
-		f, err := api.dataFreshness(r.Context())
+		f, err := api.dataFreshness(r.Context(), api.GtfsManager.GetFeedUpdateTimes())
 		if err != nil {
 			logging.LogError(reqLogger, "reading data freshness failed", err)
 			w.WriteHeader(http.StatusServiceUnavailable)

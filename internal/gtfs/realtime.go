@@ -905,10 +905,11 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 
 	manager.rebuildMergedRealtimeLocked()
 
-	// Update timestamp within the same lock
+	appliedAt := time.Now()
 	if hasNewData {
-		manager.recordFeedUpdateLocked(feedID, time.Now())
+		manager.recordFeedUpdateLocked(feedID, appliedAt)
 	}
+	sourceTimes := manager.feedSourceTimestamps[feedID]
 
 	// Stamp trip-updates success on its own clock, within the same lock. This
 	// is the timestamp clearStaleTripUpdates ages when the sub-feed fails.
@@ -916,7 +917,8 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		if manager.feedTripLastSuccess == nil {
 			manager.feedTripLastSuccess = make(map[string]time.Time)
 		}
-		manager.feedTripLastSuccess[feedID] = time.Now()
+		manager.feedTripLastSuccess[feedID] = appliedAt
+		sourceTimes.TripUpdates = realtimeHeaderTimestamp(tripData.CreatedAt, appliedAt)
 	}
 
 	// Stamp vehicle-positions success only when a payload was stored. A failed
@@ -926,7 +928,21 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		if manager.feedVehicleLastSuccess == nil {
 			manager.feedVehicleLastSuccess = make(map[string]time.Time)
 		}
-		manager.feedVehicleLastSuccess[feedID] = time.Now()
+		manager.feedVehicleLastSuccess[feedID] = appliedAt
+		sourceTimes.VehiclePositions = realtimeHeaderTimestamp(vehicleData.CreatedAt, appliedAt)
+	}
+
+	if alertsUpdated {
+		sourceTimes.ServiceAlerts = realtimeHeaderTimestamp(alertData.CreatedAt, appliedAt)
+	}
+
+	if sourceTimes == (FeedSourceTimestamps{}) {
+		delete(manager.feedSourceTimestamps, feedID)
+	} else {
+		if manager.feedSourceTimestamps == nil {
+			manager.feedSourceTimestamps = make(map[string]FeedSourceTimestamps)
+		}
+		manager.feedSourceTimestamps[feedID] = sourceTimes
 	}
 
 	return hasNewData
@@ -984,6 +1000,19 @@ func normalizeVehicleTimestamps(vehicleData *gtfs.Realtime, fetchedAt time.Time)
 		}
 		vehicleData.Vehicles[i].Timestamp = &normalized
 	}
+}
+
+// realtimeHeaderTimestamp preserves unknown source times instead of
+// substituting receipt time, so consumers can distinguish the two.
+func realtimeHeaderTimestamp(headerTime, receivedAt time.Time) time.Time {
+	if isMissingHeaderTime(headerTime) {
+		return time.Time{}
+	}
+	timestamp := timestampInSeconds(headerTime, receivedAt)
+	if timestamp.Unix() <= 0 || timestamp.Year() > 9999 {
+		return time.Time{}
+	}
+	return timestamp.UTC()
 }
 
 // feedDataTime is when a feed's data was produced: its header time, corrected

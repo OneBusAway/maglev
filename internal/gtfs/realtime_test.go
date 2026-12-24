@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2898,4 +2899,75 @@ func TestUpdateFeedRealtime_AttributionFailurePreservesOtherSubFeed(t *testing.T
 		require.Len(t, vehicles, 1)
 		assert.Equal(t, "V2", vehicles[0].ID.ID)
 	})
+}
+
+func TestRealtimeSourceTimestampsTrackEachAppliedComponent(t *testing.T) {
+	manager := newTestManager()
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.Add(-10 * time.Minute)
+	var tripSource atomic.Int64
+	var vehicleSource atomic.Int64
+	var tripUnavailable atomic.Bool
+	tripSource.Store(old.Unix())
+	vehicleSource.Store(old.Unix())
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var sourceTime int64
+		switch r.URL.Path {
+		case "/trips":
+			if tripUnavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			sourceTime = tripSource.Load()
+		case "/vehicles":
+			sourceTime = vehicleSource.Load()
+		case "/alerts":
+			sourceTime = old.Unix()
+		}
+		header := &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0")}
+		if sourceTime != 0 {
+			header.Timestamp = proto.Uint64(uint64(sourceTime))
+		}
+		body, err := proto.Marshal(&gtfsrt.FeedMessage{Header: header})
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+
+	feed := RTFeedConfig{
+		ID: "independent-sources", TripUpdatesURL: server.URL + "/trips",
+		VehiclePositionsURL: server.URL + "/vehicles", ServiceAlertsURL: server.URL + "/alerts",
+	}
+	ctx := context.Background()
+	require.True(t, manager.updateFeedRealtime(ctx, feed))
+	pollTimes, timestamps := manager.GetRealtimeFeedTimestamps()
+	assert.Equal(t, FeedSourceTimestamps{TripUpdates: old, VehiclePositions: old, ServiceAlerts: old}, timestamps[feed.ID])
+	assert.True(t, pollTimes[feed.ID].After(old))
+
+	tripUnavailable.Store(true)
+	vehicleSource.Store(now.Unix())
+	require.True(t, manager.updateFeedRealtime(ctx, feed))
+	_, timestamps = manager.GetRealtimeFeedTimestamps()
+	assert.Equal(t, FeedSourceTimestamps{TripUpdates: old, VehiclePositions: now, ServiceAlerts: old}, timestamps[feed.ID])
+
+	// A later response without a source timestamp must not report the poll time.
+	tripUnavailable.Store(false)
+	tripSource.Store(0)
+	require.True(t, manager.updateFeedRealtime(ctx, feed))
+	_, timestamps = manager.GetRealtimeFeedTimestamps()
+	assert.Equal(t, FeedSourceTimestamps{VehiclePositions: now, ServiceAlerts: old}, timestamps[feed.ID])
+	delete(timestamps, feed.ID)
+	_, snapshot := manager.GetRealtimeFeedTimestamps()
+	assert.Contains(t, snapshot, feed.ID, "callers must receive a detached snapshot")
+}
+
+func TestRealtimeHeaderTimestampOmitsUnencodableValues(t *testing.T) {
+	now := time.Now()
+	assert.True(t, realtimeHeaderTimestamp(time.Unix(-1, 0), now).IsZero())
+	assert.True(t, realtimeHeaderTimestamp(time.Unix(9_000_000_000_000_000_000, 0), now).IsZero())
 }

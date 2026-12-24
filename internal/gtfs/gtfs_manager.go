@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"slices"
 	"sync"
@@ -112,6 +113,9 @@ type Manager struct {
 
 	// Tracks the last successful update time per feed
 	feedLastUpdate map[string]time.Time
+
+	// Header timestamps from the last accepted payload for each sub-feed.
+	feedSourceTimestamps map[string]FeedSourceTimestamps
 
 	// Tracks the last successful trip-updates fetch per feed, so a failing
 	// trip-updates sub-feed ages out on its own clock even while sibling
@@ -1017,6 +1021,22 @@ func (manager *Manager) GetFeedUpdateTimes() map[string]time.Time {
 		result[k] = v
 	}
 	return result
+}
+
+// FeedSourceTimestamps holds the latest accepted header timestamp per
+// realtime component. A zero value means the last payload had no timestamp.
+type FeedSourceTimestamps struct {
+	TripUpdates      time.Time `json:"tripUpdates,omitzero"`
+	VehiclePositions time.Time `json:"vehiclePositions,omitzero"`
+	ServiceAlerts    time.Time `json:"serviceAlerts,omitzero"`
+}
+
+// GetRealtimeFeedTimestamps returns receipt and source times for accepted
+// updates from the same state. Callers may modify the maps.
+func (manager *Manager) GetRealtimeFeedTimestamps() (map[string]time.Time, map[string]FeedSourceTimestamps) {
+	manager.realTimeMutex.RLock()
+	defer manager.realTimeMutex.RUnlock()
+	return maps.Clone(manager.feedLastUpdate), maps.Clone(manager.feedSourceTimestamps)
 }
 
 // SetFeedUpdateTimeForTest safely records the time a feed was successfully updated.
