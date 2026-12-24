@@ -419,6 +419,7 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 		);
 		INSERT INTO agencies (id, name, url, timezone) VALUES ('1', 'Test', 'https://example.com', 'UTC');
 		CREATE TABLE calendar (
+			id TEXT NOT NULL DEFAULT 'used',
 			end_date TEXT,
 			monday INTEGER NOT NULL DEFAULT 1,
 			tuesday INTEGER NOT NULL DEFAULT 1,
@@ -428,7 +429,9 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			saturday INTEGER NOT NULL DEFAULT 1,
 			sunday INTEGER NOT NULL DEFAULT 1
 		);
-		CREATE TABLE calendar_dates (date TEXT, exception_type INTEGER);
+		CREATE TABLE calendar_dates (service_id TEXT NOT NULL DEFAULT 'used', date TEXT, exception_type INTEGER);
+		CREATE TABLE trips (service_id TEXT NOT NULL);
+		INSERT INTO trips (service_id) VALUES ('used');
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			file_hash TEXT NOT NULL,

@@ -1441,16 +1441,18 @@ WHERE stop_id = ?
 ORDER BY created_at DESC;
 
 
--- A calendar row with no weekday flags plans no regular service, so it must
--- not extend the feed's expiry. An inverted row is stored that way, with its
--- dates collapsed to the original end_date. Added service dates still count.
+-- Only services referenced by trips can extend expiry. Rows with no weekday
+-- flags provide no regular service, and type-1 exceptions add service dates.
 -- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
     SELECT MAX(end_date) AS max_date FROM calendar
     WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
+      AND EXISTS (SELECT 1 FROM trips WHERE trips.service_id = calendar.id)
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
+    SELECT MAX(date) AS max_date FROM calendar_dates
+    WHERE exception_type = 1
+      AND EXISTS (SELECT 1 FROM trips WHERE trips.service_id = calendar_dates.service_id)
 );
 
 -- name: GetRouteServiceSpan :one
