@@ -399,6 +399,9 @@ func TestArrivalWindowLookbackSpansMidnight(t *testing.T) {
 }
 
 // TestArrivalWindow_StopTimeSpanningQueryWindow verifies that a scheduled stop time
+// spanning the entire query window is excluded by the endpoint filter (matching Java parity),
+// but when its predicted arrival falls within the window, the wider SQL candidate query
+// ensures the trip is retained.
 func TestArrivalWindow_StopTimeSpanningQueryWindow(t *testing.T) {
 	files := frequencyFixtureFiles()
 	const spanningTripID = "spanning-trip"
