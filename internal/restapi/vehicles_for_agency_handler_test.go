@@ -1793,7 +1793,8 @@ func TestVehiclesForAgencyHandler_ReferencesAgenciesOfSharedStopRoutes(t *testin
 
 // TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate checks
 // that a vehicle on a trip from the previous service day, still running after
-// midnight, reports that day's service date, block trip sequence and next stop.
+// midnight, reports that day's service date, block trip sequence and next stop,
+// also when it is running late and its scheduled window has already ended.
 // Each service has no trips on the current day, so today's date gives -1.
 func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *testing.T) {
 	for _, tc := range []struct {
@@ -1801,10 +1802,16 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 		timezone string
 		days     string // calendar.txt monday..sunday
 		date     servicedate.Date
+		minutes  int // minutes past midnight on the day after date
+		noBlock  bool
+		wantSeq  int
+		wantNext string
 	}{
-		{"weekday service on Saturday", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7)},
+		{"weekday service on Saturday", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, false, 0, tripsForRouteStop2ID},
+		{"running late after its last stop time", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 25, false, 0, ""},
+		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, -1, tripsForRouteStop2ID},
 		// Chile's clocks go from 00:00 to 01:00 on 2026-09-06, so that Sunday has no 00:10.
-		{"previous day skips midnight", "America/Santiago", "0,0,0,0,0,0,1", servicedate.New(2026, time.September, 6)},
+		{"previous day skips midnight", "America/Santiago", "0,0,0,0,0,0,1", servicedate.New(2026, time.September, 6), 10, false, 0, tripsForRouteStop2ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loc, err := time.LoadLocation(tc.timezone)
@@ -1819,8 +1826,13 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 				tripsForRouteTripID + ",23:55:00,23:55:00," + tripsForRouteStop1ID + ",1\n" +
 				tripsForRouteTripID + ",24:20:00,24:20:00," + tripsForRouteStop2ID + ",2\n"
 
-			// 00:10 the next day, inside the trip's 23:55-24:20 window.
-			now := tc.date.AddDays(1).Midnight(loc).Add(10 * time.Minute)
+			if tc.noBlock {
+				files["trips.txt"] = "route_id,service_id,trip_id\n" +
+					tripsForRouteRouteID + ",tfr-svc," + tripsForRouteTripID + "\n"
+			}
+
+			// The trip is scheduled from 23:55 to 24:20.
+			now := tc.date.AddDays(1).Midnight(loc).Add(time.Duration(tc.minutes) * time.Minute)
 			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "past-midnight.zip", files)
 			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
@@ -1834,9 +1846,13 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 
 			assert.Equal(t, tc.date.Midnight(loc).UnixMilli(), entry.TripStatus.ServiceDate.UnixMilli(),
 				"serviceDate must be the day the trip started")
-			assert.Equal(t, 0, entry.TripStatus.BlockTripSequence,
+			assert.Equal(t, tc.wantSeq, entry.TripStatus.BlockTripSequence,
 				"the block trip sequence must be looked up on the previous day's services")
-			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop2ID), entry.TripStatus.NextStop)
+			if tc.wantNext == "" {
+				assert.Empty(t, entry.TripStatus.NextStop)
+				return
+			}
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, tc.wantNext), entry.TripStatus.NextStop)
 			assert.Equal(t, 600, entry.TripStatus.NextStopTimeOffset)
 		})
 	}
