@@ -416,14 +416,15 @@ func (manager *Manager) GetTranslation(key TranslationKey) (string, bool) {
 	return val, found
 }
 
+// Callers must hold translationsMutex.
 func (manager *Manager) clearTranslations() {
-	manager.translationsMutex.Lock()
-	defer manager.translationsMutex.Unlock()
-
 	clear(manager.translationsCache)
 }
 
 func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
+	manager.translationsMutex.Lock()
+	defer manager.translationsMutex.Unlock()
+
 	manager.clearTranslations()
 
 	for _, translation := range translations {

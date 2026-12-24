@@ -211,6 +211,8 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 
 	translations, err := manager.GtfsDB.Queries.GetAllTranslations(ctx)
 	if err != nil {
+		manager.translationsMutex.Lock()
+		defer manager.translationsMutex.Unlock()
 		manager.clearTranslations()
 		return false, err
 	}
