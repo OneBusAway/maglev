@@ -1596,10 +1596,9 @@ func interpolateDistance(cumulativeDistances []float64, segmentLength float64, i
 
 // inferOrientationFromShape computes the OBA orientation (degrees, 0=East, 90=North)
 // for a vehicle at (lat, lon) by finding the closest shape segment and returning its heading.
+// The geometry loader skips consecutive duplicate points.
 // Returns -1 if the shape has fewer than 2 points.
 func inferOrientationFromShape(lat, lon float64, shape []gtfs.ShapePoint) float64 {
-	shape, _ = dedupShapePoints(shape, nil)
-
 	if len(shape) < 2 {
 		return -1
 	}
@@ -1619,38 +1618,6 @@ func inferOrientationFromShape(lat, lon float64, shape []gtfs.ShapePoint) float6
 	}
 
 	return segmentOrientation(shape[bestIdx], shape[bestIdx+1])
-}
-
-func dedupShapePoints(
-	points []gtfs.ShapePoint,
-	distances []float64,
-) ([]gtfs.ShapePoint, []float64) {
-	if len(points) == 0 {
-		return points, distances
-	}
-
-	hasDist := distances != nil && len(distances) == len(points)
-	pts := make([]gtfs.ShapePoint, 0, len(points))
-	pts = append(pts, points[0])
-
-	var dists []float64
-	if hasDist {
-		dists = make([]float64, 0, len(distances))
-		dists = append(dists, distances[0])
-	}
-
-	for i := 1; i < len(points); i++ {
-		prev := pts[len(pts)-1]
-		if points[i].Latitude == prev.Latitude && points[i].Longitude == prev.Longitude {
-			continue
-		}
-		pts = append(pts, points[i])
-		if hasDist {
-			dists = append(dists, distances[i])
-		}
-	}
-
-	return pts, dists
 }
 
 // segmentOrientation returns the OBA orientation (degrees; 0=East, 90=North) of

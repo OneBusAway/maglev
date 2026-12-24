@@ -1,10 +1,12 @@
 package restapi
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 )
 
@@ -62,6 +64,20 @@ func TestShapeRowsToPoints(t *testing.T) {
 			},
 		},
 		{
+			name: "drops consecutive duplicates and keeps loop returns",
+			rows: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 47.6, Lon: -122.3},
+				{Lat: 47.6, Lon: -122.3},
+				{Lat: 47.7, Lon: -122.3},
+				{Lat: 47.6, Lon: -122.3},
+			},
+			expected: []gtfs.ShapePoint{
+				{Latitude: 47.6, Longitude: -122.3},
+				{Latitude: 47.7, Longitude: -122.3},
+				{Latitude: 47.6, Longitude: -122.3},
+			},
+		},
+		{
 			name: "handles negative and zero coordinates accurately",
 			rows: []gtfsdb.GetShapePointsByTripIDRow{
 				{
@@ -86,4 +102,40 @@ func TestShapeRowsToPoints(t *testing.T) {
 			assert.Equal(t, tt.expected, pts)
 		})
 	}
+}
+
+func BenchmarkInferOrientationFromLoadedShape(b *testing.B) {
+	rows := make([]gtfsdb.GetShapePointsByTripIDRow, 400)
+	for i := range rows {
+		rows[i] = gtfsdb.GetShapePointsByTripIDRow{Lat: 47.6 + float64(i/2)*0.0001, Lon: -122.3}
+	}
+	shape := shapeRowsToPoints(rows)
+	b.ReportAllocs()
+	for b.Loop() {
+		inferOrientationFromShape(47.605, -122.3, shape)
+	}
+}
+
+func TestLoadedProjectionShapeSkipsRepeatsAndKeepsRawShape(t *testing.T) {
+	api := createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	const shapeID = "projection-repeat-test"
+	combinedID := setupShapeTest(t, api, shapeID, []shapePoint{
+		{lat: 47.6, lon: -122.3, sequence: 1},
+		{lat: 47.6, lon: -122.3, sequence: 2},
+		{lat: 47.7, lon: -122.3, sequence: 3},
+		{lat: 47.6, lon: -122.3, sequence: 4},
+	})
+
+	loaded, err := api.shapePointsByShapeIDs(t.Context(), []string{shapeID})
+	require.NoError(t, err)
+	assert.Equal(t, []gtfs.ShapePoint{
+		{Latitude: 47.6, Longitude: -122.3},
+		{Latitude: 47.7, Longitude: -122.3},
+		{Latitude: 47.6, Longitude: -122.3},
+	}, loaded[shapeID])
+
+	resp, model := callAPIHandler[ShapeEntryResponse](t, api, shapeURL(combinedID))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, 4, model.Data.Entry.Length)
 }
