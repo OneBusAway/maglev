@@ -91,6 +91,10 @@ func TestImportKeepsFeedWithUnstorableRouteColors(t *testing.T) {
 		{"whitespace around the hash", " #E31837\t", " #FFFFFF ", "E31837", "FFFFFF"},
 		// One leading '#' is removed, not two.
 		{"two leading hashes", "##E31837", "##FFFFFF", "", ""},
+		// A lone '#' holds something once trimmed, so it is a bad value rather
+		// than an absent one; TestImportReportsALoneHashButNotAWhitespaceCell
+		// checks that it is reported.
+		{"lone hash", "#", "#", "", ""},
 		// Still not six hex digits once the trim and the strip are done.
 		{"three characters", "F00", "000", "", ""},
 		{"seven characters", "E318370", "0000000", "", ""},
@@ -173,4 +177,46 @@ func TestImportLogsWarningForUnstorableRouteColors(t *testing.T) {
 	require.Contains(t, out, "values=2")
 	require.Contains(t, out, "ROUTE_BAD route_color=")
 	require.Contains(t, out, "ROUTE_BAD route_text_color=")
+}
+
+// TestImportReportsALoneHashButNotAWhitespaceCell pins the line between a value
+// that is absent and a value that is unusable. A cell that is empty once
+// trimmed is absent, the same as an empty cell, and is not reported. A cell
+// that still holds something after the trim, such as a lone '#', is unusable
+// and is reported with the others.
+func TestImportReportsALoneHashButNotAWhitespaceCell(t *testing.T) {
+	cases := []struct {
+		name       string
+		color      string
+		textColor  string
+		wantLogged bool
+	}{
+		// The color is reported and the whitespace-only text color is not, so
+		// both sides of the line are pinned by one import.
+		{"lone hash next to a whitespace-only cell", "#", " ", true},
+		{"whitespace-only cells", " ", "\t", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			bad, _ := importFeedWithRouteColors(t, tc.color, tc.textColor)
+			require.False(t, bad.Color.Valid, "neither value is stored")
+			require.False(t, bad.TextColor.Valid, "neither value is stored")
+
+			out := buf.String()
+			if !tc.wantLogged {
+				require.NotContains(t, out, "stored NULL for route colors")
+				return
+			}
+			require.Contains(t, out, "stored NULL for route colors that are not six hex digits")
+			require.Contains(t, out, "values=1", "only the lone hash is reported, not the whitespace-only cell")
+			require.Contains(t, out, "ROUTE_BAD route_color=")
+			require.NotContains(t, out, "ROUTE_BAD route_text_color=")
+		})
+	}
 }

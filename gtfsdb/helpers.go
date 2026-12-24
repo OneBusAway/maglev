@@ -1095,13 +1095,16 @@ func pickFirstAvailable(a, b string) string {
 //
 // The surrounding whitespace and one leading '#' are removed before the check:
 // go-gtfs hands the cell through as written, and Java serves the trimmed value,
-// so "#E31837" and " E31837 " both store as E31837. A value that is empty, or
-// empty once trimmed, is NULL as before and is not reported as dropped.
+// so "#E31837" and " E31837 " both store as E31837. A cell that is empty once
+// trimmed is NULL as before and is not reported as dropped. A cell that still
+// holds something after the trim is reported, so a lone "#" is dropped with a
+// warning rather than passing for an absent value.
 func storableRouteColor(value string) (stored sql.NullString, ok bool) {
-	value = strings.TrimPrefix(strings.TrimSpace(value), "#")
+	value = strings.TrimSpace(value)
 	if value == "" {
 		return sql.NullString{}, true
 	}
+	value = strings.TrimPrefix(value, "#")
 	if !isSixHexDigits(value) {
 		return sql.NullString{}, false
 	}
