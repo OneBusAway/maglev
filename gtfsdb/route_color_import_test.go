@@ -1,7 +1,9 @@
 package gtfsdb
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -71,27 +73,51 @@ func importFeedWithRouteColors(t *testing.T, color, textColor string) (Route, Ro
 // route_text_color the importer will not store. The routes table's
 // CHECK (color IS NULL OR length(color) = 6) counts characters, so a value such
 // as #E31837 used to abort the whole import and stop Maglev from starting.
+//
+// The surrounding whitespace and one leading '#' are removed before the check,
+// so a feed that writes the colour the way the GTFS reference does is stored as
+// the six digits it carries. wantColor and wantText hold the value expected in
+// the column, and an empty want means NULL.
 func TestImportKeepsFeedWithUnstorableRouteColors(t *testing.T) {
 	cases := []struct {
 		name      string
 		color     string
 		textColor string
+		wantColor string
+		wantText  string
 	}{
-		{"leading hash", "#E31837", "#FFFFFF"},
-		{"three characters", "F00", "000"},
-		{"seven characters", "E318370", "0000000"},
+		{"leading hash", "#E31837", "#FFFFFF", "E31837", "FFFFFF"},
+		{"surrounding whitespace", " E31837 ", " FFFFFF ", "E31837", "FFFFFF"},
+		{"whitespace around the hash", " #E31837\t", " #FFFFFF ", "E31837", "FFFFFF"},
+		// One leading '#' is removed, not two.
+		{"two leading hashes", "##E31837", "##FFFFFF", "", ""},
+		// Still not six hex digits once the trim and the strip are done.
+		{"three characters", "F00", "000", "", ""},
+		{"seven characters", "E318370", "0000000", "", ""},
 		// Six bytes that are not six characters: the byte-length check this fix
 		// started with would have let both of these through to the CHECK.
-		{"six bytes of e acute", "\u00e9\u00e9\u00e9", "\u00e9\u00e9\u00e9"},
-		{"six bytes of euro sign", "\u20ac\u20ac", "\u20ac\u20ac"},
-		{"six characters that are not hex", "GGGGGG", "zzzzzz"},
+		{"six bytes of e acute", "\u00e9\u00e9\u00e9", "\u00e9\u00e9\u00e9", "", ""},
+		{"six bytes of euro sign", "\u20ac\u20ac", "\u20ac\u20ac", "", ""},
+		{"six characters that are not hex", "GGGGGG", "zzzzzz", "", ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			bad, good := importFeedWithRouteColors(t, tc.color, tc.textColor)
-			require.False(t, bad.Color.Valid, "an unstorable route_color is stored as NULL")
-			require.False(t, bad.TextColor.Valid, "an unstorable route_text_color is stored as NULL")
+
+			if tc.wantColor == "" {
+				require.False(t, bad.Color.Valid, "an unusable route_color is stored as NULL")
+			} else {
+				require.True(t, bad.Color.Valid, "a usable route_color is stored")
+				require.Equal(t, tc.wantColor, bad.Color.String)
+			}
+
+			if tc.wantText == "" {
+				require.False(t, bad.TextColor.Valid, "an unusable route_text_color is stored as NULL")
+			} else {
+				require.True(t, bad.TextColor.Valid, "a usable route_text_color is stored")
+				require.Equal(t, tc.wantText, bad.TextColor.String)
+			}
 
 			require.Equal(t, "E31837", good.Color.String, "a six-digit hex color is kept")
 			require.Equal(t, "000000", good.TextColor.String, "a six-digit hex text color is kept")
@@ -104,14 +130,14 @@ func TestImportKeepsFeedWithUnstorableRouteColors(t *testing.T) {
 // the other way round.
 func TestImportKeepsOneRouteColorWhenTheOtherIsUnstorable(t *testing.T) {
 	t.Run("bad color, good text color", func(t *testing.T) {
-		bad, _ := importFeedWithRouteColors(t, "#E31837", "FFFFFF")
+		bad, _ := importFeedWithRouteColors(t, "F00", "FFFFFF")
 		require.False(t, bad.Color.Valid)
 		require.True(t, bad.TextColor.Valid)
 		require.Equal(t, "FFFFFF", bad.TextColor.String)
 	})
 
 	t.Run("good color, bad text color", func(t *testing.T) {
-		bad, _ := importFeedWithRouteColors(t, "E31837", "#FFFFFF")
+		bad, _ := importFeedWithRouteColors(t, "E31837", "000")
 		require.True(t, bad.Color.Valid)
 		require.Equal(t, "E31837", bad.Color.String)
 		require.False(t, bad.TextColor.Valid)
@@ -126,4 +152,25 @@ func TestImportKeepsLowercaseHexRouteColors(t *testing.T) {
 	require.Equal(t, "e31837", bad.Color.String)
 	require.True(t, bad.TextColor.Valid)
 	require.Equal(t, "00ff00", bad.TextColor.String)
+}
+
+// TestImportLogsWarningForUnstorableRouteColors checks the warning from an
+// actual import rather than from droppedRouteColors.log called directly: the
+// import has to reach the point where it logs, with the count and the routes
+// the values came from.
+func TestImportLogsWarningForUnstorableRouteColors(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	bad, _ := importFeedWithRouteColors(t, "F00", "000")
+	require.False(t, bad.Color.Valid)
+	require.False(t, bad.TextColor.Valid)
+
+	out := buf.String()
+	require.Contains(t, out, "stored NULL for route colors that are not six hex digits")
+	require.Contains(t, out, "values=2")
+	require.Contains(t, out, "ROUTE_BAD route_color=")
+	require.Contains(t, out, "ROUTE_BAD route_text_color=")
 }

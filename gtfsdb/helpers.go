@@ -445,11 +445,13 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 	// routes.color and routes.text_color are CHECK (color IS NULL OR
 	// length(color) = 6), and SQLite counts that length in characters. A value
-	// whose character length is not six - a seven-character "#E31837", a
+	// whose character length is not six - a seven-character "E318370", a
 	// three-character "F00", or a multibyte value that passes a byte count -
 	// fails the insert and aborts the whole import, stopping Maglev from
 	// starting. A color is cosmetic, so an unusable value is stored as NULL
-	// instead, and reported once the transaction commits.
+	// instead, and reported once the transaction commits. storableRouteColor
+	// removes the whitespace and the leading '#' a feed may write around the
+	// digits before it checks them.
 	var droppedColors droppedRouteColors
 	for _, r := range data.Static.Routes {
 		color, colorOK := storableRouteColor(r.Color)
@@ -1089,9 +1091,14 @@ func pickFirstAvailable(a, b string) string {
 // purpose: it is what keeps a multibyte value from passing a byte count into a
 // column that counts characters. It is stricter than the schema's length-only
 // CHECK, so a six-character value that is not hex, which the database used to
-// accept, is now stored as NULL. An empty value is NULL as before and is not
-// reported as dropped.
+// accept, is now stored as NULL.
+//
+// The surrounding whitespace and one leading '#' are removed before the check:
+// go-gtfs hands the cell through as written, and Java serves the trimmed value,
+// so "#E31837" and " E31837 " both store as E31837. A value that is empty, or
+// empty once trimmed, is NULL as before and is not reported as dropped.
 func storableRouteColor(value string) (stored sql.NullString, ok bool) {
+	value = strings.TrimPrefix(strings.TrimSpace(value), "#")
 	if value == "" {
 		return sql.NullString{}, true
 	}
