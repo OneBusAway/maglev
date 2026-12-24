@@ -829,6 +829,65 @@ func TestCalculateOrientationAtStop_ShapeTurnsBack(t *testing.T) {
 	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
 }
 
+// TestCalculateOrientationAtStop_StopAtPointDistance is RABA stop 1038 on shape
+// t580. Its shape_dist_traveled equals point 85's exactly, and point 86 repeats
+// point 85. Java's binary search finds point 85 and uses the segment that ends
+// at it, so the stop faces SW, even though the stop lies a hair nearer the
+// next segment.
+func TestCalculateOrientationAtStop_StopAtPointDistance(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "t580"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(40.661370, -122.356960, 83, 4651.333718384791),
+		withDist(40.660590, -122.357280, 84, 4742.168948499555),
+		withDist(40.658998, -122.357967, 85, 4928.432598968025),
+		withDist(40.658998, -122.357967, 86, 4928.4352774597955),
+		withDist(40.658990, -122.357970, 87, 4929.360132317568),
+		withDist(40.655230, -122.359690, 88, 5371.911238763422),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 4928.432598968025, 40.659037, -122.358114)
+	require.NoError(t, err)
+	assert.Equal(t, "SW", calc.getAngleAsDirection(orientation))
+}
+
+// TestCalculateOrientationAtStop_StopAtOrdinaryPointDistance is King County
+// Metro stop 1085 on shape 20049008. Its shape_dist_traveled also equals a
+// point's (163), but that point is not repeated, so the stop keeps the segment
+// it lies nearest to. Java gives SW; taking the segment into point 163 would
+// give W.
+func TestCalculateOrientationAtStop_StopAtOrdinaryPointDistance(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "20049008"
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(47.613754, -122.331482, 161, 22256.4),
+		withDist(47.613529, -122.332039, 162, 22419.3),
+		withDist(47.613319, -122.332550, 163, 22564.6),
+		withDist(47.613289, -122.332619, 164, 22583.7),
+		withDist(47.613064, -122.333160, 165, 22741.4),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 22564.6, 47.613377, -122.332603)
+	require.NoError(t, err)
+	assert.Equal(t, "SW", calc.getAngleAsDirection(orientation))
+}
+
 // TestCalculateOrientationAtStop_ShapeTurnsBackUnevenPoints is a turn-back where
 // the shape comes back along the same line but with different point spacing, so
 // the points before and after the turn are not the same place. The two segments
