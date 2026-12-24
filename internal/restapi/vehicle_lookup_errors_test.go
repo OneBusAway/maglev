@@ -178,15 +178,21 @@ func TestArrivalsAndDeparturesForStopSkipsVehicleWhenBlockLookupFails(t *testing
 	arrivals := model.Data.Entry.ArrivalsAndDepartures
 	require.Len(t, arrivals, len(healthyArrivals), "every row is still returned")
 
-	intactRows := 0
+	failingRows, intactRows := 0, 0
 	for i, arrival := range arrivals {
 		require.Equal(t, healthyArrivals[i].TripID, arrival.TripID, "row %d", i)
 		if blockIDs[arrival.TripID] == failingBlockID {
+			assert.Empty(t, arrival.VehicleID, "row %d on the failing block has no vehicle", i)
+			if assert.NotNil(t, arrival.TripStatus, "row %d on the failing block keeps its status", i) {
+				assert.Empty(t, arrival.TripStatus.VehicleID, "row %d status has no vehicle", i)
+			}
+			failingRows++
 			continue
 		}
 		assert.Equal(t, healthyArrivals[i], arrival, "row %d on another block is unchanged", i)
 		intactRows++
 	}
+	require.Positive(t, failingRows, "the test stop needs rows on the failing block")
 	require.Positive(t, intactRows, "the test stop needs rows on other blocks")
 }
 

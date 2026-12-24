@@ -1115,8 +1115,8 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	// failing the whole list, as tripStatusForArrival does for its status.
 	vehicle, err := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
 	if err != nil {
-		logging.ForComponent(ctx, "http_server").Warn("vehicle lookup failed for arrival",
-			"tripID", st.TripID, "error", err)
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", st.TripID),
+			"vehicle lookup failed for arrival", err)
 	}
 	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
 		return nil, nil
