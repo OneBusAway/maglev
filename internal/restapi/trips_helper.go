@@ -1722,7 +1722,7 @@ const (
 // moment in time. GTFS stop times may run past 24:00:00, so a trip still
 // running just after midnight belongs to the previous day's service; reporting
 // the query day would put serviceDate and the trip's stop-time offsets a day
-// apart.
+// apart. On long-distance rail the trip can belong to a day further back still.
 type serviceDateResolver struct {
 	queryDayMidnight     time.Time
 	previousDayMidnight  time.Time
@@ -1730,22 +1730,35 @@ type serviceDateResolver struct {
 	previousSinceStartNs int64
 	queryDayServices     map[string]struct{}
 	previousDayServices  map[string]struct{}
+	earlierDays          []serviceDay
 }
 
 // serviceIDsByDay carries the service IDs active on the query day and the day
-// before it, for callers that already loaded them.
+// before it, for callers that already loaded them. EarlierDays continues back
+// from there, newest first, for feeds whose trips run that long.
 type serviceIDsByDay struct {
 	QueryDay    []string
 	PreviousDay []string
+	EarlierDays [][]string
 }
 
 // newServiceDateResolverFor builds a resolver from the service IDs the caller
-// already fetched for queryDay and the day before it. Offsets are measured
+// already fetched for queryDay and the days before it. Offsets are measured
 // from each day's start, noon minus twelve hours. queryDay comes from
 // servicedate.FromInstant, not from local midnight: in zones that skip
 // midnight that instant falls on the previous day.
 func newServiceDateResolverFor(queryDay servicedate.Date, loc *time.Location, currentTime time.Time, services serviceIDsByDay) *serviceDateResolver {
 	previousDay := queryDay.AddDays(-1)
+	var earlierDays []serviceDay
+	for i, serviceIDs := range services.EarlierDays {
+		day := previousDay.AddDays(-1 - i)
+		earlierDays = append(earlierDays, serviceDay{
+			serviceIDs:   serviceIDs,
+			services:     serviceIDSet(serviceIDs),
+			sinceStartNs: currentTime.Sub(day.Start(loc)).Nanoseconds(),
+			midnight:     day.Midnight(loc),
+		})
+	}
 	return &serviceDateResolver{
 		queryDayMidnight:     queryDay.Midnight(loc),
 		previousDayMidnight:  previousDay.Midnight(loc),
@@ -1753,6 +1766,7 @@ func newServiceDateResolverFor(queryDay servicedate.Date, loc *time.Location, cu
 		previousSinceStartNs: currentTime.Sub(previousDay.Start(loc)).Nanoseconds(),
 		queryDayServices:     serviceIDSet(services.QueryDay),
 		previousDayServices:  serviceIDSet(services.PreviousDay),
+		earlierDays:          earlierDays,
 	}
 }
 
@@ -1787,6 +1801,36 @@ func (api *RestAPI) serviceIDsForDays(ctx context.Context, queryDay servicedate.
 	}, nil
 }
 
+// serviceIDsForRunningTrips is serviceIDsForDays plus every earlier day a trip
+// of this feed can still be running from at currentTime.
+func (api *RestAPI) serviceIDsForRunningTrips(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time) (serviceIDsByDay, error) {
+	days, err := api.serviceIDsForDays(ctx, queryDay)
+	if err != nil {
+		return serviceIDsByDay{}, err
+	}
+	days.EarlierDays, err = api.earlierServiceIDs(ctx, queryDay, loc, currentTime)
+	return days, err
+}
+
+// earlierServiceIDs fetches the service IDs of the days before yesterday that
+// the feed's longest trip can still be running from, newest first. Most feeds
+// have no such trip and get nothing without reading the calendar. An unknown
+// longest trip reads as zero, which also stops at yesterday.
+func (api *RestAPI) earlierServiceIDs(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time) ([][]string, error) {
+	feedLatest, _ := api.GtfsManager.LatestTripDeparture()
+	earliestOffset := earliestServiceDayOffset(queryDay, loc, currentTime.Add(-runningLate), feedLatest)
+
+	var earlier [][]string
+	for offset := yesterdayOffset - 1; offset >= earliestOffset; offset-- {
+		serviceIDs, err := api.activeServiceIDsForServiceDate(ctx, queryDay.AddDays(offset))
+		if err != nil {
+			return nil, err
+		}
+		earlier = append(earlier, serviceIDs)
+	}
+	return earlier, nil
+}
+
 func (api *RestAPI) activeServiceIDsForServiceDate(ctx context.Context, day servicedate.Date) ([]string, error) {
 	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, day.String())
 	if err != nil {
@@ -1795,13 +1839,19 @@ func (api *RestAPI) activeServiceIDsForServiceDate(ctx context.Context, day serv
 	return serviceIDs, nil
 }
 
-// Resolve returns midnight of the service date trip belongs to.
+// Resolve returns midnight of the service date trip belongs to, the newest one
+// when several of its instances are running.
 func (r *serviceDateResolver) Resolve(trip gtfsdb.Trip) time.Time {
 	if r.runsOn(r.queryDayServices, trip, r.sinceStartNs) {
 		return r.queryDayMidnight
 	}
 	if r.runsOn(r.previousDayServices, trip, r.previousSinceStartNs) {
 		return r.previousDayMidnight
+	}
+	for _, day := range r.earlierDays {
+		if r.runsOn(day.services, trip, day.sinceStartNs) {
+			return day.midnight
+		}
 	}
 	return r.queryDayMidnight
 }
@@ -1837,14 +1887,15 @@ type serviceDay struct {
 	midnight     time.Time
 }
 
-// ServiceDays returns the query day and the day before it. A trip belonging to
-// the previous service day is matched against the query moment measured from
-// that day's own start, which is 24h earlier only when the day is 24 hours long.
+// ServiceDays returns the query day and the days before it, newest first. A trip
+// belonging to an earlier service day is matched against the query moment
+// measured from that day's own start, which is 24h earlier per day only when
+// the days are 24 hours long.
 func (r *serviceDateResolver) ServiceDays() []serviceDay {
-	return []serviceDay{
+	return append([]serviceDay{
 		{serviceIDs: serviceIDSlice(r.queryDayServices), services: r.queryDayServices, sinceStartNs: r.sinceStartNs, midnight: r.queryDayMidnight},
 		{serviceIDs: serviceIDSlice(r.previousDayServices), services: r.previousDayServices, sinceStartNs: r.previousSinceStartNs, midnight: r.previousDayMidnight},
-	}
+	}, r.earlierDays...)
 }
 
 func serviceIDSlice(services map[string]struct{}) []string {

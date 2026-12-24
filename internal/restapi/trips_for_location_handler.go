@@ -385,9 +385,9 @@ func unionStopIDs(stopTimesByTrip map[string][]gtfsdb.StopTime) []string {
 
 // inServiceTripIDs collects trips serving an in-bounds stop whose scheduled
 // span overlaps the running window [sinceMidnight-runningLate,
-// sinceMidnight+runningEarly], across the query day and the day before it —
-// the same grace window trips-for-route's runsOn applies, so a trip that just
-// ended or is about to start is still offered as a candidate here too.
+// sinceMidnight+runningEarly], across the resolver's service days — the same
+// grace window trips-for-route's runsOn applies, so a trip that just ended or
+// is about to start is still offered as a candidate here too.
 func (api *RestAPI) inServiceTripIDs(
 	ctx context.Context,
 	stopIDs []string,
@@ -528,14 +528,13 @@ func (api *RestAPI) blockedScheduledTripIDsInBounds(
 		seenActiveTrip:    make(map[string]struct{}),
 	}
 	ctx = WithSnapshotCache(ctx, newSnapshotCache())
-	serviceDateForDay := []time.Time{serviceDates.queryDayMidnight, serviceDates.previousDayMidnight}
 
 	var visible []string
-	for dayIndex, day := range serviceDates.ServiceDays() {
+	for _, day := range serviceDates.ServiceDays() {
 		if len(day.serviceIDs) == 0 {
 			continue
 		}
-		dayVisible, err := api.blockedTripIDsForServiceDay(ctx, stopIDs, day, serviceDateForDay[dayIndex], scan)
+		dayVisible, err := api.blockedTripIDsForServiceDay(ctx, stopIDs, day, day.midnight, scan)
 		if err != nil {
 			return nil, err
 		}
@@ -545,7 +544,7 @@ func (api *RestAPI) blockedScheduledTripIDsInBounds(
 	return visible, nil
 }
 
-// blockCandidateScan carries the state one block scan shares across both
+// blockCandidateScan carries the state one block scan shares across its
 // service days: what counts as in bounds, and which trips are already spoken
 // for by a live vehicle or an earlier day's anchor.
 type blockCandidateScan struct {
@@ -557,7 +556,7 @@ type blockCandidateScan struct {
 
 // blockedTripIDsForServiceDay resolves one service day's blocks to the active
 // trips that fall inside the search box, recording each one in scan so a block
-// found on both days is only emitted once.
+// found on several days is only emitted once.
 func (api *RestAPI) blockedTripIDsForServiceDay(
 	ctx context.Context,
 	stopIDs []string,
@@ -825,7 +824,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	for agencyID := range agencyIDs {
 		agencyLocation := request.AgencyLocations[agencyID]
 		queryDay := servicedate.FromInstant(request.CurrentTime, agencyLocation)
-		days, err := api.serviceIDsForDays(ctx, queryDay)
+		days, err := api.serviceIDsForRunningTrips(ctx, queryDay, agencyLocation, request.CurrentTime)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return nil, nil
@@ -1041,7 +1040,7 @@ func (api *RestAPI) serviceDateResolversByZone(
 			continue
 		}
 		queryDay := servicedate.FromInstant(currentTime, location)
-		days, err := api.serviceIDsForDays(ctx, queryDay)
+		days, err := api.serviceIDsForRunningTrips(ctx, queryDay, location, currentTime)
 		if err != nil {
 			return nil, err
 		}
