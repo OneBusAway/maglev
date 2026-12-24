@@ -315,7 +315,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		vehicle, vehicleErr = api.vehicleForTrip(ctx, tripID, serviceMidnight)
 	}
 	if vehicleErr != nil {
-		api.serverErrorResponse(w, r, vehicleErr)
+		api.dbErrorResponse(w, r, vehicleErr)
 		return
 	}
 	if params.VehicleID != "" && vehicle == nil {

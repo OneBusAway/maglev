@@ -270,7 +270,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	if params.VehicleID != "" {
 		vehicle, err = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
 		if err != nil {
-			api.serverErrorResponse(w, r, err)
+			api.dbErrorResponse(w, r, err)
 			return
 		}
 		if vehicle == nil {
@@ -295,7 +295,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		if vehicle == nil {
 			vehicle, err = api.vehicleForTrip(ctx, trip.ID, serviceDate)
 			if err != nil {
-				api.serverErrorResponse(w, r, err)
+				api.dbErrorResponse(w, r, err)
 				return
 			}
 		}
