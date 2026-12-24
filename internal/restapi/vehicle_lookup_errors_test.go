@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,6 +104,31 @@ func TestArrivalAndDepartureForStopFailsWhenBlockLookupFails(t *testing.T) {
 
 	failing := failBlockTripsLookup(t, api, blockIDs[arrival.TripID])
 	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+	require.Positive(t, failing.failures.Load(), "the vehicle lookup must reach the injected error")
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, http.StatusInternalServerError, model.Code)
+}
+
+// A vehicle named only by a trip update has no position, so trip-for-vehicle
+// finds its trip's vehicle through vehicleForTrip.
+func TestTripForVehicleFailsWhenBlockLookupFails(t *testing.T) {
+	serviceDate := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(8*time.Hour + 30*time.Minute)
+	api := createTestApiWithClock(t, clock.NewMockClock(now))
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+	addDownstreamStop(t, api, tripID)
+	api.GtfsManager.MockAddFullTripUpdate(plannedVehicleTripUpdate(tripID, now))
+	endpoint := fmt.Sprintf("/api/where/trip-for-vehicle/%s.json?key=TEST", plannedVehicleID)
+
+	healthyResp, _ := callAPIHandler[TripDetailsResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, healthyResp.StatusCode)
+
+	failing := failBlockTripsLookup(t, api, delayPropBlockID(t))
+	resp, model := callAPIHandler[TripDetailsResponse](t, api, endpoint)
 
 	require.Positive(t, failing.failures.Load(), "the vehicle lookup must reach the injected error")
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
