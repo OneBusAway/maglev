@@ -1173,6 +1173,8 @@ func positionAndOrientationAtDistance(
 	cumulativeDistances []float64,
 	distance float64,
 ) (*models.Location, float64) {
+	shapePoints, cumulativeDistances = dedupShapePoints(shapePoints, cumulativeDistances)
+
 	if len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
 		return nil, -1
 	}

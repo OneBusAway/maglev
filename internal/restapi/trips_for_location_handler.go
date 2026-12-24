@@ -326,18 +326,44 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 			continue
 		}
 
-		position := api.scheduledPositionAtTime(
+		if api.blocklessTripVisibleAt(
+			ctx,
+			trip,
 			stopTimesByTrip[trip.ID],
 			shapesByID[nulls.StringOrEmpty(trip.ShapeID)],
 			stopsByID,
+			serviceDates,
 			currentTime,
-			serviceDates.Resolve(trip),
-		)
-		if position != nil && utils.BoundsContain(bounds, position.Lat, position.Lon) {
+			bounds,
+		) {
 			visible = append(visible, trip.ID)
 		}
 	}
 	return visible, nil
+}
+
+// blocklessTripVisibleAt reports whether a trip with no block_id is running and
+// inside bounds. A trip with a live vehicle counts as running outside its
+// scheduled span, since it can be late or early.
+func (api *RestAPI) blocklessTripVisibleAt(
+	ctx context.Context,
+	trip gtfsdb.Trip,
+	stopTimes []gtfsdb.StopTime,
+	shapePoints []gtfs.ShapePoint,
+	stopsByID map[string]gtfsdb.Stop,
+	serviceDates *serviceDateResolver,
+	currentTime time.Time,
+	bounds utils.CoordinateBounds,
+) bool {
+	serviceDate := serviceDates.Resolve(trip)
+	sinceStartNs := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate) * int64(time.Second)
+	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) &&
+		api.GtfsManager.GetVehicleForTrip(ctx, trip.ID) == nil {
+		return false
+	}
+
+	position := api.scheduledPositionAtTime(stopTimes, shapePoints, stopsByID, currentTime, serviceDate)
+	return position != nil && utils.BoundsContain(bounds, position.Lat, position.Lon)
 }
 
 // unionStopIDs flattens per-trip stop times into one slice of stop IDs, so
@@ -758,7 +784,10 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 		validVehicleTrips = append(validVehicleTrips, trip.ID)
 		tripsMap[trip.ID] = trip
-		shapedTrips = append(shapedTrips, trip)
+
+		if request.IncludeSchedule {
+			shapedTrips = append(shapedTrips, trip)
+		}
 
 		// A trip whose agency has no resolvable timezone is skipped later when
 		// entries are built, so its block and service-day data is never needed.
@@ -776,10 +805,15 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 	}
 
-	shapesMap, err := api.shapePointsForTrips(ctx, shapedTrips)
-	if err != nil {
-		reqLogger.Warn("failed to bulk fetch shapes", "error", err)
-		shapesMap = map[string][]gtfs.ShapePoint{}
+	shapesMap := make(map[string][]gtfs.ShapePoint)
+
+	if request.IncludeSchedule {
+		var err error
+		shapesMap, err = api.shapePointsForTrips(ctx, shapedTrips)
+		if err != nil {
+			reqLogger.Warn("failed to bulk fetch shapes", "error", err)
+			shapesMap = map[string][]gtfs.ShapePoint{}
+		}
 	}
 
 	// Every entry needs its agency's resolver regardless of includeSchedule, and

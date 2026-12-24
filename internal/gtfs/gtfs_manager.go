@@ -70,9 +70,7 @@ type Manager struct {
 
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle
-	// Per-report GTFS-RT carriage details for vehicle exports.
-	feedVehicleCarriages map[string]vehicleCarriageDetails
-	feedAlerts           map[string][]gtfs.Alert
+	feedAlerts   map[string][]gtfs.Alert
 	// Creation time of each alert's current content, keyed by feed and alert ID.
 	feedAlertCreatedAt map[string]map[string]time.Time
 	// Per-feed trips the agency filter dropped because their route couldn't
@@ -136,7 +134,6 @@ func (manager *Manager) clearFeedData(feedID string) {
 	delete(manager.feedTripDataTime, feedID)
 	delete(manager.feedTripUpdateSeen, feedID)
 	manager.feedVehicles[feedID] = nil
-	delete(manager.feedVehicleCarriages, feedID)
 	manager.feedAlerts[feedID] = nil
 	delete(manager.feedAlertCreatedAt, feedID)
 
@@ -193,7 +190,6 @@ func (manager *Manager) clearStaleVehicles(feedID string) bool {
 	// Same vehicle state as clearFeedData. The last applied vehicle timestamp
 	// is kept for the same reason.
 	manager.feedVehicles[feedID] = nil
-	delete(manager.feedVehicleCarriages, feedID)
 	delete(manager.feedVehicleLastSeen, feedID)
 	delete(manager.feedVehicleAgency, feedID)
 	delete(manager.feedVehicleDataTime, feedID)

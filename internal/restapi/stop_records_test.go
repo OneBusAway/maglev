@@ -117,7 +117,7 @@ func TestScheduleForStopStopRecords(t *testing.T) {
 func TestParentStopsAcrossScheduleTripAndArrivalEndpoints(t *testing.T) {
 	loc, err := time.LoadLocation("America/Los_Angeles")
 	require.NoError(t, err)
-	api := createTestApiWithClock(t, clock.NewMockClock(time.Date(2025, 6, 12, 0, 5, 0, 0, loc)))
+	api := createTestApiWithClock(t, clock.NewMockClock(time.Date(2025, 6, 12, 10, 1, 0, 0, loc)))
 	defer api.Shutdown()
 	seedStopRecordFixture(t, api)
 
@@ -245,7 +245,8 @@ func seedStopRecordFixture(t *testing.T, api *RestAPI) {
 	for i, stopID := range []string{"nullstop", "emptystop", "keptstop"} {
 		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
 			TripID: "trip1547", StopID: stopID, StopSequence: int64(i + 1),
-			ArrivalTime: int64(36000 + i*60), DepartureTime: int64(36030 + i*60),
+			ArrivalTime:   int64(time.Duration(36000+i*60) * time.Second),
+			DepartureTime: int64(time.Duration(36030+i*60) * time.Second),
 		})
 		require.NoError(t, err)
 	}
@@ -254,7 +255,8 @@ func seedStopRecordFixture(t *testing.T, api *RestAPI) {
 	require.NoError(t, err)
 	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
 		TripID: "stationtrip", StopID: "servedstation", StopSequence: 1,
-		ArrivalTime: 37000, DepartureTime: 37030,
+		ArrivalTime:   int64(37000 * time.Second),
+		DepartureTime: int64(37030 * time.Second),
 	})
 	require.NoError(t, err)
 	require.NoError(t, q.BulkUpdateTripTimeBounds(ctx))

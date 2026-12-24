@@ -73,7 +73,11 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	if params.ServiceDate != nil {
 		date = servicedate.FromInstant(*params.ServiceDate, loc)
 	} else {
-		date = api.tripUpdateVehicleServiceDate(ctx, tripID, currentTime, loc)
+		date, err = api.vehicleServiceDate(ctx, resolved.positionVehicle, tripID, currentTime, loc)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 	}
 	serviceDate := date.Midnight(loc)
 	serviceStart := date.Start(loc)

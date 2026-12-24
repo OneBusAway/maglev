@@ -172,3 +172,32 @@ func TestVehiclePositionsSuccessStampsLastSuccess(t *testing.T) {
 	require.False(t, manager.clearStaleVehicles(feed.ID), "a stored vehicle payload must refresh feedVehicleLastSuccess")
 	assert.NotEmpty(t, manager.GetRealTimeVehicles(), "fresh vehicles must survive")
 }
+
+func TestVehicleCarriagesLeaveAgencyExportWhenFeedExpires(t *testing.T) {
+	now := time.Now()
+	manager := newTestManager()
+	vehicle := exportVehicle("train", now)
+	vehicle.MultiCarriageDetails = []*gtfsrt.VehiclePosition_CarriageDetails{
+		{Id: proto.String("front"), CarriageSequence: proto.Uint32(1)},
+	}
+	seedAgencyFeed(manager, "feed", "agency", now, now, vehicle)
+	manager.feedVehicleLastSuccess = map[string]time.Time{
+		"feed": now.Add(-staleFeedThreshold - time.Second),
+	}
+	rebuild(manager)
+
+	before := manager.VehiclePositionsForAgency("agency")
+	require.Len(t, before.Vehicles, 1)
+	require.Len(t, before.Vehicles[0].MultiCarriageDetails, 1)
+
+	require.True(t, manager.clearStaleVehicles("feed"))
+	assert.Empty(t, manager.feedVehicles["feed"])
+	assert.Empty(t, manager.VehiclePositionsForAgency("agency").Vehicles)
+
+	replacement := exportVehicle("train", now)
+	seedAgencyFeed(manager, "feed", "agency", now, now, replacement)
+	rebuild(manager)
+	after := manager.VehiclePositionsForAgency("agency")
+	require.Len(t, after.Vehicles, 1)
+	assert.Empty(t, after.Vehicles[0].MultiCarriageDetails)
+}

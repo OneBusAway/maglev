@@ -47,6 +47,7 @@ func gtfsConfigFromData(gtfsCfgData appconf.GtfsConfigData) gtfs.Config {
 		gtfsCfg.GtfsURL = first.URL
 		gtfsCfg.StaticAuthHeaderKey = first.AuthHeaderName
 		gtfsCfg.StaticAuthHeaderValue = first.AuthHeaderValue
+		gtfsCfg.StaticHeaders = first.Headers
 		gtfsCfg.EnableGTFSTidy = first.EnableGTFSTidy
 	}
 

@@ -665,6 +665,15 @@ func TestArrivalsAndDeparturesForLocationRouteTypeFiltersArrivalsNotStops(t *tes
 	// RABA is a bus agency, so routeType=3 keeps the arrivals.
 	_, buses := callArrivalsForLocation(t, api, url.Values{"routeType": {"3"}})
 	assert.NotEmpty(t, buses.Data.Entry.ArrivalsAndDepartures)
+
+	// Repeated routeType=0&routeType=3 must include bus arrivals too.
+	_, repeated := callArrivalsForLocation(t, api, url.Values{"routeType": {"0", "3"}})
+	assert.NotEmpty(t, repeated.Data.Entry.ArrivalsAndDepartures)
+
+	// An invalid second routeType must fail validation.
+	badResp, badModel := callArrivalsForLocation(t, api, url.Values{"routeType": {"3", "garbage"}})
+	assert.Equal(t, http.StatusBadRequest, badResp.StatusCode)
+	assert.NotEmpty(t, badModel.Data.FieldErrors["routeType"])
 }
 
 func TestArrivalsAndDeparturesForLocationEmptyArea(t *testing.T) {

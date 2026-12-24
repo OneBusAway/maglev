@@ -49,6 +49,47 @@ func TestSituationID(t *testing.T) {
 	}
 }
 
+func TestAgencyIDForAlert(t *testing.T) {
+	declaredAgencyID := "alert-agency"
+	tests := []struct {
+		name                string
+		alert               FeedAlert
+		firstStaticAgencyID string
+		want                string
+	}{
+		{
+			name: "alert agency takes precedence over feed and static agencies",
+			alert: FeedAlert{
+				Alert:        gtfs.Alert{InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &declaredAgencyID}}},
+				FeedAgencyID: "feed-agency",
+			},
+			firstStaticAgencyID: "static-agency",
+			want:                "alert-agency",
+		},
+		{
+			name:                "feed agency is the fallback",
+			alert:               FeedAlert{FeedAgencyID: "feed-agency"},
+			firstStaticAgencyID: "static-agency",
+			want:                "feed-agency",
+		},
+		{
+			name:                "first static agency is the final fallback",
+			firstStaticAgencyID: "static-agency",
+			want:                "static-agency",
+		},
+		{
+			name: "missing agency remains empty",
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, AgencyIDForAlert(tt.alert, tt.firstStaticAgencyID))
+		})
+	}
+}
+
 func TestAlertAgencyID(t *testing.T) {
 	agencyOnly := func(agencyID string) gtfs.AlertInformedEntity {
 		return gtfs.AlertInformedEntity{AgencyID: &agencyID}

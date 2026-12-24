@@ -542,6 +542,7 @@ ORDER BY
 -- name: GetScheduleForStopOnDate :many
 SELECT
     st.trip_id,
+    st.stop_sequence,
     st.arrival_time,
     st.departure_time,
     st.stop_headsign,
@@ -552,7 +553,9 @@ SELECT
     t.max_departure_time,
     t.direction_id,
     r.id as route_id,
-    r.agency_id
+    r.agency_id,
+    CAST((SELECT MIN(first_st.stop_sequence) FROM stop_times first_st WHERE first_st.trip_id = st.trip_id) AS INTEGER) AS min_stop_sequence,
+    CAST((SELECT MAX(last_st.stop_sequence) FROM stop_times last_st WHERE last_st.trip_id = st.trip_id) AS INTEGER) AS max_stop_sequence
 FROM
     stop_times st
     JOIN trips t ON st.trip_id = t.id
@@ -1438,10 +1441,14 @@ WHERE stop_id = ?
 ORDER BY created_at DESC;
 
 
+-- A calendar row with no weekday flags plans no regular service, so it must
+-- not extend the feed's expiry. An inverted row is stored that way, with its
+-- dates collapsed to the original end_date. Added service dates still count.
 -- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
     SELECT MAX(end_date) AS max_date FROM calendar
+    WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
     UNION ALL
     SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
 );

@@ -12,9 +12,8 @@ import (
 func TestVehicleStatus_JSONFields(t *testing.T) {
 
 	t.Run("required fields always present", func(t *testing.T) {
-		vs := VehicleStatus{
-			VehicleID: "40_1234",
-		}
+		vs := NewVehicleStatus()
+		vs.VehicleID = "40_1234"
 
 		data, err := json.Marshal(vs)
 		require.NoError(t, err)
@@ -33,8 +32,8 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		// (which has its own phase/status/occupancyStatus without omitempty).
 		var top map[string]any
 		require.NoError(t, json.Unmarshal(data, &top))
-		assert.Equal(t, float64(0), top["occupancyCapacity"])
-		assert.Equal(t, float64(0), top["occupancyCount"])
+		assert.Equal(t, float64(-1), top["occupancyCapacity"])
+		assert.Equal(t, float64(-1), top["occupancyCount"])
 		assert.NotContains(t, top, "occupancyStatus")
 		assert.NotContains(t, top, "phase")
 		assert.NotContains(t, top, "status")
@@ -82,8 +81,8 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		// Optional fields should be absent at the top level.
 		// Unmarshal to a map to avoid false positives from nested TripStatus JSON
 		// (which has its own phase/status/occupancyStatus without omitempty).
-		vs.OccupancyCapacity = 0
-		vs.OccupancyCount = 0
+		vs.OccupancyCapacity = -1
+		vs.OccupancyCount = -1
 		vs.OccupancyStatus = ""
 		vs.Phase = ""
 		vs.Status = ""
@@ -94,8 +93,8 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		var top map[string]any
 		require.NoError(t, json.Unmarshal(data, &top))
 
-		assert.Equal(t, float64(0), top["occupancyCapacity"])
-		assert.Equal(t, float64(0), top["occupancyCount"])
+		assert.Equal(t, float64(-1), top["occupancyCapacity"])
+		assert.Equal(t, float64(-1), top["occupancyCount"])
 		assert.NotContains(t, top, "occupancyStatus")
 		assert.NotContains(t, top, "phase")
 		assert.NotContains(t, top, "status")

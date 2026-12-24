@@ -304,7 +304,6 @@ func (m *Manager) MockSetAgencyVehicles(feedID, agencyID string, vehicles []gtfs
 		lastSeen[newVehicleKey(vehicle.ID)] = now
 	}
 	m.feedVehicles[feedID] = vehicles
-	delete(m.feedVehicleCarriages, feedID)
 	m.feedVehicleAgency[feedID] = agencies
 	m.feedVehicleLastSeen[feedID] = lastSeen
 	m.feedVehicleDataTime[feedID] = now
@@ -336,7 +335,6 @@ func (m *Manager) MockResetRealTimeData() {
 	delete(m.feedTripAgency, "_test")
 	delete(m.feedTripDataTime, "_test")
 	delete(m.feedVehicles, "_test")
-	delete(m.feedVehicleCarriages, "_test")
 	delete(m.feedVehicleAgency, "_test")
 	delete(m.feedVehicleLastSeen, "_test")
 	delete(m.feedVehicleDataTime, "_test")
