@@ -505,11 +505,13 @@ func turnsBackOnItself(before, mid, after gtfsdb.GetShapePointsWithDistanceRow) 
 	return math.Abs(cross) <= 1e-6*math.Hypot(inLat, inLon)*math.Hypot(outLat, outLon)
 }
 
-// repeatsInShape reports whether point appears twice in a row in points.
+// repeatsInShape reports whether point, which withoutRepeatedPoints kept, is
+// the first of a run of repeated points in points. It matches by sequence, not
+// by place, so a later visit to the same place does not count.
 func repeatsInShape(points []gtfsdb.GetShapePointsWithDistanceRow, point gtfsdb.GetShapePointsWithDistanceRow) bool {
-	for i := 1; i < len(points); i++ {
-		if samePlace(points[i], points[i-1]) && samePlace(points[i], point) {
-			return true
+	for i := 0; i+1 < len(points); i++ {
+		if points[i].ShapePtSequence == point.ShapePtSequence {
+			return samePlace(points[i+1], points[i])
 		}
 	}
 	return false
