@@ -222,6 +222,7 @@ func TestTripsForRouteKeepsStatusWhenBlockLookupFails(t *testing.T) {
 
 	require.Positive(t, failing.failures.Load(), "the status's vehicle lookup must reach the injected error")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, len(healthy.Data.List), "every entry is still returned")
 	idx := slices.IndexFunc(model.Data.List, func(e models.TripsForRouteListEntry) bool { return e.TripId == tripID })
 	require.NotEqual(t, -1, idx, "the entry on the failing block is still returned")
 	status := model.Data.List[idx].Status
