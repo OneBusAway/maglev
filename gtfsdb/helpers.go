@@ -443,7 +443,26 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		singleAgencyID = data.Static.Agencies[0].Id
 	}
 
+	// routes.color and routes.text_color are CHECK (color IS NULL OR
+	// length(color) = 6), and SQLite counts that length in characters. A value
+	// whose character length is not six - a seven-character "E318370", a
+	// three-character "F00", or a multibyte value that passes a byte count -
+	// fails the insert and aborts the whole import, stopping Maglev from
+	// starting. A color is cosmetic, so an unusable value is stored as NULL
+	// instead, and reported once the transaction commits. storableRouteColor
+	// removes the whitespace and the leading '#' a feed may write around the
+	// digits before it checks them.
+	var droppedColors droppedRouteColors
 	for _, r := range data.Static.Routes {
+		color, colorOK := storableRouteColor(r.Color)
+		if !colorOK {
+			droppedColors.add(r.Id, "route_color", r.Color)
+		}
+		textColor, textColorOK := storableRouteColor(r.TextColor)
+		if !textColorOK {
+			droppedColors.add(r.Id, "route_text_color", r.TextColor)
+		}
+
 		route := CreateRouteParams{
 			ID:                r.Id,
 			AgencyID:          pickFirstAvailable(r.Agency.Id, singleAgencyID),
@@ -452,8 +471,8 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Desc:              nulls.String(r.Description),
 			Type:              int64(r.Type),
 			Url:               nulls.String(r.Url),
-			Color:             nulls.NonEmptyString(r.Color),
-			TextColor:         nulls.NonEmptyString(r.TextColor),
+			Color:             color,
+			TextColor:         textColor,
 			ContinuousPickup:  toNullInt64(int64(r.ContinuousPickup)),
 			ContinuousDropOff: toNullInt64(int64(r.ContinuousDropOff)),
 		}
@@ -753,6 +772,9 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	}
 
 	invertedServices.log(logger)
+	// Only report the dropped colors once the import is committed, so the log
+	// never claims a filter that a later rollback undid.
+	droppedColors.log(logger)
 
 	logging.LogOperation(logger, "optimizing_database")
 	if err := c.OptimizeDatabase(ctx); err != nil {
@@ -1061,6 +1083,89 @@ func pickFirstAvailable(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// storableRouteColor returns the value to store in routes.color or
+// routes.text_color, and false when it is unusable. GTFS defines both as six
+// hexadecimal digits with no leading '#', and the check is that strict on
+// purpose: it is what keeps a multibyte value from passing a byte count into a
+// column that counts characters. It is stricter than the schema's length-only
+// CHECK, so a six-character value that is not hex, which the database used to
+// accept, is now stored as NULL.
+//
+// The surrounding whitespace and one leading '#' are removed before the check:
+// go-gtfs hands the cell through as written, and Java serves the trimmed value,
+// so "#E31837" and " E31837 " both store as E31837. A cell that is empty once
+// trimmed is NULL as before and is not reported as dropped. A cell that still
+// holds something after the trim is reported, so a lone "#" is dropped with a
+// warning rather than passing for an absent value.
+func storableRouteColor(value string) (stored sql.NullString, ok bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return sql.NullString{}, true
+	}
+	value = strings.TrimPrefix(value, "#")
+	if !isSixHexDigits(value) {
+		return sql.NullString{}, false
+	}
+	return sql.NullString{String: value, Valid: true}, true
+}
+
+func isSixHexDigits(value string) bool {
+	if len(value) != 6 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f':
+		case c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// droppedRouteColors collects the route colors an import could not store, with a
+// bounded set of examples so the warning stays readable on a feed with hundreds
+// of bad rows.
+type droppedRouteColors struct {
+	total    int
+	examples []string
+}
+
+const droppedRouteColorExamples = 5
+
+func (d *droppedRouteColors) add(routeID, field, value string) {
+	d.total++
+	if len(d.examples) < droppedRouteColorExamples {
+		d.examples = append(d.examples, fmt.Sprintf("%s %s=%q",
+			truncateForLog(routeID), field, truncateForLog(value)))
+	}
+}
+
+// truncateForLog bounds one example field, so a feed with a very long route ID
+// or color cannot make the warning unreadable. It cuts on runes, so it never
+// splits a multibyte value into invalid UTF-8.
+func truncateForLog(value string) string {
+	const maxRunes = 24
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "..."
+}
+
+func (d *droppedRouteColors) log(logger *slog.Logger) {
+	if d == nil || d.total == 0 {
+		return
+	}
+	logger.Warn("stored NULL for route colors that are not six hex digits",
+		slog.Int("values", d.total),
+		slog.String("examples", strings.Join(d.examples, "; ")),
+		slog.Int("examples_shown", len(d.examples)))
 }
 
 // stopInsert inserts stops rows for insertInBatches.
