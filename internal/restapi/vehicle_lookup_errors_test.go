@@ -87,7 +87,7 @@ func firstArrivalWithBlock(t *testing.T, arrivals []models.ArrivalAndDeparture, 
 	return models.ArrivalAndDeparture{}
 }
 
-func TestArrivalAndDepartureForStopFailsWhenBlockLookupFails(t *testing.T) {
+func TestSingleItemEndpointsFailWhenBlockLookupFails(t *testing.T) {
 	api := createTestApi(t)
 	api.Clock = clock.NewMockClock(arrivalsTestClock)
 	defer api.Shutdown()
@@ -96,18 +96,35 @@ func TestArrivalAndDepartureForStopFailsWhenBlockLookupFails(t *testing.T) {
 	arrivals := list.Data.Entry.ArrivalsAndDepartures
 	blockIDs := arrivalBlockIDs(t, api, arrivals)
 	arrival := firstArrivalWithBlock(t, arrivals, blockIDs)
-	endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
-		arrivalsTestStopID, arrival.TripID, arrival.ServiceDate.UnixMilli())
+	serviceDate := arrival.ServiceDate.UnixMilli()
 
-	healthyResp, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
-	require.Equal(t, http.StatusOK, healthyResp.StatusCode)
+	tests := []struct {
+		name     string
+		endpoint string
+	}{
+		{
+			name: "arrival-and-departure-for-stop",
+			endpoint: fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+				arrivalsTestStopID, arrival.TripID, serviceDate),
+		},
+		{
+			name:     "trip-details",
+			endpoint: fmt.Sprintf("/api/where/trip-details/%s.json?key=TEST&serviceDate=%d", arrival.TripID, serviceDate),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			healthyResp, _ := serveApiAndRetrieveEndpoint(t, api, tt.endpoint)
+			require.Equal(t, http.StatusOK, healthyResp.StatusCode)
 
-	failing := failBlockTripsLookup(t, api, blockIDs[arrival.TripID])
-	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+			failing := failBlockTripsLookup(t, api, blockIDs[arrival.TripID])
+			resp, model := serveApiAndRetrieveEndpoint(t, api, tt.endpoint)
 
-	require.Positive(t, failing.failures.Load(), "the vehicle lookup must reach the injected error")
-	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-	assert.Equal(t, http.StatusInternalServerError, model.Code)
+			require.Positive(t, failing.failures.Load(), "the vehicle lookup must reach the injected error")
+			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+			assert.Equal(t, http.StatusInternalServerError, model.Code)
+		})
+	}
 }
 
 // A vehicle named only by a trip update has no position, so trip-for-vehicle
