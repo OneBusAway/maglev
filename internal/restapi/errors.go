@@ -10,6 +10,7 @@ import (
 
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/tripdetails"
 )
 
 // invalidAPIKeyResponse sends a 401 Unauthorized response with the required format
@@ -77,6 +78,16 @@ func (api *RestAPI) serverErrorResponse(w http.ResponseWriter, r *http.Request, 
 // if err is sql.ErrNoRows, or delegating to serverErrorResponse (500) otherwise.
 func (api *RestAPI) dbErrorResponse(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
+		api.sendNotFound(w, r)
+		return
+	}
+	api.serverErrorResponse(w, r, err)
+}
+
+// lookupErrorResponse turns an error from a Finder into a response: a 404 if
+// there is nothing to return, or else what serverErrorResponse sends.
+func (api *RestAPI) lookupErrorResponse(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, tripdetails.ErrNotFound) {
 		api.sendNotFound(w, r)
 		return
 	}

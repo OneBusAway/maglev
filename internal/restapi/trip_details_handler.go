@@ -8,12 +8,11 @@ import (
 	"slices"
 	"time"
 
-	gtfs "github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/tripdetails"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -177,204 +176,44 @@ func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults,
 // tripDetailsHandler returns extended information for a trip, including its schedule,
 // real-time status, and optionally the full stop time sequence.
 func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
-	reqLogger := logging.ForComponent(r.Context(), "http_server")
-	agencyID, tripID, ok := api.extractAndValidateAgencyCodeID(w, r)
+	query, ok := api.parseTripDetails(w, r)
 	if !ok {
 		return
 	}
+	trip, references, err := api.TripDetails.ForTrip(r.Context(), query)
+	if err != nil {
+		api.lookupErrorResponse(w, r, err)
+		return
+	}
+	api.sendResponse(w, r, models.NewEntryResponse(trip, *references, api.Clock))
+}
 
-	// Share database reads and block snapshots across service-date and status lookups.
-	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
-	defaults := TripParamDefaults{IncludeTrip: true, IncludeSchedule: true}
+// parseTripDetails reads the request, or sends the error response and reports
+// false.
+func (api *RestAPI) parseTripDetails(w http.ResponseWriter, r *http.Request) (tripdetails.TripQuery, bool) {
+	agencyID, tripID, ok := api.extractAndValidateAgencyCodeID(w, r)
+	if !ok {
+		return tripdetails.TripQuery{}, false
+	}
+	params := r.URL.Query()
+	query := tripdetails.TripQuery{AgencyID: agencyID, TripID: tripID, VehicleID: params.Get("vehicleId")}
 
-	// Format errors do not need the agency timezone. Catch them before GetTrip so
-	// an unknown ID still returns a field error instead of 404. Localized parse
-	// stays after the lookup, where loc is available.
-	_, fieldErrors := api.parseTripParams(r, defaults)
-	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
+	fieldErrors := make(map[string][]string)
+	if query.ServiceDate, ok = utils.ParseRequestTime(params.Get("serviceDate"), serviceDateLayout); !ok {
+		fieldErrors["serviceDate"] = []string{errInvalidServiceDate}
+	}
+	if query.Time, ok = utils.ParseRequestTime(params.Get("time"), tripTimeLayout); !ok {
+		fieldErrors["time"] = []string{errInvalidTime}
+	}
+	query.Include.Trip, fieldErrors = utils.ParseBoolParam(params, "includeTrip", true, fieldErrors)
+	query.Include.Schedule, fieldErrors = utils.ParseBoolParam(params, "includeSchedule", true, fieldErrors)
+	query.Include.Status, fieldErrors = utils.ParseBoolParam(params, "includeStatus", true, fieldErrors)
+	query.Include.References, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
-		return
+		return tripdetails.TripQuery{}, false
 	}
-
-	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
-	if err != nil {
-		api.dbErrorResponse(w, r, err)
-		return
-	}
-
-	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, trip.RouteID)
-	if err != nil {
-		api.serverErrorResponse(w, r, err)
-		return
-	}
-	if route.AgencyID != agencyID {
-		api.sendNotFound(w, r)
-		return
-	}
-
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
-	if err != nil {
-		api.serverErrorResponse(w, r, err)
-		return
-	}
-
-	loc, err := loadAgencyLocation(agency.ID, agency.Timezone)
-	if err != nil {
-		api.serverErrorResponse(w, r, err)
-		return
-	}
-
-	// Parse query params with the agency's timezone so that serviceDate and time
-	// are localized at parse time, preventing UTC date-extraction bugs.
-	params, fieldErrors := api.parseTripParams(r, defaults, loc)
-	if len(fieldErrors) > 0 {
-		api.validationErrorResponse(w, r, fieldErrors)
-		return
-	}
-
-	currentTime := api.resolveTripQueryTime(params.Time, loc)
-
-	var date servicedate.Date
-	switch {
-	case params.ServiceDate != nil:
-		date = servicedate.FromInstant(*params.ServiceDate, loc)
-	case params.VehicleID != "":
-		date = api.tripUpdateVehicleServiceDate(ctx, trip.ID, currentTime, loc)
-	default:
-		date, err = api.runningServiceDateForTrip(ctx, trip, currentTime, loc)
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
-	}
-	serviceDate := date.Midnight(loc)
-	serviceStart := date.Start(loc)
-
-	// When serviceDate is explicitly provided, validate that the trip operates on
-	// that date. Per the wiki spec: "serviceDate is provided but no
-	// block instance exists for that service date → HTTP 404".
-	if params.ServiceDate != nil {
-		serviceActive, svcErr := api.serviceActiveOn(ctx, trip.ServiceID, date)
-		if svcErr != nil {
-			api.serverErrorResponse(w, r, svcErr)
-			return
-		}
-		if !serviceActive {
-			api.sendNotFound(w, r)
-			return
-		}
-	}
-
-	var vehicle *gtfs.Vehicle
-	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
-		if vehicle == nil {
-			api.sendNotFound(w, r)
-			return
-		}
-	}
-
-	// Fetch the trip's frequency rows once and share them with the status builder.
-	freqRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
-	if err != nil {
-		api.serverErrorResponse(w, r, err)
-		return
-	}
-
-	var schedule *models.Schedule
-	var status *models.TripStatus
-	var statusExtras *tripStatusExtras
-	statusFreqMap := map[string][]gtfsdb.Frequency{trip.ID: freqRows}
-
-	if params.IncludeStatus {
-		if vehicle == nil {
-			vehicle = api.vehicleForTrip(ctx, trip.ID, serviceDate)
-		}
-		var statusErr error
-		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, statusFreqMap)
-		if statusErr != nil {
-			api.serverErrorResponse(w, r, statusErr)
-			return
-		}
-
-		// Without a tracking record Java still reports where the schedule puts
-		// the trip (AbstractBlockLocationServiceImpl.getBlockLocation); it has no
-		// status only when the schedule places it nowhere. So drop the untracked
-		// placeholder only when the trip is not scheduled to be running.
-		if status != nil && status.IsUntracked() {
-			// The serviceDate check above already returned 404 unless the
-			// trip's service runs that day.
-			serviceConfirmed := params.ServiceDate != nil
-			scheduled, schedErr := api.tripScheduledToRunAt(ctx, trip, freqRows, date, currentTime.Sub(serviceStart), serviceConfirmed)
-			if schedErr != nil {
-				api.serverErrorResponse(w, r, schedErr)
-				return
-			}
-			if !scheduled {
-				status = nil
-			}
-		}
-		if status != nil {
-			startTripStatusAtServiceStart(status, statusFreqMap, trip.ID, serviceStart, currentTime)
-		}
-	}
-
-	if params.IncludeSchedule {
-		schedule, err = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
-		if err != nil {
-			reqLogger.Warn("BuildTripSchedule failed",
-				"trip_id", trip.ID,
-				"error", err.Error())
-			schedule = nil
-		}
-	}
-
-	// trip is looked up by tripID and BuildTripStatus was given trip.ID, so when
-	// the status was built its situations are this trip's and are reused here.
-	situationsIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
-
-	var frequency *models.Frequency
-	if len(freqRows) > 0 {
-		// TripDetails has one frequency field; take the window-matched row.
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
-		frequency = &converted
-	}
-
-	tripDetails := &models.TripDetails{
-		TripID:       utils.FormCombinedID(agencyID, trip.ID),
-		ServiceDate:  models.NewModelTime(serviceStart),
-		Schedule:     schedule,
-		Frequency:    frequency,
-		SituationIDs: situationsIDs,
-	}
-
-	if status != nil {
-		tripDetails.Status = status
-	}
-
-	references := models.NewEmptyReferences()
-
-	if includeReferences {
-		refs := api.newReferences()
-		refs.AddAgency(agencyID)
-		if params.IncludeTrip {
-			refs.AddTrip(trip.ID)
-		}
-		var stopTimes []models.StopTime
-		if schedule != nil {
-			stopTimes = schedule.StopTimes
-		}
-		addMentioned(refs, status, stopTimes, scheduleLinkedTripIDs(schedule)...)
-		if references, err = refs.Build(ctx); err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
-		references.Situations = situationRefs
-	}
-
-	response := models.NewEntryResponse(tripDetails, *references, api.Clock)
-	api.sendResponse(w, r, response)
+	return query, true
 }
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.

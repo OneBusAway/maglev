@@ -5,10 +5,12 @@ import (
 
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/reference"
+	"maglev.onebusaway.org/internal/tripdetails"
 )
 
 type RestAPI struct {
 	*app.Application
+	TripDetails *tripdetails.Finder
 	rateLimiter *RateLimitMiddleware
 }
 
@@ -16,6 +18,7 @@ type RestAPI struct {
 func NewRestAPI(app *app.Application) *RestAPI {
 	return &RestAPI{
 		Application: app,
+		TripDetails: tripdetails.NewFinder(app.GtfsManager, app.DirectionCalculator, app.Clock),
 		rateLimiter: NewRateLimitMiddleware(app.Config.RateLimit, time.Second, app.Config.ExemptApiKeys, app.Clock),
 	}
 }
