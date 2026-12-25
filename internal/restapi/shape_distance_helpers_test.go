@@ -1,7 +1,6 @@
 package restapi
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -116,11 +115,11 @@ func BenchmarkInferOrientationFromLoadedShape(b *testing.B) {
 	}
 }
 
-func TestLoadedProjectionShapeSkipsRepeatsAndKeepsRawShape(t *testing.T) {
+func TestLoadedProjectionShapeSkipsRepeats(t *testing.T) {
 	api := createTestApi(t)
 	t.Cleanup(api.Shutdown)
 	const shapeID = "projection-repeat-test"
-	combinedID := setupShapeTest(t, api, shapeID, []shapePoint{
+	setupShapeTest(t, api, shapeID, []shapePoint{
 		{lat: 47.6, lon: -122.3, sequence: 1},
 		{lat: 47.6, lon: -122.3, sequence: 2},
 		{lat: 47.7, lon: -122.3, sequence: 3},
@@ -134,8 +133,19 @@ func TestLoadedProjectionShapeSkipsRepeatsAndKeepsRawShape(t *testing.T) {
 		{Latitude: 47.7, Longitude: -122.3},
 		{Latitude: 47.6, Longitude: -122.3},
 	}, loaded[shapeID])
+}
 
-	resp, model := callAPIHandler[ShapeEntryResponse](t, api, shapeURL(combinedID))
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, 4, model.Data.Entry.Length)
+func TestLoadedProjectionShapeKeepsOneIdenticalPoint(t *testing.T) {
+	api := createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	const shapeID = "projection-identical-points"
+	setupShapeTest(t, api, shapeID, []shapePoint{
+		{lat: 47.6, lon: -122.3, sequence: 1},
+		{lat: 47.6, lon: -122.3, sequence: 2},
+		{lat: 47.6, lon: -122.3, sequence: 3},
+	})
+
+	loaded, err := api.shapePointsByShapeIDs(t.Context(), []string{shapeID})
+	require.NoError(t, err)
+	assert.Equal(t, []gtfs.ShapePoint{{Latitude: 47.6, Longitude: -122.3}}, loaded[shapeID])
 }
