@@ -2254,37 +2254,27 @@ func TestRepeatedVisitsUseEarlierEquivalentPass(t *testing.T) {
 
 func TestPositionAndOrientationAtDistance_DuplicatePoints(t *testing.T) {
 	tests := []struct {
-		name                string
-		dis                 float64
-		shape               []gtfs.ShapePoint
-		expected            float64
-		cumulativeDistances []float64
+		name     string
+		dis      float64
+		shape    []gtfsdb.GetShapePointsByTripIDRow
+		expected float64
 	}{
 		{
 			name: "Duplicates and non duplicates",
 			dis:  0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 41.0, Longitude: -122.0},
-			},
-			cumulativeDistances: []float64{
-				0,
-				0,
-				100,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 41.0, Lon: -122.0},
 			},
 			expected: 90.0,
 		},
 		{
 			name: "Duplicates only",
 			dis:  0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 40.0, Longitude: -122.0},
-			},
-			cumulativeDistances: []float64{
-				0,
-				0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
 			},
 			expected: -1,
 		},
@@ -2292,7 +2282,8 @@ func TestPositionAndOrientationAtDistance_DuplicatePoints(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, got := positionAndOrientationAtDistance(tc.shape, tc.cumulativeDistances, tc.dis)
+			shape := shapeRowsToPoints(tc.shape)
+			_, got := positionAndOrientationAtDistance(shape, preCalculateCumulativeDistances(shape), tc.dis)
 			assert.InDelta(t, tc.expected, got, 1e-6)
 		})
 	}

@@ -684,7 +684,8 @@ func (api *RestAPI) shapePointsForTrips(ctx context.Context, trips []gtfsdb.Trip
 	return api.shapePointsByShapeIDs(ctx, shapeIDs)
 }
 
-// shapePointsByShapeIDs returns the points of each shape, keyed by shape ID.
+// shapePointsByShapeIDs loads geometry for projection, keyed by shape ID.
+// Consecutive duplicate points are skipped before measuring or projecting.
 // A shape with no points is absent.
 func (api *RestAPI) shapePointsByShapeIDs(ctx context.Context, shapeIDs []string) (map[string][]gtfs.ShapePoint, error) {
 	byID := make(map[string][]gtfs.ShapePoint, len(shapeIDs))
@@ -697,10 +698,7 @@ func (api *RestAPI) shapePointsByShapeIDs(ctx context.Context, shapeIDs []string
 		return nil, err
 	}
 	for _, point := range shapePoints {
-		byID[point.ShapeID] = append(byID[point.ShapeID], gtfs.ShapePoint{
-			Latitude:  point.Lat,
-			Longitude: point.Lon,
-		})
+		byID[point.ShapeID] = appendDistinctShapePoint(byID[point.ShapeID], point.Lat, point.Lon)
 	}
 	return byID, nil
 }

@@ -2764,17 +2764,17 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 	tests := []struct {
 		name     string
 		lat, lon float64
-		shape    []gtfs.ShapePoint
+		shape    []gtfsdb.GetShapePointsByTripIDRow
 		expected float64
 	}{
 		{
 			name: "Duplicates and non duplicates",
 			lat:  40.0,
 			lon:  -122.0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 41.0, Longitude: -122.0},
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 41.0, Lon: -122.0},
 			},
 			expected: 90.0,
 		},
@@ -2782,9 +2782,9 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 			name: "Duplicates only",
 			lat:  40.0,
 			lon:  -122.0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 40.0, Longitude: -122.0},
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
 			},
 			expected: -1,
 		},
@@ -2792,8 +2792,8 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 			name: "Single point",
 			lat:  40.0,
 			lon:  -122.0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
 			},
 			expected: -1,
 		},
@@ -2801,7 +2801,7 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := inferOrientationFromShape(tc.lat, tc.lon, tc.shape)
+			got := inferOrientationFromShape(tc.lat, tc.lon, shapeRowsToPoints(tc.shape))
 			assert.InDelta(t, tc.expected, got, 1e-6)
 		})
 	}
