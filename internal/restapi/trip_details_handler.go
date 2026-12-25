@@ -268,7 +268,11 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
+		vehicle, err = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
+		if err != nil {
+			api.dbErrorResponse(w, r, err)
+			return
+		}
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -289,7 +293,11 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	if params.IncludeStatus {
 		if vehicle == nil {
-			vehicle = api.vehicleForTrip(ctx, trip.ID, serviceDate)
+			vehicle, err = api.vehicleForTrip(ctx, trip.ID, serviceDate)
+			if err != nil {
+				api.dbErrorResponse(w, r, err)
+				return
+			}
 		}
 		var statusErr error
 		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, statusFreqMap)
