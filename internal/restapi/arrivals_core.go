@@ -86,9 +86,9 @@ type activeStopTime struct {
 // reference into acc.
 //
 // Callers are responsible for installing a request-scoped snapshot cache
-// (WithSnapshotCache) before the first call — BuildTripStatus is invoked once
-// per arrival row, and across a wide window or many stops the uncached compute
-// chain dominates the request.
+// (WithSnapshotCache) before the first call: the status of every trip run needs
+// its block's snapshot, and across a wide window or many stops the uncached
+// compute chain dominates the request.
 func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, acc *arrivalsAccumulator) (stopArrivalsResult, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 	stopID := utils.FormCombinedID(in.AgencyID, in.StopCode)
@@ -106,6 +106,7 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 		return result, err
 	}
 	lookups := batchedArrivalLookups{routes: routes, trips: trips, tripStops: tripStops, frequencies: frequencies}
+	runs := tripRuns{}
 
 	for _, ast := range allActiveStopTimes {
 		if ctx.Err() != nil {
@@ -142,16 +143,17 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
-		if arrival == nil {
+		row.run = api.tripRunFor(ctx, runs, row)
+		if row.run.canceled {
 			continue
 		}
+		arrival := api.buildScheduledArrival(ctx, row)
 
 		rCopy := route
 		acc.routes[route.ID] = &rCopy
 		tCopy := trip
 		acc.trips[trip.ID] = &tCopy
-		extras := api.attachTripStatus(ctx, arrival, &statusPendingArrival{input: row, vehicle: vehicle}, acc)
+		extras := api.attachTripStatus(ctx, arrival, row, acc)
 		api.applyTripStatusPrediction(ctx, arrival, arrival.TripStatus, extras, row, acc.deviationSamples)
 
 		result.Arrivals = append(result.Arrivals, *arrival)
@@ -474,12 +476,54 @@ type multiStopArrivalsResult struct {
 }
 
 // statusPendingArrival carries the data needed to finish trip status after
-// maxCount, including any record already read for a block prediction.
+// maxCount.
 type statusPendingArrival struct {
-	arrival  models.ArrivalAndDeparture
-	input    arrivalInput
+	arrival models.ArrivalAndDeparture
+	input   arrivalInput
+}
+
+// tripRun is one trip on one service date in one timezone. Every arrival of the
+// run, at any stop, shares its vehicle and trip status, so they are resolved
+// once here. The timezone is that of the stop's agency, so one trip can have a
+// run in each of two timezones.
+type tripRun struct {
 	vehicle  *gtfs.Vehicle
+	canceled bool
+	// prepared is set by prepareRunStatus.
 	prepared *preparedTripStatus
+	// status and extras are set by completeRunStatus, after which extras is
+	// never nil. Arrivals share both, so never change them for one arrival.
+	status *models.TripStatus
+	extras *tripStatusExtras
+}
+
+type tripRunKey struct {
+	tripID      string
+	serviceDate servicedate.Date
+	location    *time.Location
+}
+
+// tripRuns holds the runs one batch of arrival rows has reached.
+type tripRuns map[tripRunKey]*tripRun
+
+// tripRunFor returns the run row belongs to, resolving its vehicle and
+// cancellation when row is the first of the run.
+func (api *RestAPI) tripRunFor(ctx context.Context, runs tripRuns, row arrivalInput) *tripRun {
+	key := tripRunKey{tripID: row.stopTime.TripID, serviceDate: row.serviceDate, location: row.location}
+	if run, ok := runs[key]; ok {
+		return run
+	}
+	serviceMidnight := row.serviceDate.Midnight(row.location)
+	// One run's failed lookup leaves its rows without a vehicle rather than
+	// failing the whole list, as completeRunStatus does for its status.
+	vehicle, err := api.vehicleForTrip(ctx, key.tripID, serviceMidnight)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", key.tripID),
+			"vehicle lookup failed for arrival", err)
+	}
+	run := &tripRun{vehicle: vehicle, canceled: api.arrivalCanceled(ctx, key.tripID, vehicle, serviceMidnight)}
+	runs[key] = run
+	return run
 }
 
 // arrivalsForStops computes arrivals for every stop in the input with one
@@ -548,21 +592,33 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 			continue
 		}
 		// Without a vehicle, only the trip's own update can supply a deviation.
-		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
+		run := pending.input.run
+		if run.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
 			continue
 		}
-		prepared := api.prepareArrivalTripStatus(ctx, pending)
-		pending.prepared = prepared
+		if run.prepared == nil {
+			api.prepareRunStatus(ctx, pending.input)
+			api.addPredictionSnapshot(ctx, run.prepared)
+		}
+		prepared := run.prepared
 		if !prepared.extras.deviationResolved {
 			continue
-		}
-		stopTimes, _ := api.statusStopTimes(ctx, prepared.input.dbTripID) // logs its own failure
-		if len(stopTimes) > 0 {
-			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
 		}
 		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
 	}
 	return nil
+}
+
+// addPredictionSnapshot positions the block for the deviation fallback, which
+// runs before the status is complete.
+func (api *RestAPI) addPredictionSnapshot(ctx context.Context, prepared *preparedTripStatus) {
+	if !prepared.extras.deviationResolved {
+		return
+	}
+	stopTimes, _ := api.statusStopTimes(ctx, prepared.input.dbTripID) // logs its own failure
+	if len(stopTimes) > 0 {
+		prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
+	}
 }
 
 // finishArrivalTripStatus fills trip status on arrivals that survived maxCount.
@@ -574,7 +630,7 @@ func (api *RestAPI) finishArrivalTripStatus(ctx context.Context, arrivals []mode
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		api.attachTripStatus(ctx, &arrivals[i], &pending[i], acc)
+		api.attachTripStatus(ctx, &arrivals[i], pending[i].input, acc)
 	}
 	return nil
 }
@@ -776,6 +832,7 @@ func (api *RestAPI) activeServicesForDate(ctx context.Context, serviceDateStr st
 func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batchedActiveStopTime, in multiStopArrivalsInput, acc *arrivalsAccumulator, lookups batchedArrivalLookups) ([]statusPendingArrival, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 	arrivals := make([]statusPendingArrival, 0, len(allActive))
+	runs := tripRuns{}
 
 	for _, b := range allActive {
 		if ctx.Err() != nil {
@@ -809,10 +866,11 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
-		if arrival == nil {
+		row.run = api.tripRunFor(ctx, runs, row)
+		if row.run.canceled {
 			continue
 		}
+		arrival := api.buildScheduledArrival(ctx, row)
 
 		rCopy := route
 		acc.routes[route.ID] = &rCopy
@@ -821,7 +879,6 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 		arrivals = append(arrivals, statusPendingArrival{
 			arrival: *arrival,
 			input:   row,
-			vehicle: vehicle,
 		})
 	}
 	return arrivals, nil
@@ -1090,38 +1147,27 @@ type arrivalInput struct {
 	totalStopsInTrip int
 	stopPosition     int
 	freqMap          map[string][]gtfsdb.Frequency
+	run              *tripRun
 }
 
 // buildScheduledArrival fills the schedule, prediction and vehicle fields an
 // arrival needs in order to be sorted and trimmed. Trip status stays empty, for
-// attachTripStatus to fill. The vehicle is returned so attachTripStatus does not
-// look it up again.
+// attachTripStatus to fill.
 //
-// A canceled trip's arrival is nil: Java hides it by default (hideCanceledTrips,
-// ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
-func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
+// Callers skip a canceled run: Java hides its arrivals by default
+// (hideCanceledTrips, ArrivalsAndDeparturesBeanServiceImpl.java:267), as the
+// wiki's SD-03 adopts.
+func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput) *models.ArrivalAndDeparture {
 	st := in.stopTime
 	route := in.route
+	vehicle := in.run.vehicle
 	serviceStart := in.serviceDate.Start(in.location)
 
 	scheduledArrivalTime := serviceStart.Add(time.Duration(st.ArrivalTime))
 	scheduledDepartureTime := serviceStart.Add(time.Duration(st.DepartureTime))
 
-	// Get vehicle if available. The response's top-level `vehicleId`
-	// is the combined {agencyId}_{vehicleId} form per spec, matching
-	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
-	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
-	// unchanged; the combined form is an output-only concern.
-	// One row's failed lookup leaves that row without a vehicle rather than
-	// failing the whole list, as tripStatusForArrival does for its status.
-	vehicle, err := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
-	if err != nil {
-		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", st.TripID),
-			"vehicle lookup failed for arrival", err)
-	}
-	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
-		return nil, nil
-	}
+	// The response's top-level vehicleId is the combined
+	// {agencyId}_{vehicleId} form per spec, matching tripStatus.vehicleId.
 	vehicleID := api.combinedVehicleID(ctx, vehicle, route.AgencyID, st.TripID)
 
 	// The raw feed stop_sequence, not in.stopPosition: GTFS-RT
@@ -1175,14 +1221,18 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 
 	applyFrequency(arrival, in.freqMap[st.TripID], serviceStart, in.queryTime)
 
-	return arrival, vehicle
+	return arrival
 }
 
 // attachTripStatus fills the block-derived fields buildScheduledArrival left
 // empty. Trip-scoped situations come from BuildTripStatus; route+stop and
 // trip+stop alerts are merged on here for this arrival's stop.
-func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.ArrivalAndDeparture, pending *statusPendingArrival, acc *arrivalsAccumulator) *tripStatusExtras {
-	tripStatus, statusExtras, distanceFromStop, numberOfStopsAway := api.tripStatusForArrival(ctx, pending, acc)
+func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.ArrivalAndDeparture, in arrivalInput, acc *arrivalsAccumulator) *tripStatusExtras {
+	if in.run.extras == nil {
+		api.completeRunStatus(ctx, in, acc)
+	}
+	tripStatus, statusExtras := in.run.status, in.run.extras
+	distanceFromStop, numberOfStopsAway := stopMetrics(in)
 
 	arrival.TripStatus = tripStatus
 	if tripStatus != nil {
@@ -1199,7 +1249,6 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 	// BuildTripStatus already stored. addRefs feeds references.situations only;
 	// the stop entry list is built from a separate collector (stop + serving
 	// routes), matching arrivals-and-departures-for-location.
-	in := pending.input
 	merged := api.appendStopScopedSituationRefs(statusExtras.situations, in.stopTime.TripID, in.route.ID, in.stopCode)
 	arrival.SituationIDs = acc.situations.addRefs(merged)
 	return statusExtras
@@ -1276,64 +1325,52 @@ func (api *RestAPI) combinedVehicleID(ctx context.Context, vehicle *gtfs.Vehicle
 	return responseVehicleID(agencyID, vehicle)
 }
 
-func (api *RestAPI) prepareArrivalTripStatus(ctx context.Context, pending *statusPendingArrival) *preparedTripStatus {
-	in := pending.input
-	return api.prepareTripStatus(ctx, tripStatusInput{
+// prepareRunStatus resolves the vehicle record and deviation of in's run.
+func (api *RestAPI) prepareRunStatus(ctx context.Context, in arrivalInput) {
+	in.run.prepared = api.prepareTripStatus(ctx, tripStatusInput{
 		agencyID:    in.route.AgencyID,
 		tripID:      in.stopTime.TripID,
-		vehicle:     pending.vehicle,
+		vehicle:     in.run.vehicle,
 		serviceDate: in.serviceDate.Midnight(in.location),
 		currentTime: in.queryTime,
 	}, in.freqMap)
 }
 
-// tripStatusForArrival builds the trip status attached to every arrival, along
-// with the per-stop block metrics and the extras resolved alongside it. The
-// returned extras is never nil.
+// completeRunStatus builds the trip status every arrival of in's run reports.
 //
-// Java attaches a BlockLocation — real-time or scheduled — to every arrival, so
+// Java attaches a BlockLocation, real-time or scheduled, to every arrival, so
 // a status is expected here rather than being an optional extra.
-func (api *RestAPI) tripStatusForArrival(
-	ctx context.Context,
-	pending *statusPendingArrival,
-	acc *arrivalsAccumulator,
-) (status *models.TripStatus, extras *tripStatusExtras, distanceFromStop float64, numberOfStopsAway int) {
-	reqLogger := logging.ForComponent(ctx, "http_server")
-	in := pending.input
-	st := in.stopTime
-
-	prepared := pending.prepared
-	if prepared == nil {
-		prepared = api.prepareArrivalTripStatus(ctx, pending)
+func (api *RestAPI) completeRunStatus(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) {
+	run, tripID := in.run, in.stopTime.TripID
+	if run.prepared == nil {
+		api.prepareRunStatus(ctx, in)
 	}
-	status, extras, err := api.completeTripStatus(ctx, prepared)
+	var err error
+	run.status, run.extras, err = api.completeTripStatus(ctx, run.prepared)
 	if err != nil {
-		reqLogger.Warn("BuildTripStatus failed for arrival",
-			"tripID", st.TripID, "error", err)
+		logging.ForComponent(ctx, "http_server").Warn("BuildTripStatus failed for arrival",
+			"tripID", tripID, "error", err)
 	}
-	if extras == nil {
-		extras = &tripStatusExtras{}
+	if run.extras == nil {
+		run.extras = &tripStatusExtras{}
 	}
-	if status == nil {
-		return nil, extras, 0, 0
+	if run.status == nil {
+		return
 	}
-	startTripStatusAtServiceStart(status, in.freqMap, st.TripID, in.serviceDate.Start(in.location), in.queryTime)
+	startTripStatusAtServiceStart(run.status, in.freqMap, tripID, in.serviceDate.Start(in.location), in.queryTime)
+	api.recordTripStatusReferences(ctx, run.status, in.route.AgencyID, tripID, acc)
+}
 
-	api.recordTripStatusReferences(ctx, status, in.route.AgencyID, st.TripID, acc)
-
-	// Reuse the snapshot BuildTripStatus already computed for this trip.
-	// BuildTripStatus applies the same schedule-deviation shift internally,
-	// so recomputing here just to run metricsForStop was doubling every
-	// per-arrival snapshot cost — a real problem on the plural handler
-	// where minutesBefore/minutesAfter can be 24h in each direction.
-	if extras.snapshot != nil {
-		if d, n, ok := extras.snapshot.metricsForStop(st.TripID, int(st.StopSequence)); ok {
-			distanceFromStop = d
-			numberOfStopsAway = n
-		}
+// stopMetrics reads in's stop from the block snapshot its run's status built.
+func stopMetrics(in arrivalInput) (distanceFromStop float64, numberOfStopsAway int) {
+	if in.run.status == nil || in.run.extras.snapshot == nil {
+		return 0, 0
 	}
-
-	return status, extras, distanceFromStop, numberOfStopsAway
+	distance, stopsAway, ok := in.run.extras.snapshot.metricsForStop(in.stopTime.TripID, int(in.stopTime.StopSequence))
+	if !ok {
+		return 0, 0
+	}
+	return distance, stopsAway
 }
 
 // extractBareEntityID strips the agency prefix used to produce the ID.
