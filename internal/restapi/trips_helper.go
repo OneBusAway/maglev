@@ -664,7 +664,7 @@ func applySnapshotPosition(status *models.TripStatus, snap *scheduledBlockSnapsh
 func (api *RestAPI) frequencyForEntry(ctx context.Context, freqMap map[string][]gtfsdb.Frequency, tripID string, serviceDate, currentTime time.Time) (*models.Frequency, error) {
 	freqs, ok := freqMap[tripID]
 	if !ok {
-		rows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+		rows, err := api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrip(ctx, tripID)
 		if err != nil {
 			return nil, err
 		}
@@ -696,6 +696,16 @@ func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveT
 		}
 	}
 	return &freqs[0]
+}
+
+// frequencyFromServiceStart returns the row whose window contains queryTime,
+// measured from serviceStart, or nil when there are no rows.
+func frequencyFromServiceStart(freqs []gtfsdb.Frequency, serviceStart, queryTime time.Time) *models.Frequency {
+	if len(freqs) == 0 {
+		return nil
+	}
+	converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqs, serviceStart, queryTime), serviceStart)
+	return &converted
 }
 
 // fetchFrequenciesForTrips batch-fetches frequency rows for tripIDs, batching
@@ -740,20 +750,20 @@ func (api *RestAPI) tripScheduleRowsFor(ctx context.Context, tripID string, extr
 
 // scheduleFromStatusRows builds trip's schedule from the rows its status read when
 // they are available. extras is nil when the caller skipped the status.
-func (api *RestAPI) scheduleFromStatusRows(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, extras *tripStatusExtras, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
+func (api *RestAPI) scheduleFromStatusRows(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, extras *tripStatusExtras, frequency *models.Frequency, loc *time.Location) (*models.Schedule, error) {
 	rows, err := api.tripScheduleRowsFor(ctx, trip.ID, extras)
 	if err != nil {
 		return nil, err
 	}
-	return api.BuildTripSchedule(ctx, agencyID, serviceDate, trip, rows, loc, currentTime)
+	return api.BuildTripSchedule(ctx, agencyID, serviceDate, trip, rows, frequency, loc)
 }
 
 // BuildTripSchedule returns the trip's schedule (stop times, block
-// neighbors, frequency) resolved around serviceDate in the agency's timezone.
+// neighbors, frequency), naming loc as its timezone.
 // rows are the trip's own stop times and shape: see tripScheduleRowsFor.
-// Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
-// service-day start, not local midnight.
-func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, rows *tripScheduleRows, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
+// frequency is the trip's frequency, or nil when it has none: see
+// frequencyFromServiceStart.
+func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, rows *tripScheduleRows, frequency *models.Frequency, loc *time.Location) (*models.Schedule, error) {
 	stopTimes := rows.stopTimes
 	var shapePoints []gtfs.ShapePoint
 	if len(rows.shapeRows) > 0 {
@@ -783,22 +793,10 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 
 	stopTimesVals := api.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
 
-	// Populate frequency data for the schedule sub-object.
-	var scheduleFrequency *models.Frequency
-	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, trip.ID)
-	if freqErr != nil {
-		return nil, freqErr
-	}
-	if len(freqRows) > 0 {
-		serviceStart := servicedate.Of(serviceDate).Start(loc)
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
-		scheduleFrequency = &converted
-	}
-
 	return &models.Schedule{
 		StopTimes:      stopTimesVals,
 		TimeZone:       loc.String(),
-		Frequency:      scheduleFrequency,
+		Frequency:      frequency,
 		NextTripID:     nextTripID,
 		PreviousTripID: previousTripID,
 	}, nil

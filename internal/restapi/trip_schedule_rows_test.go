@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/gtfs"
+	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -124,4 +128,65 @@ func TestTripDetailsScheduleIgnoresVehicleOnAnotherTrip(t *testing.T) {
 	require.NotNil(t, withoutStatus.Data.Entry.Schedule)
 	require.NotEmpty(t, withoutStatus.Data.Entry.Schedule.StopTimes)
 	assert.Equal(t, withoutStatus.Data.Entry.Schedule, withStatus.Data.Entry.Schedule)
+}
+
+// TestBuildTripSchedule_UsesTheGivenFrequency checks that the schedule reports
+// the caller's frequency, even for a trip whose own rows would give another.
+func TestBuildTripSchedule_UsesTheGivenFrequency(t *testing.T) {
+	api := createTestApiWithFrequencyData(t)
+	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(t.Context(), freqTripID)
+	require.NoError(t, err)
+	given := &models.Frequency{FrequencyWindow: models.FrequencyWindow{Headway: models.NewModelDuration(42 * time.Second)}}
+
+	for _, frequency := range []*models.Frequency{given, nil} {
+		schedule, err := api.BuildTripSchedule(t.Context(), freqAgencyID, frequencyFixtureClock, &trip, &tripScheduleRows{}, frequency, time.UTC)
+
+		require.NoError(t, err)
+		assert.Same(t, frequency, schedule.Frequency)
+	}
+}
+
+// TestSingleTripEndpointsReadFrequenciesOnce covers the endpoints that report
+// one frequency in the entry, its status and its schedule.
+func TestSingleTripEndpointsReadFrequenciesOnce(t *testing.T) {
+	api := createTestApiWithFrequencyData(t)
+	timestamp := frequencyFixtureClock
+	api.GtfsManager.MockAddVehicleWithOptions("freq-bus", freqTripID, freqRouteID, gtfs.MockVehicleOptions{Timestamp: &timestamp})
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+	counter := &namedQueryCountDB{DBTX: api.GtfsManager.GtfsDB.DB, query: "GetFrequenciesForTrip"}
+	original := api.GtfsManager.GtfsDB.Queries
+	t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = original })
+	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(counter)
+
+	for _, endpoint := range []string{
+		"/api/where/trip-details/" + utils.FormCombinedID(freqAgencyID, freqTripID),
+		"/api/where/trip-for-vehicle/" + utils.FormCombinedID(freqAgencyID, "freq-bus"),
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			counter.count = 0
+
+			resp, response := callAPIHandler[TripDetailsResponse](t, api, endpoint+".json?key=TEST&includeSchedule=true&includeStatus=true")
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			entry := response.Data.Entry
+			require.NotNil(t, entry.Frequency)
+			require.NotNil(t, entry.Schedule)
+			assert.Equal(t, entry.Frequency, entry.Schedule.Frequency)
+			assert.Equal(t, 1, counter.count)
+		})
+	}
+}
+
+// namedQueryCountDB counts runs of the sqlc :many query with the given name.
+type namedQueryCountDB struct {
+	gtfsdb.DBTX
+	query string
+	count int
+}
+
+func (db *namedQueryCountDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(query, "-- name: "+db.query+" :many") {
+		db.count++
+	}
+	return db.DBTX.QueryContext(ctx, query, args...)
 }

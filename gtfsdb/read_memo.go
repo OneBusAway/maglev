@@ -17,7 +17,6 @@ type readMemo struct {
 	tripsByBlockID    map[sql.NullString][]GetTripsByBlockIDRow
 	stopTimesByTripID map[string][]StopTime
 	shapePointsByTrip map[string][]GetShapePointsByTripIDRow
-	frequenciesByTrip map[string][]Frequency
 	blockTripSequence map[blockTripSequenceKey]int64
 }
 
@@ -43,7 +42,6 @@ func WithReadMemo(ctx context.Context) context.Context {
 		tripsByBlockID:    make(map[sql.NullString][]GetTripsByBlockIDRow),
 		stopTimesByTripID: make(map[string][]StopTime),
 		shapePointsByTrip: make(map[string][]GetShapePointsByTripIDRow),
-		frequenciesByTrip: make(map[string][]Frequency),
 		blockTripSequence: make(map[blockTripSequenceKey]int64),
 	})
 }
@@ -128,12 +126,6 @@ func (r MemoReader) GetStopTimesForTrip(ctx context.Context, tripID string) ([]S
 func (r MemoReader) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
 	return memoized(r.memo, func(m *readMemo) map[string][]GetShapePointsByTripIDRow { return m.shapePointsByTrip }, id,
 		func() ([]GetShapePointsByTripIDRow, error) { return clipped(r.queries.GetShapePointsByTripID(ctx, id)) })
-}
-
-// GetFrequenciesForTrip is Queries.GetFrequenciesForTrip, memoized.
-func (r MemoReader) GetFrequenciesForTrip(ctx context.Context, tripID string) ([]Frequency, error) {
-	return memoized(r.memo, func(m *readMemo) map[string][]Frequency { return m.frequenciesByTrip }, tripID,
-		func() ([]Frequency, error) { return clipped(r.queries.GetFrequenciesForTrip(ctx, tripID)) })
 }
 
 // GetBlockTripSequence is Queries.GetBlockTripSequence, memoized by trip ID,

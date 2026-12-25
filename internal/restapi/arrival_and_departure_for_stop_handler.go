@@ -140,8 +140,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 
 	// The vehicle lookup, cancellation check, predictions and status each build
 	// the same block trip list and snapshot, so they share one request cache.
-	// The read memo fetches the trip, route, stop-time and frequency rows they
-	// look up once.
+	// The read memo fetches the trip, route and stop-time rows they look up once.
 	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
@@ -338,7 +337,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	// Fetch the trip's frequency rows once and share them with BuildTripStatus.
-	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrip(ctx, tripID)
 	if freqErr != nil {
 		api.serverErrorResponse(w, r, freqErr)
 		return

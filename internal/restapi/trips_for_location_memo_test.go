@@ -81,7 +81,5 @@ func TestTripsForLocationLeavesMemoizedRowsUnchanged(t *testing.T) {
 		serviceDate := time.UnixMilli(entry.ServiceDate).In(agencyLocation).Format("20060102")
 		trips = append(trips, memoTrip{tripID: tripID, serviceDate: serviceDate})
 	}
-	// Trip status reads each trip's rows through the memo, but frequencies for
-	// every trip come from one batch query.
-	assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{frequenciesBatched: true})
+	assertMemoMatchesFresh(t, ctx, counter, direct, trips)
 }
