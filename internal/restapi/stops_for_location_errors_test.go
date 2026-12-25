@@ -17,21 +17,29 @@ import (
 	"maglev.onebusaway.org/internal/models"
 )
 
-// stopSearchFailureDB fails matching lookups, up to maxFailures times when
-// maxFailures is positive, so unrelated queries (and later days) can still
-// succeed. Each test uses its own fixture database.
+// stopSearchFailureDB fails matching lookups. The first skipMatches matching
+// queries pass through, and up to maxFailures matching queries fail (all when
+// maxFailures is 0), so tests can target a specific service-day query. Each
+// test uses its own fixture database.
 type stopSearchFailureDB struct {
 	gtfsdb.DBTX
 	queryMatch  string
 	failWith    error
+	skipMatches int
 	maxFailures int
+	matches     int
 	failures    int
+	failedArgs  []any
 }
 
 func (db *stopSearchFailureDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(query, db.queryMatch) && (db.maxFailures == 0 || db.failures < db.maxFailures) {
-		db.failures++
-		return nil, db.failWith
+	if strings.Contains(query, db.queryMatch) {
+		db.matches++
+		if db.matches > db.skipMatches && (db.maxFailures == 0 || db.failures < db.maxFailures) {
+			db.failures++
+			db.failedArgs = append([]any(nil), args...)
+			return nil, db.failWith
+		}
 	}
 	return db.DBTX.QueryContext(ctx, query, args...)
 }

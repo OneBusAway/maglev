@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,48 +25,62 @@ type stopTimesErrorEntry struct {
 // is skipped for database errors and still fails loud on a deadline.
 func TestArrivalsStopTimesQueryFailureIsNotAnEmpty200(t *testing.T) {
 	endpoints := []struct {
-		name       string
-		queryMatch string
-		endpoint   string
+		name           string
+		queryMatch     string
+		endpoint       string
+		windowStartArg int
 	}{
 		{
-			name:       "arrivals-and-departures-for-stop",
-			queryMatch: "-- name: GetStopTimesForStopInWindow :many",
+			name:           "arrivals-and-departures-for-stop",
+			queryMatch:     "-- name: GetStopTimesForStopInWindow :many",
+			windowStartArg: 1,
 			endpoint: arrivalsAndDeparturesURL(utils.FormCombinedID(loopAgencyID, loopStopHubID),
 				url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}}),
 		},
 		{
-			name:       "arrivals-and-departures-for-location",
-			queryMatch: "-- name: GetStopTimesForStopsInWindow :many",
+			name:           "arrivals-and-departures-for-location",
+			queryMatch:     "-- name: GetStopTimesForStopsInWindow :many",
+			windowStartArg: 0,
 			endpoint: arrivalsForLocationURL(loopFixtureCenter,
 				url.Values{"minutesBefore": {"60"}, "minutesAfter": {"240"}}),
 		},
 	}
 
+	windowStart, _ := arrivalCandidateWindow(loopFixtureClock, 60*time.Minute, 240*time.Minute)
+
 	scenarios := []struct {
 		name         string
 		err          error
+		skipMatches  int
 		maxFailures  int
+		failedDay    int
 		code         int
 		text         string
 		wantArrivals bool
 	}{
 		{
-			name: "day-0-database-error",
-			err:  errors.New("database is locked (SQLITE_BUSY)"),
-			code: http.StatusInternalServerError,
-			text: "internal server error",
+			name:        "day-0-database-error",
+			err:         errors.New("database is locked (SQLITE_BUSY)"),
+			skipMatches: 1,
+			maxFailures: 1,
+			failedDay:   0,
+			code:        http.StatusInternalServerError,
+			text:        "internal server error",
 		},
 		{
-			name: "day-0-deadline",
-			err:  context.DeadlineExceeded,
-			code: http.StatusGatewayTimeout,
-			text: "gateway timeout",
+			name:        "day-0-deadline",
+			err:         context.DeadlineExceeded,
+			skipMatches: 1,
+			maxFailures: 1,
+			failedDay:   0,
+			code:        http.StatusGatewayTimeout,
+			text:        "gateway timeout",
 		},
 		{
 			name:         "spillover-database-error",
 			err:          errors.New("database is locked (SQLITE_BUSY)"),
 			maxFailures:  1,
+			failedDay:    -1,
 			code:         http.StatusOK,
 			wantArrivals: true,
 		},
@@ -73,6 +88,7 @@ func TestArrivalsStopTimesQueryFailureIsNotAnEmpty200(t *testing.T) {
 			name:        "spillover-deadline",
 			err:         context.DeadlineExceeded,
 			maxFailures: 1,
+			failedDay:   -1,
 			code:        http.StatusGatewayTimeout,
 			text:        "gateway timeout",
 		},
@@ -94,17 +110,20 @@ func TestArrivalsStopTimesQueryFailureIsNotAnEmpty200(t *testing.T) {
 					DBTX:        api.GtfsManager.GtfsDB.DB,
 					queryMatch:  endpoint.queryMatch,
 					failWith:    scenario.err,
+					skipMatches: scenario.skipMatches,
 					maxFailures: scenario.maxFailures,
 				}
 				api.GtfsManager.GtfsDB.Queries = gtfsdb.New(failingDB)
 
 				resp, failed := callAPIHandler[EntryResponse[stopTimesErrorEntry]](t, api, endpoint.endpoint)
-				if scenario.maxFailures > 0 {
-					assert.Equal(t, scenario.maxFailures, failingDB.failures,
-						"only the first (day -1) spillover-day query must fail")
-				} else {
-					require.Positive(t, failingDB.failures, "the intended stop_times query must fail")
-				}
+				require.Equal(t, 1, failingDB.failures, "exactly the intended stop_times query must fail")
+				require.Greater(t, len(failingDB.failedArgs), endpoint.windowStartArg,
+					"the failed query must carry its window bounds")
+				serviceStart := loopFixtureServiceDate.AddDate(0, 0, scenario.failedDay)
+				assert.Equal(t, windowStart.Sub(serviceStart).Nanoseconds(),
+					failingDB.failedArgs[endpoint.windowStartArg],
+					"the injected failure must hit the %d service day", scenario.failedDay)
+
 				assert.Equal(t, scenario.code, resp.StatusCode)
 				assert.Equal(t, scenario.code, failed.Code)
 				if scenario.wantArrivals {
