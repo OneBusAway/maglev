@@ -672,6 +672,9 @@ func (api *RestAPI) getPredictedTimes(
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
 		return time.Time{}, time.Time{}, false, false
 	}
+	if !tripUpdateOnServiceDate(*realTimeTrip, serviceDate) {
+		return time.Time{}, time.Time{}, false, false
+	}
 	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, serviceDate)) {
 		return time.Time{}, time.Time{}, false, false
 	}
@@ -685,6 +688,7 @@ func (api *RestAPI) getPredictedTimes(
 	// stop_id alone can bind an update belonging to a different visit. Prefer
 	// the update whose stop_sequence matches the requested one, and fall back
 	// to stop_id for updates whose sequence doesn't name a visit to this stop.
+	// A skipped visit requires a matching sequence when the update supplies one.
 	var target, stopIDFallback *gtfs.StopTimeUpdate
 	var staticStops map[int64]string
 
@@ -702,6 +706,9 @@ func (api *RestAPI) getPredictedTimes(
 				target = stu
 			}
 		case matchesStop && stopIDFallback == nil:
+			if stu.StopSequence != nil && stu.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
+				continue
+			}
 			if seq != -1 && staticStops == nil {
 				staticStops = api.staticStopsForTrip(ctx, tripID)
 			}
@@ -727,7 +734,8 @@ func (api *RestAPI) getPredictedTimes(
 	}
 	if target != nil {
 		if target.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
-			return time.Time{}, time.Time{}, false, tripUpdateOnServiceDate(*realTimeTrip, serviceDate)
+			skipsVisit := realTimeTrip.ID.HasStartDate || api.undatedSkipMatchesServiceDate(ctx, *realTimeTrip, tripID, serviceDate)
+			return time.Time{}, time.Time{}, false, skipsVisit
 		}
 		foundTarget = true
 		if target.Arrival != nil {
@@ -805,6 +813,22 @@ func (api *RestAPI) getPredictedTimes(
 	predictedDeparture := scheduledDepartureTime.Add(*departureOffset)
 
 	return predictedArrival, predictedDeparture, true, false
+}
+
+// Resolve an undated skip to the trip's running service date, including trips
+// that continue past midnight, before removing a scheduled visit.
+func (api *RestAPI) undatedSkipMatchesServiceDate(ctx context.Context, update gtfs.Trip, tripID string, serviceDate time.Time) bool {
+	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	if err != nil {
+		return false
+	}
+	at := api.Clock.Now()
+	if update.Timestamp != nil {
+		at = *update.Timestamp
+	}
+	location := serviceDate.Location()
+	runningDate, err := api.runningServiceDateForTrip(ctx, trip, at, location)
+	return err == nil && runningDate.Midnight(location).Equal(serviceDate)
 }
 
 // findStopTimeForTripStop locates the stop_time row for stopCode within an

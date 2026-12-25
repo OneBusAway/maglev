@@ -46,12 +46,17 @@ func TestStopArrivalsOmitSkippedVisit(t *testing.T) {
 		{"matching sequence", serviceDay, proto.Uint32(20), nil, true},
 		{"different service date", "20261215", proto.Uint32(20), nil, false},
 		{"matching stop ID without sequence", serviceDay, nil, proto.String("b"), true},
+		{"matching visit without service date", "", proto.Uint32(20), nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			trip := &gtfsrt.TripDescriptor{TripId: proto.String("t")}
+			if tc.date != "" {
+				trip.StartDate = proto.String(tc.date)
+			}
 			wire, err := proto.Marshal(&gtfsrt.FeedMessage{
 				Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(uint64(now.Unix()))},
 				Entity: []*gtfsrt.FeedEntity{{Id: proto.String("trip-update"), TripUpdate: &gtfsrt.TripUpdate{
-					Trip:      &gtfsrt.TripDescriptor{TripId: proto.String("t"), StartDate: proto.String(tc.date)},
+					Trip:      trip,
 					Timestamp: proto.Uint64(uint64(now.Unix())),
 					StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{
 						{StopSequence: tc.sequence, StopId: tc.stopID, ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED.Enum()},
@@ -82,6 +87,10 @@ func TestStopArrivalsOmitSkippedVisit(t *testing.T) {
 		})
 	}
 
+	previous := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/Metro_b.json?key=TEST&tripId=Metro_t&serviceDate=%d", serviceDate.AddDate(0, 0, -1).UnixMilli())
+	previousResponse, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, previous)
+	assert.Equal(t, http.StatusOK, previousResponse.StatusCode, "undated update cannot hide yesterday's visit")
+
 	api.Clock = clock.NewMockClock(now.Add(6 * time.Minute))
 	_, expired := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, middle)
 	require.Len(t, expired.Data.Entry.ArrivalsAndDepartures, 1, "an expired update must stop hiding the visit")
@@ -93,13 +102,15 @@ func TestGetPredictedTimes_DelayPropagatesAcrossSkippedStop(t *testing.T) {
 	now := serviceDate.Add(8*time.Hour + 9*time.Minute)
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "skipped-delay.zip", skippedStopFixtureFiles())
 	delay := 2 * time.Minute
-	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
-		ID: gtfs.TripID{ID: "t", HasStartDate: true, StartDate: serviceDate},
+	update := gtfs.Trip{
+		ID:        gtfs.TripID{ID: "t", HasStartDate: true, StartDate: serviceDate},
+		Timestamp: &now,
 		StopTimeUpdates: []gtfs.StopTimeUpdate{
 			{StopSequence: proto.Uint32(10), Departure: &gtfs.StopTimeEvent{Delay: &delay}},
 			{StopSequence: proto.Uint32(20), ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED},
 		},
-	}})
+	}
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{update})
 
 	scheduled := serviceDate.Add(8*time.Hour + 20*time.Minute)
 	arrival, departure, predicted, skipped := api.getPredictedTimes(
@@ -108,4 +119,62 @@ func TestGetPredictedTimes_DelayPropagatesAcrossSkippedStop(t *testing.T) {
 	assert.False(t, skipped)
 	assert.Equal(t, scheduled.Add(delay), arrival)
 	assert.Equal(t, scheduled.Add(delay), departure)
+
+	update.ID.StartDate = serviceDate.AddDate(0, 0, -1)
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{update})
+	arrival, departure, predicted, skipped = api.getPredictedTimes(
+		t.Context(), "t", serviceDate, "c", 30, scheduled, scheduled)
+	assert.False(t, predicted, "a fresh update for a different service date cannot delay this visit")
+	assert.False(t, skipped)
+	assert.True(t, arrival.IsZero())
+	assert.True(t, departure.IsZero())
+}
+
+func TestGetPredictedTimes_InvalidSkippedSequenceKeepsLoopVisits(t *testing.T) {
+	serviceDate := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(8 * time.Hour)
+	fixture := skippedStopFixtureFiles()
+	fixture["stop_times.txt"] += "t,08:30:00,08:30:00,b,40\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "skipped-loop.zip", fixture)
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+		ID:        gtfs.TripID{ID: "t", HasStartDate: true, StartDate: serviceDate},
+		Timestamp: &now,
+		StopTimeUpdates: []gtfs.StopTimeUpdate{{
+			StopSequence:         proto.Uint32(999),
+			StopID:               proto.String("b"),
+			ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+		}},
+	}})
+
+	for _, sequence := range []int64{20, 40} {
+		scheduled := now.Add(time.Duration(sequence-10) * time.Minute)
+		_, _, predicted, skipped := api.getPredictedTimes(
+			t.Context(), "t", serviceDate, "b", sequence, scheduled, scheduled)
+		assert.False(t, predicted)
+		assert.False(t, skipped, "invalid stop sequence cannot hide visit %d", sequence)
+	}
+}
+
+func TestGetPredictedTimes_UndatedSkipOnOvernightTrip(t *testing.T) {
+	serviceDate := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(24*time.Hour + 9*time.Minute)
+	fixture := skippedStopFixtureFiles()
+	fixture["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		"t,23:55:00,23:55:00,a,10\nt,24:10:00,24:10:00,b,20\nt,24:20:00,24:20:00,c,30\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "skipped-night.zip", fixture)
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+		ID:        gtfs.TripID{ID: "t"},
+		Timestamp: &now,
+		StopTimeUpdates: []gtfs.StopTimeUpdate{{
+			StopSequence:         proto.Uint32(20),
+			ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+		}},
+	}})
+
+	scheduled := now.Add(time.Minute)
+	_, _, _, skipped := api.getPredictedTimes(t.Context(), "t", serviceDate, "b", 20, scheduled, scheduled)
+	assert.True(t, skipped, "after midnight the skip still applies to the trip that started yesterday")
+	_, _, _, skipped = api.getPredictedTimes(t.Context(), "t", serviceDate.AddDate(0, 0, 1), "b", 20,
+		scheduled.AddDate(0, 0, 1), scheduled.AddDate(0, 0, 1))
+	assert.False(t, skipped)
 }
