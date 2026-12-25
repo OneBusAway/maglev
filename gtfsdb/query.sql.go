@@ -2425,16 +2425,18 @@ func (q *Queries) GetCalendarDateExceptionsForServiceID(ctx context.Context, ser
 const getFeedEndDate = `-- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) FILTER (WHERE calendar.id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar
     WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
+    SELECT MAX(date) FILTER (WHERE calendar_dates.service_id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar_dates
+    WHERE exception_type = 1
 )
 `
 
-// A calendar row with no weekday flags plans no regular service, so it must
-// not extend the feed's expiry. An inverted row is stored that way, with its
-// dates collapsed to the original end_date. Added service dates still count.
+// Only services referenced by trips can extend expiry. Rows with no weekday
+// flags provide no regular service, and type-1 exceptions add service dates.
 func (q *Queries) GetFeedEndDate(ctx context.Context) (interface{}, error) {
 	row := q.queryRow(ctx, q.getFeedEndDateStmt, getFeedEndDate)
 	var feed_end_date interface{}
