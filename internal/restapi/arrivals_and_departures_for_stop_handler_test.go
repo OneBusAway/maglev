@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1182,6 +1183,8 @@ func TestArrivalsAndDeparturesReturnsResultsNearMidnight(t *testing.T) {
 // setupDelayPropTestData inserts a minimal set of DB records for testing the delay
 // propagation logic. The MockClock must be at 2010-01-01 08:02:00 UTC so that
 // the default 5-min-before / 35-min-after window covers the 08:00:00 arrival.
+var delayPropTripSeq atomic.Int64
+
 // stopSeq is the stop_sequence value written to the DB for the stop being queried.
 func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode, combinedStopID, tripID string, scheduledArrivalMs int64) {
 	t.Helper()
@@ -1191,7 +1194,7 @@ func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode
 	agencyID := "dp-agency"
 	stopCode = "dp-stop"
 	routeID := "dp-route"
-	tripID = "dp-trip-" + t.Name()
+	tripID = fmt.Sprintf("dp-trip-%d", delayPropTripSeq.Add(1))
 	serviceID := "dp-svc"
 
 	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{

@@ -156,7 +156,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if params.TripID == "" {
 		fieldErrors["tripId"] = []string{"missingRequiredField"}
 	} else {
-		tripAgencyID, tripID, err = utils.ExtractAgencyIDAndCodeID(params.TripID)
+		tripAgencyID, tripID, err = parseAgencyCodeID(params.TripID)
 		if err != nil {
 			fieldErrors["tripId"] = []string{err.Error()}
 		}
