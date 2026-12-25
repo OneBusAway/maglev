@@ -192,6 +192,27 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 	return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
 }
 
+// resolveVehicleActiveTrip is resolveActiveTripID for a vehicle's reported
+// trip. A trip with a start_date names its own service day, as
+// vehicleServiceDate does for trip-for-vehicle, so only that day's block is
+// searched for the trip running at referenceTime. Without a start_date the
+// day is inferred from the schedule.
+func (api *RestAPI) resolveVehicleActiveTrip(ctx context.Context, tripID gtfs.TripID, referenceTime time.Time) (string, servicedate.Date) {
+	if !tripID.HasStartDate {
+		return api.resolveActiveTripID(ctx, tripID.ID, referenceTime)
+	}
+	serviceDay := servicedate.Of(tripID.StartDate)
+	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID.ID)
+	if err != nil || nulls.StringOrEmpty(nominalTrip.BlockID) == "" {
+		return tripID.ID, serviceDay
+	}
+	offset := int64(referenceTime.Sub(serviceDay.Start(referenceTime.Location())))
+	if activeTripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, offset); ok {
+		return activeTripID, serviceDay
+	}
+	return tripID.ID, serviceDay
+}
+
 // nominalTripServiceDate returns the calendar date of the
 // instance of trip running at referenceTime, or referenceTime's date when the
 // calendar can't be read.

@@ -1844,3 +1844,73 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 		})
 	}
 }
+
+// TestVehiclesForAgencyUsesVehicleStartDate checks that a vehicle whose trip
+// names a start_date is reported on that day's trip instance, as
+// trip-for-vehicle reports it. The trip runs only on Saturdays, just after
+// midnight; on Friday at 23:55 the schedule alone would place it on Friday.
+func TestVehiclesForAgencyUsesVehicleStartDate(t *testing.T) {
+	friday := time.Date(2025, 6, 13, 23, 55, 0, 0, time.UTC)
+	saturday := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(friday), "start-date-trip.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\ne,Early,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,e,E1,Early,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id\nr,sat,early\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,A,47.60,-122.33\ns2,B,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"early,00:10:00,00:10:00,s1,1\nearly,00:50:00,00:50:00,s2,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("_test", "e", []gogtfs.Vehicle{{
+		ID:        &gogtfs.VehicleID{ID: "v1"},
+		Trip:      &gogtfs.Trip{ID: gogtfs.TripID{ID: "early", RouteID: "r", HasStartDate: true, StartDate: saturday}},
+		Timestamp: &friday,
+	}})
+
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("e"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	status := model.Data.List[0].TripStatus
+	require.NotNil(t, status)
+	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli(), "serviceDate follows the vehicle's start_date")
+	assert.Equal(t, "e_early", status.ActiveTripID)
+
+	resp, tripForVehicle := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-for-vehicle/e_v1.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, tripForVehicle.Data.Entry.ServiceDate.UnixMilli(), status.ServiceDate.UnixMilli(),
+		"vehicles-for-agency and trip-for-vehicle agree on the service date")
+}
+
+// TestVehiclesForAgencyStartDateResolvesInterlinedTrip checks that with a
+// start_date the trip actually running is still found in the same day's block:
+// the vehicle reports the block's first trip while running its second.
+func TestVehiclesForAgencyStartDateResolvesInterlinedTrip(t *testing.T) {
+	saturday := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2025, 6, 14, 1, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "start-date-block.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\ne,Early,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,e,E1,Early,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\nr,sat,first,b1\nr,sat,second,b1\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,A,47.60,-122.33\ns2,B,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"first,00:10:00,00:10:00,s1,1\nfirst,00:50:00,00:50:00,s2,2\n" +
+			"second,01:00:00,01:00:00,s2,1\nsecond,01:40:00,01:40:00,s1,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("_test", "e", []gogtfs.Vehicle{{
+		ID:        &gogtfs.VehicleID{ID: "v1"},
+		Trip:      &gogtfs.Trip{ID: gogtfs.TripID{ID: "first", RouteID: "r", HasStartDate: true, StartDate: saturday}},
+		Timestamp: &now,
+	}})
+
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("e"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	status := model.Data.List[0].TripStatus
+	require.NotNil(t, status)
+	assert.Equal(t, "e_second", status.ActiveTripID)
+	assert.Equal(t, 1, status.BlockTripSequence)
+	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli())
+}
