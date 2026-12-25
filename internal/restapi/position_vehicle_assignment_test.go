@@ -34,7 +34,7 @@ func TestPreferredPositionVehicle_IgnoresRetainedVehicles(t *testing.T) {
 	vehicle := api.preferredPositionVehicle(t.Context(), nextID, serviceDate)
 	require.NotNil(t, vehicle)
 	assert.Equal(t, "live", vehicle.ID.ID)
-	vehicle = api.vehicleForTrip(t.Context(), nextID, serviceDate)
+	vehicle = mustVehicleForTrip(t, api, t.Context(), nextID, serviceDate)
 	require.NotNil(t, vehicle)
 	assert.Equal(t, "live", vehicle.ID.ID)
 	_, liveExtras, err := api.BuildTripStatus(t.Context(), "dp-agency", firstID, &live, serviceDate, now, nil)
@@ -84,7 +84,7 @@ func TestPreferredPositionVehicle_SeparateShifts(t *testing.T) {
 	}
 	for i, id := range []string{nextID, overlapID} {
 		wantID := []string{"first-shift", "second-shift"}[i]
-		vehicle := api.vehicleForTrip(ctx, id, serviceDate)
+		vehicle := mustVehicleForTrip(t, api, ctx, id, serviceDate)
 		require.NotNil(t, vehicle)
 		assert.Equal(t, wantID, vehicle.ID.ID)
 		status, extras, err := api.BuildTripStatus(ctx, "dp-agency", id, nil, serviceDate, now, nil)

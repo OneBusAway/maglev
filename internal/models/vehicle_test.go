@@ -24,8 +24,6 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		assert.Contains(t, jsonStr, `"lastUpdateTime"`)
 		assert.Contains(t, jsonStr, `"lastLocationUpdateTime"`)
 		assert.Contains(t, jsonStr, `"location"`)
-		assert.Contains(t, jsonStr, `"tripId"`)
-		assert.Contains(t, jsonStr, `"tripStatus"`)
 
 		// Optional fields should be absent at the top level.
 		// Unmarshal to a map to avoid false positives from nested TripStatus JSON
@@ -37,12 +35,12 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		assert.NotContains(t, top, "occupancyStatus")
 		assert.NotContains(t, top, "phase")
 		assert.NotContains(t, top, "status")
+		assert.NotContains(t, top, "tripId")
+		assert.NotContains(t, top, "tripStatus")
 
 		assert.Equal(t, float64(0), top["lastUpdateTime"], "lastUpdateTime must serialize as 0 when not set")
 		assert.Equal(t, float64(0), top["lastLocationUpdateTime"], "lastLocationUpdateTime must serialize as 0 when not set")
 		assert.Nil(t, top["location"], "location must serialize as JSON null when not set")
-		assert.Nil(t, top["tripStatus"], "tripStatus must serialize as JSON null when not set")
-		assert.Equal(t, "", top["tripId"], "tripId must serialize as empty string when not set")
 	})
 
 	t.Run("optional fields appear only when set", func(t *testing.T) {
@@ -98,5 +96,7 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		assert.NotContains(t, top, "occupancyStatus")
 		assert.NotContains(t, top, "phase")
 		assert.NotContains(t, top, "status")
+		assert.Equal(t, "trip_1", top["tripId"])
+		assert.NotNil(t, top["tripStatus"])
 	})
 }

@@ -1259,7 +1259,7 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 			continue
 		}
 		if scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) ||
-			api.GtfsManager.GetVehicleForTrip(ctx, id) != nil {
+			api.hasVehicleForTrip(ctx, id) {
 			running = append(running, id)
 		}
 	}

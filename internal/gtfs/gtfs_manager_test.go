@@ -239,7 +239,7 @@ func TestGetVehicleForTrip_DirectTripIDLookup(t *testing.T) {
 	manager.rebuildMergedRealtimeLocked()
 
 	ctx := context.Background()
-	got := manager.GetVehicleForTrip(ctx, tripID)
+	got := mustGetVehicleForTrip(t, manager, ctx, tripID)
 	require.NotNil(t, got)
 	assert.Equal(t, vehicleID, got.ID.ID)
 }
@@ -395,14 +395,14 @@ func TestManager_GetVehicleForTrip(t *testing.T) {
 
 	manager.rebuildMergedRealtimeLocked()
 
-	vehicle := manager.GetVehicleForTrip(context.Background(), "5735633")
+	vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "5735633")
 	if vehicle != nil {
 		assert.NotNil(t, vehicle)
 		assert.Equal(t, "vehicle1", vehicle.ID.ID)
 	}
 
 	// Test Not Found
-	nilVehicle := manager.GetVehicleForTrip(context.Background(), "nonexistent")
+	nilVehicle := mustGetVehicleForTrip(t, manager, context.Background(), "nonexistent")
 	assert.Nil(t, nilVehicle)
 }
 
@@ -717,9 +717,9 @@ func TestGetVehicleForTrip_BlocklessTripTreatedAsOwnBlock(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	assert.Nil(t, manager.GetVehicleForTrip(context.Background(), "T1"))
+	assert.Nil(t, mustGetVehicleForTrip(t, manager, context.Background(), "T1"))
 
-	v2 := manager.GetVehicleForTrip(context.Background(), "T2")
+	v2 := mustGetVehicleForTrip(t, manager, context.Background(), "T2")
 	require.NotNil(t, v2)
 	assert.Equal(t, "V2", v2.ID.ID)
 
@@ -729,7 +729,7 @@ func TestGetVehicleForTrip_BlocklessTripTreatedAsOwnBlock(t *testing.T) {
 	})
 	manager.rebuildMergedRealtimeLocked()
 
-	v3 := manager.GetVehicleForTrip(context.Background(), "T4")
+	v3 := mustGetVehicleForTrip(t, manager, context.Background(), "T4")
 	require.NotNil(t, v3)
 	assert.Equal(t, "V3", v3.ID.ID)
 }
@@ -776,7 +776,93 @@ func TestGetVehicleForTrip_UsesReadMemo(t *testing.T) {
 
 	_, err := manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, "T1")
 	require.NoError(t, err)
-	assert.Nil(t, manager.GetVehicleForTrip(ctx, "T1"))
+	assert.Nil(t, mustGetVehicleForTrip(t, manager, ctx, "T1"))
 
 	assert.Equal(t, 2, counter.count, "the trip once, then its block's trips")
+}
+
+// expiredQueryDB runs every query whose text contains failingQuery with an
+// expired deadline, standing in for a slow or failing database on that one query.
+type expiredQueryDB struct {
+	gtfsdb.DBTX
+	failingQuery string
+}
+
+func (db *expiredQueryDB) contextFor(ctx context.Context, query string) (context.Context, context.CancelFunc) {
+	if strings.Contains(query, db.failingQuery) {
+		return context.WithDeadline(ctx, time.Unix(0, 0))
+	}
+	return ctx, func() {}
+}
+
+func (db *expiredQueryDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	ctx, cancel := db.contextFor(ctx, query)
+	defer cancel()
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+func (db *expiredQueryDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	ctx, cancel := db.contextFor(ctx, query)
+	defer cancel()
+	return db.DBTX.QueryRowContext(ctx, query, args...)
+}
+
+// TestGetVehicleForTrip_ReturnsBlockLookupErrors verifies a failed block lookup
+// reaches the caller as an error instead of looking like "no vehicle".
+func TestGetVehicleForTrip_ReturnsBlockLookupErrors(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"TEST,Test Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,TEST,1,Route 1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"S1,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"STOP1,Stop 1,37.77,-122.41\n" +
+			"STOP2,Stop 2,37.78,-122.40\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+			"R1,S1,T1,Headsign 1,0,B1\n" +
+			"R1,S1,T2,Headsign 2,0,B1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"T1,10:00:00,10:00:00,STOP1,1\n" +
+			"T1,10:30:00,10:30:00,STOP2,2\n" +
+			"T2,11:00:00,11:00:00,STOP1,1\n" +
+			"T2,11:30:00,11:30:00,STOP2,2\n",
+	}
+	manager := createTestManagerWithGTFSFiles(t, files)
+	manager.feedVehicles = map[string][]gtfs.Vehicle{
+		"feed-0": {{ID: &gtfs.VehicleID{ID: "V1"}, Trip: &gtfs.Trip{ID: gtfs.TripID{ID: "T1"}}}},
+	}
+	manager.rebuildMergedRealtimeLocked()
+
+	healthy := mustGetVehicleForTrip(t, manager, context.Background(), "T2")
+	require.NotNil(t, healthy, "T2 finds T1's vehicle through block B1")
+	assert.Equal(t, "V1", healthy.ID.ID)
+
+	tests := []struct {
+		name         string
+		failingQuery string
+	}{
+		{name: "trip lookup fails", failingQuery: "-- name: GetTrip :one"},
+		{name: "block trips lookup fails", failingQuery: "-- name: GetTripsByBlockID :many"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager.GtfsDB.Queries = gtfsdb.New(&expiredQueryDB{DBTX: manager.GtfsDB.DB, failingQuery: tt.failingQuery})
+
+			vehicle, err := manager.GetVehicleForTrip(context.Background(), "T2")
+
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Nil(t, vehicle)
+		})
+	}
+}
+
+// mustGetVehicleForTrip returns manager.GetVehicleForTrip's vehicle, failing the
+// test if the lookup returns an error.
+func mustGetVehicleForTrip(t *testing.T, manager *Manager, ctx context.Context, tripID string) *gtfs.Vehicle {
+	t.Helper()
+	vehicle, err := manager.GetVehicleForTrip(ctx, tripID)
+	require.NoError(t, err)
+	return vehicle
 }

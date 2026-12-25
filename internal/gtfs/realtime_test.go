@@ -1359,7 +1359,7 @@ func TestVehicleMerge_RetainedVehicleReleasesTakenTrip(t *testing.T) {
 					positionOnTrip("V2", "trip-x", 47.4+float32(i)/10, tc.liveTimestamp),
 				}))
 
-				vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+				vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "trip-x")
 				require.NotNil(t, vehicle)
 				assert.Equal(t, "V2", vehicle.ID.ID)
 
@@ -1393,7 +1393,7 @@ func TestVehicleMerge_RetainedVehicleKeepsUntakenTrip(t *testing.T) {
 		positionOnTrip("V2", "trip-y", 47.4, nil),
 	}))
 
-	vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+	vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "trip-x")
 	require.NotNil(t, vehicle)
 	assert.Equal(t, "V1", vehicle.ID.ID)
 	require.Len(t, manager.GetRealTimeVehicles(), 2, "retention must remain unchanged")
@@ -1441,7 +1441,7 @@ func TestVehicleMerge_RetainedVehicleReleasesTripTakenInAnotherFeed(t *testing.T
 				updateFeed(tc.liveFeed, now.Add(30*time.Second))
 			}
 
-			vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+			vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "trip-x")
 			require.NotNil(t, vehicle)
 			assert.Equal(t, tc.wantTripOwner, vehicle.ID.ID)
 

@@ -358,7 +358,7 @@ func (api *RestAPI) blocklessTripVisibleAt(
 	serviceDate := serviceDates.Resolve(trip)
 	sinceStartNs := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate) * int64(time.Second)
 	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) &&
-		api.GtfsManager.GetVehicleForTrip(ctx, trip.ID) == nil {
+		!api.hasVehicleForTrip(ctx, trip.ID) {
 		return false
 	}
 
