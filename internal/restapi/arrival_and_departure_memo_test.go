@@ -130,7 +130,7 @@ func TestArrivalAndDepartureLeavesMemoizedRowsUnchanged(t *testing.T) {
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 			trips := memoTripsFromArrivals(t, []models.ArrivalAndDeparture{first}, agencyLocation)
-			assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{})
+			assertMemoMatchesFresh(t, ctx, counter, direct, trips)
 		})
 	}
 }

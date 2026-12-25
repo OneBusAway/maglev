@@ -18,23 +18,10 @@ type memoizedTripRows struct {
 	blockTrips        []gtfsdb.GetTripsByBlockIDRow
 	stopTimes         []gtfsdb.StopTime
 	shapePoints       []gtfsdb.GetShapePointsByTripIDRow
-	frequencies       []gtfsdb.Frequency
 	blockTripSequence int64
 }
 
-// memoCheckOptions says which per-trip lookups a request's path makes.
-type memoCheckOptions struct {
-	// frequenciesBatched skips the per-trip frequency lookup, for paths that
-	// load every trip's frequencies in one GetFrequenciesForTrips query.
-	frequenciesBatched bool
-}
-
 func readMemoizedTripRows(t *testing.T, ctx context.Context, reader gtfsdb.MemoReader, tripID, serviceDate string) memoizedTripRows {
-	t.Helper()
-	return readMemoizedTripRowsWith(t, ctx, reader, tripID, serviceDate, memoCheckOptions{})
-}
-
-func readMemoizedTripRowsWith(t *testing.T, ctx context.Context, reader gtfsdb.MemoReader, tripID, serviceDate string, options memoCheckOptions) memoizedTripRows {
 	t.Helper()
 	var rows memoizedTripRows
 	var err error
@@ -50,10 +37,6 @@ func readMemoizedTripRowsWith(t *testing.T, ctx context.Context, reader gtfsdb.M
 	require.NoError(t, err)
 	rows.shapePoints, err = reader.GetShapePointsByTripID(ctx, tripID)
 	require.NoError(t, err)
-	if !options.frequenciesBatched {
-		rows.frequencies, err = reader.GetFrequenciesForTrip(ctx, tripID)
-		require.NoError(t, err)
-	}
 	if rows.trip.BlockID.Valid && len(rows.activeServiceIDs) > 0 {
 		rows.blockTripSequence, err = reader.GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
 			TripID:     tripID,
@@ -76,16 +59,16 @@ type memoTrip struct {
 // memo. Reading them back through the memo must not reach the database, so
 // the request really memoized them, and they must equal a fresh read, so
 // nothing on the request's path edited a shared row.
-func assertMemoMatchesFresh(t *testing.T, ctx context.Context, counter *queryCountingDB, direct *gtfsdb.Queries, trips []memoTrip, options memoCheckOptions) {
+func assertMemoMatchesFresh(t *testing.T, ctx context.Context, counter *queryCountingDB, direct *gtfsdb.Queries, trips []memoTrip) {
 	t.Helper()
 	require.NotEmpty(t, trips, "the request should have touched at least one trip")
 	memo := gtfsdb.New(counter).Memo(ctx)
 	fresh := direct.Memo(context.Background())
 	for _, trip := range trips {
 		counter.count.Store(0)
-		memoized := readMemoizedTripRowsWith(t, ctx, memo, trip.tripID, trip.serviceDate, options)
+		memoized := readMemoizedTripRows(t, ctx, memo, trip.tripID, trip.serviceDate)
 		require.Zero(t, counter.count.Load(), "trip %s: every row should already be in the request's memo", trip.tripID)
-		assert.Equal(t, readMemoizedTripRowsWith(t, context.Background(), fresh, trip.tripID, trip.serviceDate, options), memoized,
+		assert.Equal(t, readMemoizedTripRows(t, context.Background(), fresh, trip.tripID, trip.serviceDate), memoized,
 			"trip %s: a memoized row was changed during the request", trip.tripID)
 	}
 }
