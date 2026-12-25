@@ -24,6 +24,8 @@ import (
 // maxStaticFeedBytes is the largest static feed Maglev downloads.
 const maxStaticFeedBytes = 200 * 1024 * 1024
 
+const ifNoneMatchHeader = "If-None-Match"
+
 // feedFile is a static GTFS zip on local disk and the SHA-256 of its content.
 // The import reads it more than once, so it must not change underneath. A
 // download is a private copy from the start. A local feed is read where it
@@ -123,15 +125,15 @@ func downloadFeedFileWithETag(ctx context.Context, config Config, etag string) (
 	originScopedHeaders := applyStaticFeedHeaders(req, config)
 
 	client := clientWithOriginScopedHeaders(staticHTTPClient, originScopedHeaders)
-	conditional := etag != "" && req.Header.Get("If-None-Match") == "" &&
+	conditional := etag != "" && req.Header.Get(ifNoneMatchHeader) == "" &&
 		req.Header.Get("If-Modified-Since") == ""
 	if conditional {
-		req.Header.Set("If-None-Match", etag)
+		req.Header.Set(ifNoneMatchHeader, etag)
 		checkRedirect := client.CheckRedirect
 		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 			// A validator belongs to the requested resource, even across
 			// redirects within the original origin.
-			next.Header.Del("If-None-Match")
+			next.Header.Del(ifNoneMatchHeader)
 			return checkRedirect(next, via)
 		}
 	}
@@ -144,7 +146,7 @@ func downloadFeedFileWithETag(ctx context.Context, config Config, etag string) (
 		slog.Default().With(slog.String("component", "gtfs_downloader")),
 		"http_response_body")
 	if resp.StatusCode == http.StatusNotModified && conditional &&
-		resp.Request.URL.String() == req.URL.String() && resp.Request.Header.Get("If-None-Match") == etag {
+		resp.Request.URL.String() == req.URL.String() && resp.Request.Header.Get(ifNoneMatchHeader) == etag {
 		return &feedFile{notModified: true}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
