@@ -85,3 +85,30 @@ func TestStaticRefreshRevalidatesUnchangedRemoteFeed(t *testing.T) {
 	assert.Equal(t, request{validator: nextTag}, <-requests)
 	assert.Equal(t, request{bytesSent: len(content)}, <-requests)
 }
+
+func TestStaticFeedValidatorDoesNotFollowRedirect(t *testing.T) {
+	const tag = "\"previous-feed\""
+	validators := make(chan string, 2)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		validators <- r.Header.Get("If-None-Match")
+		if r.URL.Path == "/gtfs.zip" {
+			http.Redirect(w, r, "/replacement.zip", http.StatusFound)
+			return
+		}
+		w.Header().Set("ETag", "\"replacement\"")
+		_, _ = w.Write([]byte("replacement bundle"))
+	}))
+	t.Cleanup(origin.Close)
+
+	feed, err := downloadFeedFileWithETag(t.Context(), Config{
+		GtfsURL:      origin.URL + "/gtfs.zip",
+		GTFSDataPath: filepath.Join(t.TempDir(), "gtfs.db"),
+	}, tag)
+	require.NoError(t, err)
+	t.Cleanup(feed.close)
+	require.Len(t, validators, 2)
+	assert.Equal(t, tag, <-validators)
+	assert.Empty(t, <-validators)
+	assert.False(t, feed.notModified)
+	assert.Empty(t, feed.originETag, "a redirect target's validator must not be stored for the configured URL")
+}
