@@ -27,8 +27,8 @@ func parseStaticRefreshInterval(value string) (time.Duration, error) {
 		return DefaultStaticRefreshInterval, nil
 	}
 	interval, err := time.ParseDuration(value)
-	if err != nil || interval <= 0 {
-		return 0, fmt.Errorf("gtfs-static-refresh-interval must be a positive duration, got %q", value)
+	if err != nil || interval < time.Minute {
+		return 0, fmt.Errorf("gtfs-static-refresh-interval must be a duration of at least 1 minute, got %q", value)
 	}
 	return interval, nil
 }
