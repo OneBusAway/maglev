@@ -130,32 +130,27 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	references := *models.NewEmptyReferences()
 
 	if parsedReq.IncludeReferences {
-		tripSchedulesAndStatuses := make([]tripScheduleAndStatus, 0, len(result))
-
-		for _, trip := range result {
-			tripSchedulesAndStatuses = append(tripSchedulesAndStatuses, tripScheduleAndStatus{
-				status:   trip.Status,
-				schedule: trip.Schedule,
-			})
+		refs := api.newReferences()
+		for _, entry := range result {
+			var stopTimes []models.StopTime
+			var linked []string
+			if entry.Schedule != nil {
+				stopTimes = entry.Schedule.StopTimes
+				linked = []string{entry.Schedule.NextTripId, entry.Schedule.PreviousTripId}
+			}
+			if parsedReq.IncludeTrip {
+				addMentioned(refs, entry.Status, stopTimes, append(linked, entry.TripId)...)
+			} else {
+				addMentionedStops(refs, entry.Status, stopTimes)
+			}
 		}
-
-		referencedStops, stopIDsByBareID, stopsErr := api.stopsReferencedBySchedulesAndStatuses(ctx, tripSchedulesAndStatuses)
-		if stopsErr != nil {
-			api.serverErrorResponse(w, r, stopsErr)
+		built, buildErr := refs.Build(ctx)
+		if buildErr != nil {
+			api.serverErrorResponse(w, r, buildErr)
 			return
 		}
-
-		references, err = api.BuildReference(ctx, ReferenceParams{
-			IncludeTrip:     parsedReq.IncludeTrip,
-			Stops:           referencedStops,
-			StopIDsByBareID: stopIDsByBareID,
-			Trips:           result,
-			Situations:      situations,
-		})
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
+		built.Situations = situation.BuildReferences(ctx, api.GtfsManager, situations)
+		references = *built
 	}
 
 	// The search clamped its bounds, so outOfRange has to be reported against

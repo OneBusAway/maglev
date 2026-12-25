@@ -10,8 +10,6 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
-	"maglev.onebusaway.org/internal/nulls"
-	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -170,85 +168,18 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 // those stops, and — when includeTrip is set or a status block was built — the
 // scheduled trip record.
 func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID string, agency gtfsdb.Agency, trip gtfsdb.Trip, status *models.TripStatus, schedule *models.Schedule, includeTrip bool) (*models.ReferencesModel, error) {
-	references := models.NewEmptyReferences()
-	reqLogger := logging.ForComponent(ctx, "http_server")
-	stopIDs, err := referencedStopIDs(status, schedule)
-	if err != nil {
-		return nil, err
+	refs := api.newReferences()
+	refs.AddAgency(agencyID)
+	var stopTimes []models.StopTime
+	if schedule != nil {
+		stopTimes = schedule.StopTimes
 	}
-
-	stops, uniqueRouteMap, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, stopIDs)
-	if err != nil {
-		return nil, err
-	}
-	references.Stops = stops
-
-	routeRefs := make(map[string]models.Route, len(uniqueRouteMap))
-	for combinedID, route := range uniqueRouteMap {
-		routeRefs[combinedID] = reference.RouteReferenceFromStopRow(route)
-	}
-	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&agency))
-
-	// The active trip belongs in references whenever the status block is present,
-	// so includeTrip is only the fallback: it decides the matter solely when no
-	// status block was built.
+	addMentionedStops(refs, status, stopTimes)
 	if includeTrip || status != nil {
-		// The trip's routeId must match the ID its route reference is filed under,
-		// which carries the route's own agency rather than the vehicle's. The
-		// vehicle-prefixed ID below is only the fallback for an unresolvable route.
-		combinedRouteID := utils.FormCombinedID(agencyID, trip.RouteID)
-
-		routeRef, err := api.references().RouteReferenceForTrip(ctx, trip.RouteID, uniqueRouteMap)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// A dangling trips.route_id costs one reference, not the response: the
-			// vehicle and its trip both resolved, and the batch reference builders
-			// likewise omit rows they cannot resolve rather than failing. With no row
-			// to read an agency from, the routeId keeps the vehicle's prefix.
-			reqLogger.Warn("trip references non-existent route",
-				"tripID", trip.ID, "routeID", trip.RouteID, "agencyID", agencyID)
-		case err != nil:
-			return nil, err
-		default:
-			combinedRouteID = routeRef.ID
-			routeRefs[routeRef.ID] = routeRef
-			api.references().AppendRouteAgencyReference(ctx, references, routeRef.AgencyID, agencyID)
-		}
-
-		tripRef := models.NewTripReference(
-			utils.FormCombinedID(agencyID, trip.ID),
-			combinedRouteID,
-			utils.FormCombinedID(agencyID, trip.ServiceID),
-			nulls.StringOrEmpty(trip.TripHeadsign),
-			nulls.StringOrEmpty(trip.TripShortName),
-			nulls.DirectionIDString(trip.DirectionID),
-			utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
-			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
-		)
-		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
-		references.Trips = append(references.Trips, *tripRef)
+		refs.AddTrip(trip.ID)
 	}
-
-	{
-		linkedTripIDs := scheduleLinkedTripIDs(schedule)
-		if len(linkedTripIDs) > 0 {
-			linkedTrips, err := api.buildReferencedTrips(ctx, agencyID, linkedTripIDs)
-			if err != nil {
-				return nil, err
-			}
-			for _, linked := range linkedTrips {
-				references.Trips = append(references.Trips, *linked)
-			}
-		}
-	}
-
-	references.Routes = utils.MapValues(routeRefs)
-
-	if err := api.references().AppendTripRouteReferences(ctx, references, agencyID); err != nil {
-		return nil, err
-	}
-
-	return references, nil
+	addMentioned(refs, nil, nil, scheduleLinkedTripIDs(schedule)...)
+	return refs.Build(ctx)
 }
 
 // referencedStopIDs returns the bare stop IDs that the entry refers to and so

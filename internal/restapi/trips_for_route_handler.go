@@ -249,6 +249,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	var baseTripIDs []string
 	situations := situation.NewCollector()
 
 	// Indexed so an entry's route and agency resolve without a per-trip query.
@@ -435,6 +436,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			SituationIds: situations.AddRefs(api.tripSituationRefs(ctx, baseTripID, tripsByID, routeAgencyMap)),
 			TripId:       utils.FormCombinedID(agencyID, dupTripID),
 		}
+		baseTripIDs = append(baseTripIDs, baseTripID)
 		result = append(result, entry)
 	}
 
@@ -444,33 +446,28 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 
 	var references models.ReferencesModel
 	if includeReferences {
-		tripSchedulesAndStatuses := make([]tripScheduleAndStatus, 0, len(result))
-
-		for _, trip := range result {
-			tripSchedulesAndStatuses = append(tripSchedulesAndStatuses, tripScheduleAndStatus{
-				schedule: trip.Schedule,
-				status:   trip.Status,
-			})
+		refs := api.newReferences()
+		if includeTrip {
+			refs.AddTrip(baseTripIDs...)
 		}
-		// stop ids map maps stopIDs to a slice of unique combined agency IDs.
-		stopsReferenced, stopIDsMap, stopsErr := api.stopsReferencedBySchedulesAndStatuses(ctx, tripSchedulesAndStatuses)
-		if stopsErr != nil {
-			api.serverErrorResponse(w, r, stopsErr)
-			return
+		for _, entry := range result {
+			var stopTimes []models.StopTime
+			var linked []string
+			if entry.Schedule != nil {
+				stopTimes = entry.Schedule.StopTimes
+				linked = []string{entry.Schedule.NextTripId, entry.Schedule.PreviousTripId}
+			}
+			if includeTrip {
+				linked = append(linked, entry.TripId)
+			}
+			addMentioned(refs, entry.Status, stopTimes, linked...)
 		}
-
-		references, err = api.buildTripReferences(ctx, tripReferenceParams{
-			IncludeTrip:     includeTrip,
-			Trips:           result,
-			Stops:           stopsReferenced,
-			PreFetchedTrips: fetchedTrips,
-			StopIDMap:       stopIDsMap,
-			Situations:      situations.Refs(),
-		})
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
+		built, buildErr := refs.Build(ctx)
+		if buildErr != nil {
+			reqLogger.Warn("some references are missing", "error", buildErr)
 		}
+		built.Situations = situation.BuildReferences(ctx, api.GtfsManager, situations.Refs())
+		references = *built
 	} else {
 		references = *models.NewEmptyReferences()
 	}

@@ -356,65 +356,21 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	references := models.NewEmptyReferences()
 
 	if includeReferences {
-		tripsToInclude := []string{}
-
-		// Schedule and status add their trip references independently of includeTrip.
+		refs := api.newReferences()
+		refs.AddAgency(agencyID)
 		if params.IncludeTrip {
-			tripsToInclude = append(tripsToInclude, utils.FormCombinedID(agencyID, trip.ID))
+			refs.AddTrip(trip.ID)
 		}
-
-		if params.IncludeSchedule {
-			tripsToInclude = append(tripsToInclude, scheduleLinkedTripIDs(schedule)...)
+		var stopTimes []models.StopTime
+		if schedule != nil {
+			stopTimes = schedule.StopTimes
 		}
-
-		if params.IncludeStatus && status != nil && status.ActiveTripID != "" {
-			tripsToInclude = append(tripsToInclude, status.ActiveTripID)
-		}
-
-		if len(tripsToInclude) > 0 {
-			referencedTrips, err := api.buildReferencedTrips(ctx, agencyID, tripsToInclude)
-			if err != nil {
-				api.serverErrorResponse(w, r, err)
-				return
-			}
-
-			for _, t := range referencedTrips {
-				references.Trips = append(references.Trips, *t)
-			}
-		}
-
-		agencyModel := models.AgencyReferenceFromDatabase(&agency)
-		references.Agencies = append(references.Agencies, agencyModel)
-
-		references.Situations = append(references.Situations, situationRefs...)
-
-		stopIDs, err := referencedStopIDs(status, schedule)
-		if err != nil {
+		addMentioned(refs, status, stopTimes, scheduleLinkedTripIDs(schedule)...)
+		if references, err = refs.Build(ctx); err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-
-		if len(stopIDs) > 0 {
-			stops, _, err := api.references().BuildStopReferencesAndRouteIDsForStops(ctx, agencyID, stopIDs)
-			if err != nil {
-				api.serverErrorResponse(w, r, err)
-				return
-			}
-			references.Stops = stops
-
-			routes, err := api.references().BuildRouteReferences(ctx, agencyID, stops)
-			if err != nil {
-				api.serverErrorResponse(w, r, err)
-				return
-			}
-
-			references.Routes = routes
-		}
-
-		if err := api.references().AppendTripRouteReferences(ctx, references, agencyID); err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
+		references.Situations = situationRefs
 	}
 
 	response := models.NewEntryResponse(tripDetails, *references, api.Clock)

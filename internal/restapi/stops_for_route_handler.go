@@ -248,30 +248,15 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 
 	// When includeReferences=false the references block is present but empty.
 	if includeReferences {
-		agencyRef := models.AgencyReferenceFromDatabase(&currentAgency)
-
-		addedParents, _, err := api.references().MissingParentStops(ctx, stopsList)
-		if err != nil {
+		refs := api.newReferences()
+		refs.AddAgency(currentAgency.ID)
+		for _, stop := range stopsList {
+			addCombinedStop(refs, stop.ID)
+		}
+		var err error
+		if references, err = refs.Build(ctx); err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
-		}
-		stopsList = append(stopsList, addedParents...)
-
-		routes, err := api.references().BuildRouteReferences(ctx, currentAgency.ID, stopsList)
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
-
-		references.Agencies = []models.AgencyReference{agencyRef}
-		references.Routes = routes
-		references.Stops = stopsList
-
-		// A route in routes can belong to a different agency than the one
-		// queried here (a stop can be served by more than one agency's routes).
-		// Every such route's agencyId must resolve against references.agencies too.
-		for _, route := range routes {
-			api.references().AppendRouteAgencyReference(ctx, references, route.AgencyID, currentAgency.ID)
 		}
 	}
 

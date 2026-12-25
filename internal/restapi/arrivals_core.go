@@ -1410,22 +1410,29 @@ type arrivalsReferencesInput struct {
 // their trips, the stops those arrivals and trip statuses point at, the routes
 // serving them, and every route's agency.
 func (api *RestAPI) buildArrivalsReferences(ctx context.Context, in arrivalsReferencesInput, acc *arrivalsAccumulator) (*models.ReferencesModel, error) {
-	references := models.NewEmptyReferences()
-
-	addedAgencyIDs := make(map[string]bool)
+	refs := api.newReferences()
 	if in.primaryAgency != nil {
-		references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(in.primaryAgency))
-		addedAgencyIDs[in.primaryAgency.ID] = true
+		refs.AddAgency(in.primaryAgency.ID)
 	}
-
-	api.appendTripReferences(ctx, references, acc)
-
-	if err := api.appendStopReferences(ctx, references, in, acc); err != nil {
-		return nil, err
+	refs.AddRoute(slices.Sorted(maps.Keys(acc.routes))...)
+	refs.AddTrip(slices.Sorted(maps.Keys(acc.trips))...)
+	for _, stopID := range slices.Sorted(maps.Keys(acc.stopIDs)) {
+		refs.AddStop(resolveStopAgency(stopID, in.stopAgencies, in.fallbackAgencyID), stopID)
 	}
-
-	api.appendRouteReferences(ctx, references, addedAgencyIDs, acc)
-
+	for _, ref := range acc.statusStops {
+		refs.AddStop(ref.agencyID, ref.stopID)
+	}
+	references, err := refs.Build(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		logging.ForComponent(ctx, "http_server").Warn("some references are missing", "error", err)
+	}
+	for i := range references.Stops {
+		stop := &references.Stops[i]
+		stop.RouteIDs = filterStopRouteIDs(stop.StaticRouteIDs, in.stopRouteIDs, stop.ID)
+	}
 	return references, nil
 }
 
