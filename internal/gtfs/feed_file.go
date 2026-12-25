@@ -32,6 +32,8 @@ const maxStaticFeedBytes = 200 * 1024 * 1024
 type feedFile struct {
 	path        string
 	contentHash string
+	originETag  string
+	notModified bool
 	// open is the private copy, kept open from the moment it is written so
 	// the import streams from it without reopening it by name. It is nil for
 	// a local feed that hasn't been copied.
@@ -110,6 +112,10 @@ func (f *feedFile) makePrivate(config Config) error {
 }
 
 func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
+	return downloadFeedFileWithETag(ctx, config, "")
+}
+
+func downloadFeedFileWithETag(ctx context.Context, config Config, etag string) (*feedFile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.GtfsURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("error creating GTFS request: %w", appconf.RedactURLError(err, config.GtfsURL))
@@ -117,6 +123,19 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	originScopedHeaders := applyStaticFeedHeaders(req, config)
 
 	client := clientWithOriginScopedHeaders(staticHTTPClient, originScopedHeaders)
+	conditional := etag != "" && req.Header.Get("If-None-Match") == "" &&
+		req.Header.Get("If-Modified-Since") == ""
+	if conditional {
+		req.Header.Set("If-None-Match", etag)
+		checkRedirect := client.CheckRedirect
+		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			// A validator belongs to the requested resource, even across
+			// redirects within the original origin.
+			next.Header.Del("If-None-Match")
+			return checkRedirect(next, via)
+		}
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("error downloading GTFS data: %w", appconf.RedactURLError(err, config.GtfsURL))
@@ -124,6 +143,10 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	defer logging.SafeCloseWithLogging(resp.Body,
 		slog.Default().With(slog.String("component", "gtfs_downloader")),
 		"http_response_body")
+	if resp.StatusCode == http.StatusNotModified && conditional &&
+		resp.Request.URL.String() == req.URL.String() && resp.Request.Header.Get("If-None-Match") == etag {
+		return &feedFile{notModified: true}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to download GTFS data: received HTTP status %s", resp.Status)
 	}
@@ -136,7 +159,25 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 		feed.close()
 		return nil, fmt.Errorf("static GTFS response exceeds size limit of %d bytes", maxStaticFeedBytes)
 	}
+	if resp.Request.URL.String() == req.URL.String() {
+		feed.originETag = staticOriginETag(resp.Header.Get("ETag"))
+	}
 	return feed, nil
+}
+
+// staticOriginETag accepts one quoted entity tag and excludes wildcard or
+// list values, which could match a subsequent response for the wrong version.
+func staticOriginETag(value string) string {
+	tag := strings.TrimPrefix(value, "W/")
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return ""
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		if tag[i] <= 0x20 || tag[i] == '"' || tag[i] == 0x7f {
+			return ""
+		}
+	}
+	return value
 }
 
 // applyStaticFeedHeaders sets legacy auth headers and the headers map on req,
