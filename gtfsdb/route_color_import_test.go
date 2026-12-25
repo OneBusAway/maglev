@@ -10,19 +10,30 @@ import (
 	"maglev.onebusaway.org/internal/appconf"
 )
 
-// createGTFSWithRouteColors builds a minimal feed whose first route carries the
-// given color and text color verbatim, and whose second route carries the valid
-// pair E31837 / 000000.
+// createGTFSWithRouteColors builds a minimal GTFS feed with two routes.
+// ROUTE_BAD uses the provided route_color and route_text_color values
+// verbatim, allowing tests to exercise Maglev's color normalization and
+// validation. ROUTE_OK provides a valid color pair as a control.
 func createGTFSWithRouteColors(t *testing.T, color, textColor string) []byte {
 	t.Helper()
+
+	routesCSV := `route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color
+ROUTE_BAD,TEST_AGENCY,1,Bad Color,3,` + color + `,` + textColor + `
+ROUTE_OK,TEST_AGENCY,2,Good Color,3,E31837,000000
+`
+	return createGTFSWithRoutesCSV(t, routesCSV)
+}
+
+// createGTFSWithRoutesCSV builds a minimal GTFS feed using the supplied
+// routes.txt contents and common supporting files.
+func createGTFSWithRoutesCSV(t *testing.T, routesCSV string) []byte {
+	t.Helper()
+
 	return writeGTFSZip(t, map[string]string{
 		"agency.txt": `agency_id,agency_name,agency_url,agency_timezone
 TEST_AGENCY,Test Transit,https://test.com,America/Los_Angeles
 `,
-		"routes.txt": `route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color
-ROUTE_BAD,TEST_AGENCY,1,Bad Color,3,` + color + `,` + textColor + `
-ROUTE_OK,TEST_AGENCY,2,Good Color,3,E31837,000000
-`,
+		"routes.txt": routesCSV,
 		"stops.txt": `stop_id,stop_name,stop_lat,stop_lon
 STOP1,First Stop,40.7128,-74.0060
 STOP2,Second Stop,40.7580,-73.9855
@@ -69,15 +80,14 @@ func importFeedWithRouteColors(t *testing.T, color, textColor string) (Route, Ro
 	return bad, good
 }
 
-// TestImportKeepsFeedWithUnstorableRouteColors covers a route_color or
-// route_text_color the importer will not store. The routes table's
-// CHECK (color IS NULL OR length(color) = 6) counts characters, so a value such
-// as #E31837 used to abort the whole import and stop Maglev from starting.
+// TestImportKeepsFeedWithUnstorableRouteColors verifies that invalid route
+// colors do not abort the feed import. The routes table accepts NULL or
+// six-character colors, so Maglev normalizes valid values and stores
+// malformed non-empty values as NULL.
 //
-// The surrounding whitespace and one leading '#' are removed before the check,
-// so a feed that writes the colour the way the GTFS reference does is stored as
-// the six digits it carries. wantColor and wantText hold the value expected in
-// the column, and an empty want means NULL.
+// Surrounding whitespace and one leading '#' are removed before validation.
+// Values that remain empty are treated as absent, while other values must
+// contain exactly six hexadecimal digits.
 func TestImportKeepsFeedWithUnstorableRouteColors(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -193,23 +203,30 @@ func TestImportReportsALoneHashButNotAWhitespaceCell(t *testing.T) {
 		wantText   string
 		wantLogged bool
 	}{
-		// TestImportReportsALoneHashButNotAWhitespaceCell verifies that
-		// whitespace-only color cells are normalized to GTFS defaults by go-gtfs,
-		// while a lone '#' remains an unusable value and is reported by Maglev.
+		// Raw route colors are preserved by go-gtfs so Maglev can apply
+		// its existing normalization. Whitespace-only values become NULL,
+		// while a lone '#' remains invalid and is reported.
 		{
 			name:       "lone hash next to a whitespace-only cell",
 			color:      "#",
 			textColor:  " ",
 			wantColor:  "",
-			wantText:   "000000",
+			wantText:   "",
 			wantLogged: true,
 		},
 		{
 			name:      "whitespace-only cells",
 			color:     " ",
 			textColor: "\t",
-			wantColor: "FFFFFF",
-			wantText:  "000000",
+			wantColor: "",
+			wantText:  "",
+		},
+		{
+			name:      "empty cells",
+			color:     "",
+			textColor: "",
+			wantColor: "",
+			wantText:  "",
 		},
 	}
 
@@ -245,5 +262,32 @@ func TestImportReportsALoneHashButNotAWhitespaceCell(t *testing.T) {
 			require.Contains(t, out, "ROUTE_BAD route_color=")
 			require.NotContains(t, out, "ROUTE_BAD route_text_color=")
 		})
+	}
+}
+
+func TestImportKeepsMissingRouteColorColumnsAsNull(t *testing.T) {
+	routesCSV := `route_id,agency_id,route_short_name,route_long_name,route_type
+ROUTE_BAD,TEST_AGENCY,1,Bad Color,3
+ROUTE_OK,TEST_AGENCY,2,Good Color,3
+`
+
+	client, err := NewClient(Config{DBPath: ":memory:", Env: appconf.Test})
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	feed := createGTFSWithRoutesCSV(t, routesCSV)
+
+	parsed, err := ParseGtfsData(feed, "test-missing-route-color-columns")
+	require.NoError(t, err)
+
+	_, err = client.StoreGtfsData(context.Background(), parsed)
+	require.NoError(t, err)
+
+	for _, routeID := range []string{"ROUTE_BAD", "ROUTE_OK"} {
+		route, err := client.Queries.GetRoute(context.Background(), routeID)
+		require.NoError(t, err)
+
+		require.False(t, route.Color.Valid, "missing route_color column should produce NULL")
+		require.False(t, route.TextColor.Valid, "missing route_text_color column should produce NULL")
 	}
 }

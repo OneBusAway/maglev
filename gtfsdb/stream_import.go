@@ -55,7 +55,15 @@ func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
 func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, error) {
 	logger := slog.Default().With(slog.String("component", "gtfs_parser"))
 	logging.LogOperation(logger, "parsing_gtfs_data", slog.Int64("bytes", size))
-	stream, err := gtfs.ParseStaticStream(r, size, gtfs.ParseStaticOptions{})
+	stream, err := gtfs.ParseStaticStream(
+		r,
+		size,
+		gtfs.ParseStaticOptions{
+			// Preserve raw colors so Maglev can retain its existing
+			// normalization and NULL-storage behavior.
+			PreserveRawRouteColors: true,
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("error parsing GTFS data: %w", err)
 	}
