@@ -34,10 +34,7 @@ func (api *RestAPI) reportProblemWithStopHandler(w http.ResponseWriter, r *http.
 	code := utils.TruncateReportField(query.Get("code"))
 	userComment := utils.TruncateComment(query.Get("userComment"))
 	var fieldErrors map[string][]string
-	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
-	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
-	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
-	fieldErrors = validateUserCoordinates(query, userLat, userLon, fieldErrors)
+	locParams, fieldErrors := parseReportLocationParams(query, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
@@ -55,9 +52,9 @@ func (api *RestAPI) reportProblemWithStopHandler(w http.ResponseWriter, r *http.
 		StopID:               stopID,
 		Code:                 nulls.NonEmptyString(code),
 		UserComment:          nulls.NonEmptyString(userComment),
-		UserLat:              nullableReportFloat(userLat, query.Get("userLat")),
-		UserLon:              nullableReportFloat(userLon, query.Get("userLon")),
-		UserLocationAccuracy: nullableReportFloat(userLocationAccuracy, query.Get("userLocationAccuracy")),
+		UserLat:              locParams.UserLat,
+		UserLon:              locParams.UserLon,
+		UserLocationAccuracy: locParams.UserLocationAccuracy,
 		CreatedAt:            now,
 		SubmittedAt:          now,
 	}

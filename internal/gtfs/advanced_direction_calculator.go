@@ -200,7 +200,10 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 		return "", err
 	}
 
-	orientationCache := make(map[shapeOrientationKey]float64)
+	// One orientation per distinct (shape, distance), as in Java's
+	// getAllOrientationsForStop. A shape with many trips counts no more than a
+	// shape with one.
+	counted := make(map[shapeOrientationKey]bool)
 	var orientations []float64
 
 	var lastTransientErr error
@@ -214,8 +217,7 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 		if err != nil {
 			return "", err
 		}
-		if cachedOrientation, found := orientationCache[key]; found {
-			orientations = append(orientations, cachedOrientation)
+		if counted[key] {
 			continue
 		}
 
@@ -232,8 +234,7 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 			continue
 		}
 
-		// Cache and store
-		orientationCache[key] = orientation
+		counted[key] = true
 		orientations = append(orientations, orientation)
 	}
 

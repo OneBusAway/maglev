@@ -1,6 +1,8 @@
 package gtfs
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -316,4 +318,35 @@ func TestGetVehicleByID_ExactAgencyLookup(t *testing.T) {
 			assert.Equal(t, tt.wantTripID, veh.Trip.ID.ID)
 		})
 	}
+}
+
+func TestVehiclePositionsForAgency_EncodesOncePerSnapshot(t *testing.T) {
+	now := time.Now()
+	manager := newTestManager()
+	seedAgencyFeed(manager, "feed", "agency-A", now, now, exportVehicle("V1", now))
+	rebuild(manager)
+
+	var encodes atomic.Int32
+	encode := func(positions AgencyVehiclePositions) ([]byte, error) {
+		encodes.Add(1)
+		return []byte(positions.Vehicles[0].ID.ID), nil
+	}
+
+	var readers sync.WaitGroup
+	for range 8 {
+		readers.Go(func() {
+			body, err := manager.VehiclePositionsForAgency("agency-A").Encoded(encode)
+			assert.NoError(t, err)
+			assert.Equal(t, []byte("V1"), body)
+		})
+	}
+	readers.Wait()
+	require.Equal(t, int32(1), encodes.Load())
+
+	seedAgencyFeed(manager, "feed", "agency-A", now, now, exportVehicle("V2", now))
+	rebuild(manager)
+	body, err := manager.VehiclePositionsForAgency("agency-A").Encoded(encode)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("V2"), body)
+	assert.Equal(t, int32(2), encodes.Load())
 }

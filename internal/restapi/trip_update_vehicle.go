@@ -27,15 +27,18 @@ const tripUpdateVehicleBlockWindow = time.Hour
 // A feed carrying trip updates at its vehicle positions URL makes go-gtfs list
 // a position-less vehicle for each update naming one. That vehicle is skipped
 // here so the trip-update path builds it with Java's record checks.
-func (api *RestAPI) vehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
-	vehicle := api.positionVehicleForTrip(ctx, tripID, serviceDate)
+func (api *RestAPI) vehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) (*gtfs.Vehicle, error) {
+	vehicle, err := api.positionVehicleForTrip(ctx, tripID, serviceDate)
+	if err != nil {
+		return nil, err
+	}
 	if vehicle != nil && !isTripUpdateVehicle(vehicle) &&
 		api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate) {
 		if checked := api.positionVehicleWithRecord(ctx, vehicle, serviceDate); checked != nil {
-			return checked
+			return checked, nil
 		}
 	}
-	return api.tripUpdateVehicleForTrip(ctx, tripID, serviceDate)
+	return api.tripUpdateVehicleForTrip(ctx, tripID, serviceDate), nil
 }
 
 // vehicleMatchesTripRecord prevents a block-mate from replacing the vehicle
@@ -88,7 +91,11 @@ func (api *RestAPI) tripBlockUpdates(ctx context.Context, tripID string, service
 // predictionRecordUpdates pairs anonymous updates with a position vehicle on
 // their block, or otherwise selects the named vehicle/block stand-in's record.
 func (api *RestAPI) predictionRecordUpdates(ctx context.Context, update gtfs.Trip, tripID string, serviceDate time.Time) []tripUpdateForTrip {
-	vehicle := api.positionVehicleForTrip(ctx, tripID, serviceDate)
+	// This lookup is best-effort. It only picks whose record the update joins
+	// to judge expiry, so a failed lookup falls back to the update's own
+	// vehicle, as when no vehicle reports the block.
+	vehicle, err := api.positionVehicleForTrip(ctx, tripID, serviceDate)
+	warnIfRealDBError(err, "predictionRecordUpdates: vehicle lookup failed", "trip_id", tripID)
 	reportsBlock := vehicle != nil && !isTripUpdateVehicle(vehicle) && api.vehicleMatchesTripRecord(ctx, vehicle, tripID, serviceDate)
 	if !reportsBlock || namesAnotherVehicle(update, vehicle) {
 		vehicle = &gtfs.Vehicle{ID: api.tripUpdateVehicleID(ctx, update, tripID), Trip: &update}
@@ -315,15 +322,18 @@ func (api *RestAPI) tripUpdateVehicleOnServiceDate(ctx context.Context, tripID s
 // requestedVehicleForTrip applies record checks and matches the explicit ID.
 // A position vehicle can be selected by ID when the automatic lookup finds
 // another one, as can happen with multiple vehicles on a frequency trip.
-func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time) *gtfs.Vehicle {
-	vehicle := api.vehicleForTrip(ctx, tripID, serviceDate)
+func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, agencyID, tripID string, serviceDate time.Time) (*gtfs.Vehicle, error) {
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceDate)
+	if err != nil {
+		return nil, err
+	}
 	if vehicle == nil || vehicle.ID == nil || vehicle.Trip == nil || responseVehicleID(agencyID, vehicle) != requestedID {
-		return api.requestedPositionVehicle(ctx, requestedID, agencyID, tripID, serviceDate)
+		return api.requestedPositionVehicle(ctx, requestedID, agencyID, tripID, serviceDate), nil
 	}
 	if !isTripUpdateVehicle(vehicle) && !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) {
-		return nil
+		return nil, nil
 	}
-	return vehicle
+	return vehicle, nil
 }
 
 // requestedPositionVehicle finds an eligible position vehicle by its
