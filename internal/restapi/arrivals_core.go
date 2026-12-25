@@ -1111,7 +1111,13 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
 	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
 	// unchanged; the combined form is an output-only concern.
-	vehicle := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	// One row's failed lookup leaves that row without a vehicle rather than
+	// failing the whole list, as tripStatusForArrival does for its status.
+	vehicle, err := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", st.TripID),
+			"vehicle lookup failed for arrival", err)
+	}
 	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
 		return nil, nil
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
@@ -104,8 +105,8 @@ func (api *RestAPI) buildParentStationReferences(ctx context.Context, agencyID s
 		if s.Parent == "" {
 			continue
 		}
-		rawID, err := utils.ExtractCodeID(s.Parent)
-		if err != nil {
+		rawID, ok := strings.CutPrefix(s.Parent, agencyID+"_")
+		if !ok || rawID == "" {
 			continue
 		}
 		if _, ok := seen[rawID]; ok {

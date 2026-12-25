@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"database/sql"
 	"net/http"
 	"net/url"
 
@@ -41,24 +42,42 @@ func (api *RestAPI) parseLocationParams(r *http.Request, fieldErrors map[string]
 	}, nil
 }
 
-// validateUserCoordinates validates that userLat and userLon are within valid geographic
-// ranges (latitude [-90, 90] and longitude [-180, 180]) when present.
-func validateUserCoordinates(query url.Values, userLat, userLon float64, fieldErrors map[string][]string) map[string][]string {
-	if query.Get("userLat") != "" && len(fieldErrors["userLat"]) == 0 {
-		if err := utils.ValidateLatitude(userLat); err != nil {
+func validateOptionalFloatField(query url.Values, field string, val float64, validate func(float64) error, fieldErrors map[string][]string) map[string][]string {
+	if query.Get(field) != "" && len(fieldErrors[field]) == 0 {
+		if err := validate(val); err != nil {
 			if fieldErrors == nil {
 				fieldErrors = make(map[string][]string)
 			}
-			fieldErrors["userLat"] = append(fieldErrors["userLat"], err.Error())
-		}
-	}
-	if query.Get("userLon") != "" && len(fieldErrors["userLon"]) == 0 {
-		if err := utils.ValidateLongitude(userLon); err != nil {
-			if fieldErrors == nil {
-				fieldErrors = make(map[string][]string)
-			}
-			fieldErrors["userLon"] = append(fieldErrors["userLon"], err.Error())
+			fieldErrors[field] = append(fieldErrors[field], err.Error())
 		}
 	}
 	return fieldErrors
+}
+
+type reportLocationParams struct {
+	UserLat              sql.NullFloat64
+	UserLon              sql.NullFloat64
+	UserLocationAccuracy sql.NullFloat64
+}
+
+// parseReportLocationParams parses userLat, userLon, and userLocationAccuracy for
+// problem reports. Negative userLocationAccuracy (sent by iOS when a location fix
+// is invalid) clears all three location fields to NULL while keeping the report.
+func parseReportLocationParams(query url.Values, fieldErrors map[string][]string) (reportLocationParams, map[string][]string) {
+	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
+	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
+	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
+
+	if query.Get("userLocationAccuracy") != "" && len(fieldErrors["userLocationAccuracy"]) == 0 && userLocationAccuracy < 0 {
+		return reportLocationParams{}, fieldErrors
+	}
+
+	fieldErrors = validateOptionalFloatField(query, "userLat", userLat, utils.ValidateLatitude, fieldErrors)
+	fieldErrors = validateOptionalFloatField(query, "userLon", userLon, utils.ValidateLongitude, fieldErrors)
+
+	return reportLocationParams{
+		UserLat:              nullableReportFloat(userLat, query.Get("userLat")),
+		UserLon:              nullableReportFloat(userLon, query.Get("userLon")),
+		UserLocationAccuracy: nullableReportFloat(userLocationAccuracy, query.Get("userLocationAccuracy")),
+	}, fieldErrors
 }

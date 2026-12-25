@@ -759,6 +759,17 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 			},
 		},
 		{
+			ID:        "alert-explicit-unknown-effect",
+			Effect:    gtfs.UnknownEffect, // explicit UNKNOWN_EFFECT in protobuf
+			HasEffect: true,
+			InformedEntities: []gtfs.AlertInformedEntity{
+				{
+					AgencyID: &agency,
+					RouteID:  &route,
+				},
+			},
+		},
+		{
 			ID:     "alert-no-effect",
 			Effect: gtfs.NoEffect, // 10 -> NO_EFFECT: Java GtfsRealtimeAlertLibrary emits consequence for any effect present
 			InformedEntities: []gtfs.AlertInformedEntity{
@@ -784,7 +795,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	}
 
 	situations := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", alerts))
-	require.Len(t, situations, 5)
+	require.Len(t, situations, 6)
 
 	// First alert: IDs are prefixed with agency
 	require.Len(t, situations[0].AllAffects, 1)
@@ -810,25 +821,33 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	assert.Equal(t, "40_TRIP1", affect2.TripID)
 	assert.Empty(t, situations[1].Consequences)
 
-	// Third alert: UNKNOWN_EFFECT produces empty consequences, and trip.route_id does not overwrite routeID
+	// Third alert: absent effect (UNKNOWN_EFFECT with HasEffect=false) produces empty consequences,
+	// and trip.route_id does not overwrite routeID
 	require.Len(t, situations[2].AllAffects, 1)
 	affect3 := situations[2].AllAffects[0]
 	assert.Equal(t, "40_2LINE", affect3.RouteID)
 	assert.Equal(t, "40_TRIP_WITH_ROUTE", affect3.TripID)
 	assert.Empty(t, situations[2].Consequences)
 
-	// Fourth alert: NO_EFFECT emits consequence with empty condition and conditionDetails matching Java
+	// Fourth alert: explicit UNKNOWN_EFFECT emits consequence matching Java alert.hasEffect()
 	require.Len(t, situations[3].Consequences, 1)
 	assert.Equal(t, "", situations[3].Consequences[0].Condition)
-	noEffectJSON, err := json.Marshal(situations[3].Consequences[0].ConditionDetails)
+	explicitUnknownJSON, err := json.Marshal(situations[3].Consequences[0].ConditionDetails)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(explicitUnknownJSON))
+
+	// Fifth alert: NO_EFFECT emits consequence with empty condition and conditionDetails matching Java
+	require.Len(t, situations[4].Consequences, 1)
+	assert.Equal(t, "", situations[4].Consequences[0].Condition)
+	noEffectJSON, err := json.Marshal(situations[4].Consequences[0].ConditionDetails)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(noEffectJSON))
 
-	// Fifth alert: trip.route_id is used when trip_id is empty
-	require.Len(t, situations[4].AllAffects, 1)
-	affect5 := situations[4].AllAffects[0]
-	assert.Equal(t, "40_OTHER_ROUTE", affect5.RouteID)
-	assert.Empty(t, affect5.TripID)
+	// Sixth alert: trip.route_id is used when trip_id is empty
+	require.Len(t, situations[5].AllAffects, 1)
+	affect6 := situations[5].AllAffects[0]
+	assert.Equal(t, "40_OTHER_ROUTE", affect6.RouteID)
+	assert.Empty(t, affect6.TripID)
 }
 
 func TestExtractRawEntityIDs(t *testing.T) {

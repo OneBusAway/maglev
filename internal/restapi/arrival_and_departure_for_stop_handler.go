@@ -307,15 +307,20 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// If vehicleId is provided, validate it matches the trip's block instance:
 	// the plural endpoint reports a vehicle that is still on an earlier trip.
 	var vehicle *gtfs.Vehicle
+	var vehicleErr error
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight)
-		if vehicle == nil {
-			api.sendNotFound(w, r)
-			return
-		}
+		vehicle, vehicleErr = api.requestedVehicleForTrip(ctx, params.VehicleID, route.AgencyID, tripID, serviceMidnight)
 	} else {
 		// If vehicleId is not provided, get the vehicle for the trip
-		vehicle = api.vehicleForTrip(ctx, tripID, serviceMidnight)
+		vehicle, vehicleErr = api.vehicleForTrip(ctx, tripID, serviceMidnight)
+	}
+	if vehicleErr != nil {
+		api.dbErrorResponse(w, r, vehicleErr)
+		return
+	}
+	if params.VehicleID != "" && vehicle == nil {
+		api.sendNotFound(w, r)
+		return
 	}
 
 	// Java returns no arrival for a canceled trip by default (hideCanceledTrips,

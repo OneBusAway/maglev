@@ -476,7 +476,7 @@ func TestVehiclesForAgencyHandler_BlockTripSequenceResolved(t *testing.T) {
 	require.NotEmpty(t, blockTrip.ID, "need a trip with a resolvable block sequence in test data")
 
 	const vehicleID = "v_block_seq"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, blockTrip.ID, blockTrip.RouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, blockTrip.ID, blockTrip.RouteID, gtfs.MockVehicleOptions{Timestamp: &serviceDate})
 
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
 	entry := findVehicleStatusByID(model.Data.List, vehicleID)
@@ -529,7 +529,7 @@ func TestVehiclesForAgencyHandler_BlockTripSequenceUsesRequestedTime(t *testing.
 	require.NotEmpty(t, blockTrip.ID, "need a trip with a block sequence resolvable on requestedTime in test data")
 
 	const vehicleID = "v_block_seq_reftime"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, blockTrip.ID, blockTrip.RouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, blockTrip.ID, blockTrip.RouteID, gtfs.MockVehicleOptions{Timestamp: &requestedTime})
 
 	params := url.Values{"time": {strconv.FormatInt(requestedTime.UnixMilli(), 10)}}
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID, params))
@@ -563,7 +563,7 @@ func TestVehiclesForAgencyHandler_BlockTripSequenceUsesAgencyLocalDate(t *testin
 		"need a trip whose block resolves Friday but not Saturday in test data")
 
 	const vehicleID = "v_block_seq_tz"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, blockTrip.ID, blockTrip.RouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, blockTrip.ID, blockTrip.RouteID, gtfs.MockVehicleOptions{Timestamp: &mockNow})
 
 	// No `time` param: the handler must localize "now" to the agency's timezone
 	// (still Friday locally), not use the un-localized UTC instant (already
@@ -782,9 +782,8 @@ func TestVehiclesForAgencyHandler_TimeParameterEpochMs(t *testing.T) {
 
 	trip := mustGetTrip(t, api)
 	const vehicleID = "v_time_epoch_test"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
-
 	refTime := time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC)
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{Timestamp: &refTime})
 	params := url.Values{"time": {strconv.FormatInt(refTime.UnixMilli(), 10)}}
 
 	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID, params))
@@ -812,7 +811,7 @@ func TestVehiclesForAgencyHandler_TimeParameterAbsentUsesClock(t *testing.T) {
 
 	trip := mustGetTrip(t, api)
 	const vehicleID = "v_time_absent_test"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{Timestamp: &mockTime})
 
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
 
@@ -916,9 +915,8 @@ func TestVehiclesForAgencyHandler_ServiceDateIsMidnight(t *testing.T) {
 
 	trip := mustGetTrip(t, api)
 	const vehicleID = "v_service_date_midnight"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
-
 	refTime := time.Date(2024, 3, 15, 14, 37, 42, 0, time.UTC)
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{Timestamp: &refTime})
 	params := url.Values{"time": {strconv.FormatInt(refTime.UnixMilli(), 10)}}
 
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID, params))
@@ -1189,7 +1187,7 @@ func TestVehiclesForAgencyHandler_InterliningActiveTrip(t *testing.T) {
 
 	// Vehicle's GTFS-RT trip is the nominal trip.
 	const vehicleID = "v_interlining"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, nominalID, nominalRow.RouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, nominalID, nominalRow.RouteID, gtfs.MockVehicleOptions{Timestamp: &refTime})
 
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
 	entry := findVehicleStatusByID(model.Data.List, vehicleID)
@@ -1271,7 +1269,7 @@ func TestVehiclesForAgencyHandler_InterliningKeepsNominalTripSituations(t *testi
 	})
 
 	const vehicleID = "v_interlining_situation"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, nominalID, nominalRow.RouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, nominalID, nominalRow.RouteID, gtfs.MockVehicleOptions{Timestamp: &refTime})
 
 	// The alert is scoped to the nominal trip alone, so resolving from the active
 	// trip cannot reach it and the assertions below pin the nominal path itself.
@@ -1361,7 +1359,7 @@ func TestVehiclesForAgencyHandler_InterlinedAcrossRoutes(t *testing.T) {
 	})
 
 	const vehicleID = "v_xroute"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "xroute-nominal", nominalRouteID, gtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "xroute-nominal", nominalRouteID, gtfs.MockVehicleOptions{Timestamp: &refTime})
 
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
 	entry := findVehicleStatusByID(model.Data.List, vehicleID)
@@ -1566,10 +1564,7 @@ func TestVehiclesForAgencyHandler_TripStatusSpecFields(t *testing.T) {
 	}
 }
 
-// The fields this endpoint resolves for itself must keep their existing values.
-// A stale vehicle is the case that catches it: the shared builder returns early for
-// one, so taking position from it would emit (0, 0) next to a real location at the
-// top level.
+// This endpoint uses the reported GPS position and timestamp in tripStatus.
 func TestVehiclesForAgencyHandler_KeepsEndpointOwnedStatusFields(t *testing.T) {
 	now := time.Date(2024, 11, 4, 12, 0, 0, 0, time.UTC)
 	api := createTestApiWithClock(t, clock.NewMockClock(now))
@@ -1580,13 +1575,12 @@ func TestVehiclesForAgencyHandler_KeepsEndpointOwnedStatusFields(t *testing.T) {
 	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripID)
 	require.NoError(t, err)
 
-	const vehicleID = "v_stale_position"
+	const vehicleID = "v_reported_position"
 	vehicleLat, vehicleLon := float32(lat), float32(lon)
-	// Well outside the staleness window, so the builder treats it as untracked.
-	staleTimestamp := now.Add(-2 * time.Hour)
+	timestamp := now.Add(-5 * time.Minute)
 	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, tripID, trip.RouteID, gtfs.MockVehicleOptions{
 		Position:  &gogtfs.Position{Latitude: &vehicleLat, Longitude: &vehicleLon},
-		Timestamp: &staleTimestamp,
+		Timestamp: &timestamp,
 	})
 
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
@@ -1603,16 +1597,11 @@ func TestVehiclesForAgencyHandler_KeepsEndpointOwnedStatusFields(t *testing.T) {
 
 	assert.Equal(t, entry.Status, status.Status, "status is mirrored from the entry")
 	assert.Equal(t, entry.Phase, status.Phase, "phase is mirrored from the entry")
-	assert.Equal(t, staleTimestamp.UnixMilli(), status.LastUpdateTime.Time.UnixMilli(),
+	assert.Equal(t, timestamp.UnixMilli(), status.LastUpdateTime.Time.UnixMilli(),
 		"lastUpdateTime comes from the vehicle timestamp")
 }
 
-// An interlined vehicle must report the same stops whether or not its position is
-// stale. BuildVehicleStatus only rewrites the status's ActiveTripID for a fresh
-// vehicle, and BuildTripStatus picks its DB trip up from there, so a handler that
-// passes the resolved active trip gets it honoured for stale vehicles only and the
-// answer flips across the staleness window.
-func TestVehiclesForAgencyHandler_InterlinedStopsMatchAcrossStaleness(t *testing.T) {
+func TestVehiclesForAgencyHandler_InterlinedTripOmittedWhenStale(t *testing.T) {
 	ctx := context.Background()
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -1626,7 +1615,7 @@ func TestVehiclesForAgencyHandler_InterlinedStopsMatchAcrossStaleness(t *testing
 	require.NoError(t, err)
 
 	const vehicleID = "v_interlined_staleness"
-	statusFor := func(t *testing.T, timestamp time.Time) *models.TripStatus {
+	entryFor := func(t *testing.T, timestamp time.Time) *models.VehicleStatus {
 		t.Helper()
 		api.GtfsManager.MockResetRealTimeData()
 		ts := timestamp
@@ -1636,19 +1625,17 @@ func TestVehiclesForAgencyHandler_InterlinedStopsMatchAcrossStaleness(t *testing
 		_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
 		entry := findVehicleStatusByID(model.Data.List, vehicleID)
 		require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
-		require.NotNil(t, entry.TripStatus)
-		return entry.TripStatus
+		return entry
 	}
 
-	fresh := statusFor(t, refTime)
-	stale := statusFor(t, refTime.Add(-2*time.Hour))
+	fresh := entryFor(t, refTime)
+	require.NotNil(t, fresh.TripStatus)
+	assert.Equal(t, utils.FormCombinedID(testdata.Raba.ID, nominalID), fresh.TripID)
+	assert.Equal(t, utils.FormCombinedID(testdata.Raba.ID, resolvedActiveID), fresh.TripStatus.ActiveTripID)
 
-	assert.Equal(t, stale.ClosestStop, fresh.ClosestStop,
-		"closestStop must not depend on whether the vehicle is stale")
-	assert.Equal(t, stale.NextStop, fresh.NextStop,
-		"nextStop must not depend on whether the vehicle is stale")
-	assert.Equal(t, stale.TotalDistanceAlongTrip, fresh.TotalDistanceAlongTrip,
-		"the trip's total distance must not depend on staleness")
+	stale := entryFor(t, refTime.Add(-2*time.Hour))
+	assert.Empty(t, stale.TripID)
+	assert.Nil(t, stale.TripStatus)
 }
 
 // A feed without bearings is common (Puget Sound's agency 40 feed has none), and
@@ -1676,7 +1663,6 @@ func TestVehiclesForAgencyHandler_OrientationAndLastKnownLocationWithoutBearing(
 		_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("TA"))
 		entry := findVehicleStatusByID(model.Data.List, vehicleID)
 		require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
-		require.NotNil(t, entry.TripStatus)
 
 		_, details := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-details/TA_T1.json?key=TEST")
 		require.NotNil(t, details.Data.Entry.Status)
@@ -1689,6 +1675,7 @@ func TestVehiclesForAgencyHandler_OrientationAndLastKnownLocationWithoutBearing(
 			Timestamp: &now,
 		})
 
+		require.NotNil(t, status)
 		assert.InDelta(t, 45.0, status.Orientation, 0.0001, "heading of the north-east leg, inferred from the shape")
 		assert.InDelta(t, tripDetails.Orientation, status.Orientation, 0.0001, "must match trip-details for the same vehicle")
 
@@ -1704,21 +1691,21 @@ func TestVehiclesForAgencyHandler_OrientationAndLastKnownLocationWithoutBearing(
 			Timestamp: &now,
 		})
 
+		require.NotNil(t, status)
 		assert.InDelta(t, 270.0, status.Orientation, 0.0001, "GTFS bearing 180 is OBA orientation 270")
 		require.NotNil(t, status.LastKnownLocation, "lastKnownLocation does not depend on the bearing")
 		assert.InDelta(t, float64(vehicleLat), status.LastKnownLocation.Lat, 0.0001)
 		assert.InDelta(t, float64(vehicleLon), status.LastKnownLocation.Lon, 0.0001)
 	})
 
-	t.Run("stale vehicle without bearing is unchanged", func(t *testing.T) {
+	t.Run("stale vehicle without bearing has no trip status", func(t *testing.T) {
 		stale := now.Add(-2 * time.Hour)
 		status, _ := statusFor(t, gtfs.MockVehicleOptions{
 			Position:  &gogtfs.Position{},
 			Timestamp: &stale,
 		})
 
-		assert.Nil(t, status.LastKnownLocation, "the builder has no live position for a stale vehicle")
-		assert.Zero(t, status.Orientation)
+		assert.Nil(t, status)
 	})
 }
 
