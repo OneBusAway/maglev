@@ -5125,13 +5125,16 @@ SELECT
     t.min_arrival_time AS earliest_time,
     t.max_departure_time AS latest_time
 FROM trips t
-WHERE t.block_id = ?
+JOIN routes r ON r.id = t.route_id
+WHERE t.block_id = ?1
+  AND r.agency_id = ?2
   AND t.service_id IN (/*SLICE:service_ids*/?)
 ORDER BY t.min_arrival_time, t.id
 `
 
 type GetTripsByBlockIDOrderedParams struct {
 	BlockID    sql.NullString
+	AgencyID   string
 	ServiceIds []string
 }
 
@@ -5143,10 +5146,12 @@ type GetTripsByBlockIDOrderedRow struct {
 	LatestTime   sql.NullInt64
 }
 
+// A block is keyed by agency and block_id; see GetBlockDetails.
 func (q *Queries) GetTripsByBlockIDOrdered(ctx context.Context, arg GetTripsByBlockIDOrderedParams) ([]GetTripsByBlockIDOrderedRow, error) {
 	query := getTripsByBlockIDOrdered
 	var queryParams []interface{}
 	queryParams = append(queryParams, arg.BlockID)
+	queryParams = append(queryParams, arg.AgencyID)
 	if len(arg.ServiceIds) > 0 {
 		for _, v := range arg.ServiceIds {
 			queryParams = append(queryParams, v)

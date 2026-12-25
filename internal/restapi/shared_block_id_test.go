@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -124,4 +125,17 @@ func TestSharedBlockID_ScheduleForStop(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// TestSharedBlockID_ResolveActiveTrip covers the block lookup behind a vehicle's
+// active trip. At 16:30 only b1 runs, so a1 must not resolve to it.
+func TestSharedBlockID_ResolveActiveTrip(t *testing.T) {
+	api := createSharedBlockIDApi(t)
+	at := sharedBlockServiceDate.Add(16*time.Hour + 30*time.Minute)
+
+	tripID, _ := api.resolveActiveTripID(context.Background(), "a1", at)
+	assert.Equal(t, "a1", tripID)
+
+	tripID, _ = api.resolveActiveTripID(context.Background(), "b2", at)
+	assert.Equal(t, "b1", tripID)
 }

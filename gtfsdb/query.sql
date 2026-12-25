@@ -842,6 +842,7 @@ JOIN stops s ON st.stop_id = s.id
 WHERE st.stop_id IN (sqlc.slice('stop_ids'));
 
 -- name: GetTripsByBlockIDOrdered :many
+-- A block is keyed by agency and block_id; see GetBlockDetails.
 SELECT
     t.id,
     t.block_id,
@@ -849,7 +850,9 @@ SELECT
     t.min_arrival_time AS earliest_time,
     t.max_departure_time AS latest_time
 FROM trips t
-WHERE t.block_id = ?
+JOIN routes r ON r.id = t.route_id
+WHERE t.block_id = sqlc.arg(block_id)
+  AND r.agency_id = sqlc.arg(agency_id)
   AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY t.min_arrival_time, t.id;
 

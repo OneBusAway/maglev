@@ -1129,6 +1129,7 @@ func findInterliningScenario(t *testing.T, api *RestAPI) (string, string, time.T
 		seen[row.BlockID.String] = true
 		ordered, err := api.GtfsManager.GtfsDB.Queries.GetTripsByBlockIDOrdered(ctx, gtfsdb.GetTripsByBlockIDOrderedParams{
 			BlockID:    row.BlockID,
+			AgencyID:   testdata.Raba.ID,
 			ServiceIds: serviceIDs,
 		})
 		if err != nil || len(ordered) < 2 {

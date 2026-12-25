@@ -2,7 +2,6 @@ package restapi
 
 import (
 	"context"
-	"database/sql"
 	"math"
 	"time"
 
@@ -176,16 +175,22 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 		return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
 	}
 
+	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, nominalTrip.RouteID)
+	if err != nil {
+		return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
+	}
+	block := blockTripsKey{agencyID: route.AgencyID, blockID: nulls.StringOrEmpty(nominalTrip.BlockID)}
+
 	// Check the current service day, then the previous day for trips whose windows
 	// run past 24:00 (GTFS allows e.g. 25:30:00). Each day's offset is measured from
 	// its own Start, because two Starts are 23h or 25h apart when the clocks change.
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, int64(referenceTime.Sub(serviceDay.Start(loc)))); ok {
+	if tripID, ok := api.activeTripInBlockAt(ctx, block, serviceDay, int64(referenceTime.Sub(serviceDay.Start(loc)))); ok {
 		return tripID, serviceDay
 	}
 	// Step back by calendar date: subtracting a day from referenceTime can land in
 	// a skipped midnight hour, which Go moves to the day before.
 	prevDay := serviceDay.AddDays(-1)
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, prevDay, int64(referenceTime.Sub(prevDay.Start(loc)))); ok {
+	if tripID, ok := api.activeTripInBlockAt(ctx, block, prevDay, int64(referenceTime.Sub(prevDay.Start(loc)))); ok {
 		return tripID, prevDay
 	}
 
@@ -205,14 +210,15 @@ func (api *RestAPI) nominalTripServiceDate(ctx context.Context, trip gtfsdb.Trip
 
 // activeTripInBlockAt returns the block trip whose scheduled window contains
 // offsetNs on serviceDay's active services, if any.
-func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay servicedate.Date, offsetNs int64) (string, bool) {
+func (api *RestAPI) activeTripInBlockAt(ctx context.Context, block blockTripsKey, serviceDay servicedate.Date, offsetNs int64) (string, bool) {
 	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 	if err != nil || len(serviceIDs) == 0 {
 		return "", false
 	}
 
 	blockTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByBlockIDOrdered(ctx, gtfsdb.GetTripsByBlockIDOrderedParams{
-		BlockID:    blockID,
+		BlockID:    nulls.String(block.blockID),
+		AgencyID:   block.agencyID,
 		ServiceIds: serviceIDs,
 	})
 	if err != nil {
