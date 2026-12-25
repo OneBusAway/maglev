@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1175,6 +1177,35 @@ func TestRedactURLError_RedactsRedirectLocation(t *testing.T) {
 				assert.NotContains(t, gotURL.Error(), secret)
 				assert.NotContains(t, gotURL.Err.Error(), secret)
 			}
+		})
+	}
+}
+
+func TestLoadStaticRefreshInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		want        time.Duration
+	}{
+		{"default", `{}`, 24 * time.Hour},
+		{"configured", `{"gtfs-static-refresh-interval":"6h"}`, 6 * time.Hour},
+		{"minimum", `{"gtfs-static-refresh-interval":"1m"}`, time.Minute},
+		{"below minimum", `{"gtfs-static-refresh-interval":"59s"}`, 0},
+		{"negative", `{"gtfs-static-refresh-interval":"-1h"}`, 0},
+		{"zero", `{"gtfs-static-refresh-interval":"0s"}`, 0},
+		{"invalid duration", `{"gtfs-static-refresh-interval":"daily"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			require.NoError(t, os.WriteFile(path, []byte(tc.input), 0o600))
+			cfg, err := LoadFromFile(path)
+			if tc.want == 0 {
+				require.ErrorContains(t, err, "gtfs-static-refresh-interval must be a duration of at least 1 minute")
+				return
+			}
+			require.NoError(t, err)
+			data, err := cfg.ToGtfsConfigData()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, data.StaticRefreshInterval)
 		})
 	}
 }

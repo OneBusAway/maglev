@@ -212,6 +212,12 @@ func (manager *Manager) MarkReady() {
 // The source can be either a URL or a local file path
 func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
+	if config.StaticRefreshInterval < 0 {
+		return nil, fmt.Errorf("gtfs-static-refresh-interval must be positive")
+	}
+	if config.StaticRefreshInterval == 0 {
+		config.StaticRefreshInterval = appconf.DefaultStaticRefreshInterval
+	}
 
 	// Use configurable backoffs or default to production values
 	backoffs := config.StartupRetries
