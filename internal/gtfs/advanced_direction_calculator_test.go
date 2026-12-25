@@ -889,6 +889,37 @@ func TestCalculateOrientationAtStop_LaterVisitToRepeatedPlace(t *testing.T) {
 	assert.Equal(t, "W", calc.getAngleAsDirection(orientation))
 }
 
+// TestCalculateOrientationAtStop_RepeatedPointKeepsShapeDistances is a loop
+// that ends where it starts, with one point repeated at the same
+// shape_dist_traveled. Without the repeat the distances increase, so they
+// place the stop at the end of the loop (S). Checking them before dropping the
+// repeat would reject them, and matching by place would take the start (E).
+func TestCalculateOrientationAtStop_RepeatedPointKeepsShapeDistances(t *testing.T) {
+	ctx := context.Background()
+	const shapeID = "loop"
+	const u = 1.0 / 1024
+
+	withDist := func(lat, lon float64, seq int64, dist float64) gtfsdb.GetShapePointsWithDistanceRow {
+		r := shapeRow(lat, lon, seq)
+		r.ShapeDistTraveled = sql.NullFloat64{Float64: dist, Valid: true}
+		return r
+	}
+
+	shape := []gtfsdb.GetShapePointsWithDistanceRow{
+		withDist(0, 0, 1, 0),
+		withDist(0, u, 2, 100),
+		withDist(0, u, 3, 100),
+		withDist(u, u, 4, 200),
+		withDist(u, 0, 5, 300),
+		withDist(0, 0, 6, 400),
+	}
+	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+
+	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 400, 0, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
+}
+
 // TestCalculateOrientationAtStop_StopAtOrdinaryPointDistance is King County
 // Metro stop 1085 on shape 20049008. Its shape_dist_traveled also equals a
 // point's (163), but that point is not repeated, so the stop keeps the segment

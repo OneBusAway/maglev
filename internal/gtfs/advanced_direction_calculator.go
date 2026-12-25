@@ -368,7 +368,10 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 	closestIdx := 0
 	minDiff := math.MaxFloat64
 
-	// Use shape_dist_traveled if available (distTraveled >= 0)
+	// Use shape_dist_traveled if available (distTraveled >= 0). Check the
+	// distances after dropping repeated points: a repeat usually has the same
+	// distance as the point before it, and that should not make the whole
+	// shape fall back to matching by place.
 	locatedByDistance := distTraveled >= 0 && shapeDistancesCanLocateAStop(shapePoints)
 	if locatedByDistance {
 		// Find the closest shape point using shape_dist_traveled
