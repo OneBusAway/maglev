@@ -31,7 +31,7 @@ type tripsForRouteServiceDay struct {
 func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request) {
 	includeReferences, referenceErrors := ShouldIncludeReferences(r, nil)
 
-	ctx := r.Context()
+	ctx := gtfsdb.WithMergedAgencyBlocks(r.Context())
 
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 

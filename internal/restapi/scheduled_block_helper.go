@@ -794,7 +794,8 @@ type blockTripRef struct {
 }
 
 // blockTripIDsForServiceDate returns the IDs of trips that share targetTripID's
-// block and are active on serviceDate. Falls back to [targetTripID] when the
+// block and are active on serviceDate. A block belongs to one agency unless ctx
+// carries gtfsdb.WithMergedAgencyBlocks. Falls back to [targetTripID] when the
 // trip has no block or block lookup fails.
 func (api *RestAPI) blockTripIDsForServiceDate(
 	ctx context.Context,
@@ -841,6 +842,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
 		return fallback
 	}
+	blockTrips = gtfsdb.TripsInBlockOf(ctx, blockTrips, targetTripID)
 	if len(blockTrips) == 0 {
 		return fallback
 	}

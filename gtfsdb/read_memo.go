@@ -22,9 +22,10 @@ type readMemo struct {
 }
 
 type blockTripSequenceKey struct {
-	tripID     string
-	blockID    sql.NullString
-	serviceIDs string
+	tripID        string
+	blockID       sql.NullString
+	serviceIDs    string
+	mergeAgencies bool
 }
 
 type readMemoKey struct{}
@@ -137,7 +138,7 @@ func (r MemoReader) GetFrequenciesForTrip(ctx context.Context, tripID string) ([
 }
 
 // GetBlockTripSequence is Queries.GetBlockTripSequence, memoized by trip ID,
-// block ID, and canonicalized active service ID set.
+// block ID, agency merging, and canonicalized active service ID set.
 func (r MemoReader) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSequenceParams) (int64, error) {
 	key := makeBlockTripSequenceKey(arg)
 	return memoized(r.memo, func(m *readMemo) map[blockTripSequenceKey]int64 { return m.blockTripSequence }, key,
@@ -147,18 +148,20 @@ func (r MemoReader) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSe
 func makeBlockTripSequenceKey(arg GetBlockTripSequenceParams) blockTripSequenceKey {
 	if len(arg.ServiceIds) <= 1 {
 		return blockTripSequenceKey{
-			tripID:     arg.TripID,
-			blockID:    arg.BlockID,
-			serviceIDs: strings.Join(arg.ServiceIds, "\x00"),
+			tripID:        arg.TripID,
+			blockID:       arg.BlockID,
+			mergeAgencies: arg.MergeAgencies,
+			serviceIDs:    strings.Join(arg.ServiceIds, "\x00"),
 		}
 	}
 	sorted := slices.Clone(arg.ServiceIds)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
 	return blockTripSequenceKey{
-		tripID:     arg.TripID,
-		blockID:    arg.BlockID,
-		serviceIDs: strings.Join(sorted, "\x00"),
+		tripID:        arg.TripID,
+		blockID:       arg.BlockID,
+		mergeAgencies: arg.MergeAgencies,
+		serviceIDs:    strings.Join(sorted, "\x00"),
 	}
 }
 

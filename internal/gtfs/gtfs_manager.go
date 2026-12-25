@@ -790,7 +790,7 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 	}
 
 	blockTripIDs := make(map[string]bool, len(blockTrips))
-	for _, trip := range blockTrips {
+	for _, trip := range gtfsdb.TripsInBlockOf(ctx, blockTrips, tripID) {
 		blockTripIDs[trip.ID] = true
 	}
 

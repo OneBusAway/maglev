@@ -2244,25 +2244,35 @@ func (q *Queries) GetBlockTripIndexIDsForRoute(ctx context.Context, arg GetBlock
 
 const getBlockTripSequence = `-- name: GetBlockTripSequence :one
 WITH BlockTrips AS (
-    SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
-    FROM trips
-    WHERE block_id = ?2
+    SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+        ORDER BY min_arrival_time, id
+    ) - 1 AS seq
+    FROM (SELECT CAST(?2 AS BOOLEAN) AS merge_agencies) AS scope
+    CROSS JOIN trips
+    WHERE block_id = ?3
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT seq FROM BlockTrips WHERE id = ?1
 `
 
 type GetBlockTripSequenceParams struct {
-	TripID     string
-	BlockID    sql.NullString
-	ServiceIds []string
+	TripID        string
+	MergeAgencies bool
+	BlockID       sql.NullString
+	ServiceIds    []string
 }
 
-// Calculates a trip's zero-based index within its block's ordered sequence,
+// Calculates a trip's zero-based index within its block's ordered sequence.
+// Partitioning by agency keeps out another agency's block with the same block_id,
+// unless merge_agencies is set (see WithMergedAgencyBlocks). sqlc does not see a
+// parameter inside OVER, so merge_agencies is bound in FROM.
 func (q *Queries) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSequenceParams) (int64, error) {
 	query := getBlockTripSequence
 	var queryParams []interface{}
 	queryParams = append(queryParams, arg.TripID)
+	queryParams = append(queryParams, arg.MergeAgencies)
 	queryParams = append(queryParams, arg.BlockID)
 	if len(arg.ServiceIds) > 0 {
 		for _, v := range arg.ServiceIds {
@@ -2498,26 +2508,34 @@ SELECT st.trip_id, st.arrival_time, st.departure_time, st.stop_id, st.stop_seque
 FROM stop_times st
 WHERE st.trip_id = (
     SELECT next_trip_id FROM (
-        SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
-        FROM trips
-        WHERE block_id = ?1
+        SELECT id, LEAD(id) OVER (
+            PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+            ORDER BY min_arrival_time, id
+        ) AS next_trip_id
+        FROM (SELECT CAST(?1 AS BOOLEAN) AS merge_agencies) AS scope
+        CROSS JOIN trips
+        WHERE block_id = ?2
           AND service_id IN (/*SLICE:service_ids*/?)
-    ) WHERE id = ?3
+    ) WHERE id = ?4
 )
 ORDER BY st.stop_sequence ASC
 LIMIT 1
 `
 
 type GetFirstStopOfNextTripInBlockParams struct {
-	BlockID    sql.NullString
-	ServiceIds []string
-	TripID     string
+	MergeAgencies bool
+	BlockID       sql.NullString
+	ServiceIds    []string
+	TripID        string
 }
 
-// Uses LEAD() to find the next trip and directly fetches its first stop,
+// Uses LEAD() to find the next trip and directly fetches its first stop.
+// Partitioned by agency for the same reason as GetBlockTripSequence.
 func (q *Queries) GetFirstStopOfNextTripInBlock(ctx context.Context, arg GetFirstStopOfNextTripInBlockParams) (StopTime, error) {
 	query := getFirstStopOfNextTripInBlock
 	var queryParams []interface{}
+	queryParams = append(queryParams, arg.MergeAgencies)
 	queryParams = append(queryParams, arg.BlockID)
 	if len(arg.ServiceIds) > 0 {
 		for _, v := range arg.ServiceIds {
@@ -2791,10 +2809,19 @@ const getNextAndPreviousTripsInBlock = `-- name: GetNextAndPreviousTripsInBlock 
 WITH NavTrips AS (
     SELECT
         id,
-        LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
-        LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
-    FROM trips
-    WHERE block_id = ?2
+        LAG(id) OVER (
+            PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+            ORDER BY min_arrival_time, id
+        ) AS prev_trip_id,
+        LEAD(id) OVER (
+            PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+            ORDER BY min_arrival_time, id
+        ) AS next_trip_id
+    FROM (SELECT CAST(?2 AS BOOLEAN) AS merge_agencies) AS scope
+    CROSS JOIN trips
+    WHERE block_id = ?3
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT prev_trip_id, next_trip_id
@@ -2803,9 +2830,10 @@ WHERE id = ?1
 `
 
 type GetNextAndPreviousTripsInBlockParams struct {
-	TripID     string
-	BlockID    sql.NullString
-	ServiceIds []string
+	TripID        string
+	MergeAgencies bool
+	BlockID       sql.NullString
+	ServiceIds    []string
 }
 
 type GetNextAndPreviousTripsInBlockRow struct {
@@ -2813,11 +2841,13 @@ type GetNextAndPreviousTripsInBlockRow struct {
 	NextTripID interface{}
 }
 
-// Uses LAG/LEAD window functions to find prev/next trip IDs in one query,
+// Uses LAG/LEAD window functions to find prev/next trip IDs in one query.
+// Partitioned by agency for the same reason as GetBlockTripSequence.
 func (q *Queries) GetNextAndPreviousTripsInBlock(ctx context.Context, arg GetNextAndPreviousTripsInBlockParams) (GetNextAndPreviousTripsInBlockRow, error) {
 	query := getNextAndPreviousTripsInBlock
 	var queryParams []interface{}
 	queryParams = append(queryParams, arg.TripID)
+	queryParams = append(queryParams, arg.MergeAgencies)
 	queryParams = append(queryParams, arg.BlockID)
 	if len(arg.ServiceIds) > 0 {
 		for _, v := range arg.ServiceIds {
@@ -5060,23 +5090,26 @@ func (q *Queries) GetTripTimeBoundsByIDs(ctx context.Context, tripIds []string) 
 
 const getTripsByBlockID = `-- name: GetTripsByBlockID :many
 SELECT
-    id,
-    route_id,
-    service_id,
-    trip_headsign,
-    trip_short_name,
-    direction_id,
-    block_id,
-    shape_id
+    t.id,
+    t.route_id,
+    r.agency_id,
+    t.service_id,
+    t.trip_headsign,
+    t.trip_short_name,
+    t.direction_id,
+    t.block_id,
+    t.shape_id
 FROM
-    trips
+    trips t
+    JOIN routes r ON r.id = t.route_id
 WHERE
-    block_id = ?
+    t.block_id = ?
 `
 
 type GetTripsByBlockIDRow struct {
 	ID            string
 	RouteID       string
+	AgencyID      string
 	ServiceID     string
 	TripHeadsign  sql.NullString
 	TripShortName sql.NullString
@@ -5085,6 +5118,8 @@ type GetTripsByBlockIDRow struct {
 	ShapeID       sql.NullString
 }
 
+// Agencies can share a block_id, so the rows can belong to several blocks.
+// TripsInBlockOf narrows them to one trip's block.
 func (q *Queries) GetTripsByBlockID(ctx context.Context, blockID sql.NullString) ([]GetTripsByBlockIDRow, error) {
 	rows, err := q.query(ctx, q.getTripsByBlockIDStmt, getTripsByBlockID, blockID)
 	if err != nil {
@@ -5097,6 +5132,7 @@ func (q *Queries) GetTripsByBlockID(ctx context.Context, blockID sql.NullString)
 		if err := rows.Scan(
 			&i.ID,
 			&i.RouteID,
+			&i.AgencyID,
 			&i.ServiceID,
 			&i.TripHeadsign,
 			&i.TripShortName,

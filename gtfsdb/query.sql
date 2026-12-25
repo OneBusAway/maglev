@@ -763,19 +763,23 @@ ORDER BY
     stop_sequence;
 
 -- name: GetTripsByBlockID :many
+-- Agencies can share a block_id, so the rows can belong to several blocks.
+-- TripsInBlockOf narrows them to one trip's block.
 SELECT
-    id,
-    route_id,
-    service_id,
-    trip_headsign,
-    trip_short_name,
-    direction_id,
-    block_id,
-    shape_id
+    t.id,
+    t.route_id,
+    r.agency_id,
+    t.service_id,
+    t.trip_headsign,
+    t.trip_short_name,
+    t.direction_id,
+    t.block_id,
+    t.shape_id
 FROM
-    trips
+    trips t
+    JOIN routes r ON r.id = t.route_id
 WHERE
-    block_id = ?;
+    t.block_id = ?;
 
 -- name: GetCalendarByServiceID :one
 SELECT
@@ -1490,23 +1494,41 @@ FROM (
 );
 
 -- name: GetBlockTripSequence :one
--- Calculates a trip's zero-based index within its block's ordered sequence,
+-- Calculates a trip's zero-based index within its block's ordered sequence.
+-- Partitioning by agency keeps out another agency's block with the same block_id,
+-- unless merge_agencies is set (see WithMergedAgencyBlocks). sqlc does not see a
+-- parameter inside OVER, so merge_agencies is bound in FROM.
 WITH BlockTrips AS (
-    SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
-    FROM trips
+    SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+        ORDER BY min_arrival_time, id
+    ) - 1 AS seq
+    FROM (SELECT CAST(@merge_agencies AS BOOLEAN) AS merge_agencies) AS scope
+    CROSS JOIN trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
 )
 SELECT seq FROM BlockTrips WHERE id = @trip_id;
 
 -- name: GetNextAndPreviousTripsInBlock :one
--- Uses LAG/LEAD window functions to find prev/next trip IDs in one query,
+-- Uses LAG/LEAD window functions to find prev/next trip IDs in one query.
+-- Partitioned by agency for the same reason as GetBlockTripSequence.
 WITH NavTrips AS (
     SELECT
         id,
-        LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
-        LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
-    FROM trips
+        LAG(id) OVER (
+            PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+            ORDER BY min_arrival_time, id
+        ) AS prev_trip_id,
+        LEAD(id) OVER (
+            PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+            ORDER BY min_arrival_time, id
+        ) AS next_trip_id
+    FROM (SELECT CAST(@merge_agencies AS BOOLEAN) AS merge_agencies) AS scope
+    CROSS JOIN trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
 )
@@ -1515,13 +1537,19 @@ FROM NavTrips
 WHERE id = @trip_id;
 
 -- name: GetFirstStopOfNextTripInBlock :one
--- Uses LEAD() to find the next trip and directly fetches its first stop,
+-- Uses LEAD() to find the next trip and directly fetches its first stop.
+-- Partitioned by agency for the same reason as GetBlockTripSequence.
 SELECT st.*
 FROM stop_times st
 WHERE st.trip_id = (
     SELECT next_trip_id FROM (
-        SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
-        FROM trips
+        SELECT id, LEAD(id) OVER (
+            PARTITION BY CASE WHEN scope.merge_agencies THEN NULL
+            ELSE (SELECT r.agency_id FROM routes r WHERE r.id = trips.route_id) END
+            ORDER BY min_arrival_time, id
+        ) AS next_trip_id
+        FROM (SELECT CAST(@merge_agencies AS BOOLEAN) AS merge_agencies) AS scope
+        CROSS JOIN trips
         WHERE block_id = @block_id
           AND service_id IN (sqlc.slice('service_ids'))
     ) WHERE id = @trip_id
