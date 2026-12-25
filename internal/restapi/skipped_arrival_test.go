@@ -33,36 +33,79 @@ func TestStopArrivalsOmitSkippedVisit(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Len(t, baseline.Data.Entry.ArrivalsAndDepartures, 1)
 	require.False(t, baseline.Data.Entry.ArrivalsAndDepartures[0].Predicted)
-	wire, err := proto.Marshal(&gtfsrt.FeedMessage{
-		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(uint64(now.Unix()))},
-		Entity: []*gtfsrt.FeedEntity{{Id: proto.String("trip-update"), TripUpdate: &gtfsrt.TripUpdate{
-			Trip:      &gtfsrt.TripDescriptor{TripId: proto.String("t"), StartDate: proto.String("20261216")},
-			Timestamp: proto.Uint64(uint64(now.Unix())),
-			StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{
-				{StopSequence: proto.Uint32(20), ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED.Enum()},
-				{StopSequence: proto.Uint32(30), Arrival: &gtfsrt.TripUpdate_StopTimeEvent{Delay: proto.Int32(0)}},
-			},
-		}}},
-	})
-	require.NoError(t, err)
-	parsed, err := gtfs.ParseRealtime(wire, &gtfs.ParseRealtimeOptions{})
-	require.NoError(t, err)
-	require.Len(t, parsed.Trips, 1)
-	require.Equal(t, gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED, parsed.Trips[0].StopTimeUpdates[0].ScheduleRelationship)
-	api.GtfsManager.SetRealTimeTripsForTest(parsed.Trips)
+	const serviceDay = "20261216"
+	serviceDate := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	single := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/Metro_b.json?key=TEST&tripId=Metro_t&serviceDate=%d", serviceDate.UnixMilli())
+	for _, tc := range []struct {
+		name        string
+		date        string
+		sequence    *uint32
+		stopID      *string
+		wantSkipped bool
+	}{
+		{"matching sequence", serviceDay, proto.Uint32(20), nil, true},
+		{"different service date", "20261215", proto.Uint32(20), nil, false},
+		{"matching stop ID without sequence", serviceDay, nil, proto.String("b"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire, err := proto.Marshal(&gtfsrt.FeedMessage{
+				Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(uint64(now.Unix()))},
+				Entity: []*gtfsrt.FeedEntity{{Id: proto.String("trip-update"), TripUpdate: &gtfsrt.TripUpdate{
+					Trip:      &gtfsrt.TripDescriptor{TripId: proto.String("t"), StartDate: proto.String(tc.date)},
+					Timestamp: proto.Uint64(uint64(now.Unix())),
+					StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{
+						{StopSequence: tc.sequence, StopId: tc.stopID, ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED.Enum()},
+						{StopSequence: proto.Uint32(30), Arrival: &gtfsrt.TripUpdate_StopTimeEvent{Delay: proto.Int32(0)}},
+					},
+				}}},
+			})
+			require.NoError(t, err)
+			parsed, err := gtfs.ParseRealtime(wire, &gtfs.ParseRealtimeOptions{})
+			require.NoError(t, err)
+			require.Len(t, parsed.Trips, 1)
+			api.GtfsManager.SetRealTimeTripsForTest(parsed.Trips)
 
-	_, nextStop := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL("Metro_c"))
-	require.Len(t, nextStop.Data.Entry.ArrivalsAndDepartures, 1, "the following stop remains served")
+			_, nextStop := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL("Metro_c"))
+			require.Len(t, nextStop.Data.Entry.ArrivalsAndDepartures, 1, "the following stop remains served")
 
-	_, withRT := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, middle)
-	assert.Empty(t, withRT.Data.Entry.ArrivalsAndDepartures)
-
-	path := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/Metro_b.json?key=TEST&tripId=Metro_t&serviceDate=%d", time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).UnixMilli())
-	singleResponse, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, path)
-	assert.Equal(t, http.StatusNotFound, singleResponse.StatusCode)
+			listResponse, list := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, middle)
+			require.Equal(t, http.StatusOK, listResponse.StatusCode)
+			singleResponse, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, single)
+			if tc.wantSkipped {
+				assert.Empty(t, list.Data.Entry.ArrivalsAndDepartures)
+				assert.Equal(t, http.StatusNotFound, singleResponse.StatusCode)
+				return
+			}
+			require.Len(t, list.Data.Entry.ArrivalsAndDepartures, 1)
+			assert.Equal(t, "Metro_t", list.Data.Entry.ArrivalsAndDepartures[0].TripID)
+			assert.Equal(t, http.StatusOK, singleResponse.StatusCode)
+		})
+	}
 
 	api.Clock = clock.NewMockClock(now.Add(6 * time.Minute))
 	_, expired := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, middle)
 	require.Len(t, expired.Data.Entry.ArrivalsAndDepartures, 1, "an expired update must stop hiding the visit")
 	assert.False(t, expired.Data.Entry.ArrivalsAndDepartures[0].Predicted)
+}
+
+func TestGetPredictedTimes_DelayPropagatesAcrossSkippedStop(t *testing.T) {
+	serviceDate := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(8*time.Hour + 9*time.Minute)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "skipped-delay.zip", skippedStopFixtureFiles())
+	delay := 2 * time.Minute
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+		ID: gtfs.TripID{ID: "t", HasStartDate: true, StartDate: serviceDate},
+		StopTimeUpdates: []gtfs.StopTimeUpdate{
+			{StopSequence: proto.Uint32(10), Departure: &gtfs.StopTimeEvent{Delay: &delay}},
+			{StopSequence: proto.Uint32(20), ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED},
+		},
+	}})
+
+	scheduled := serviceDate.Add(8*time.Hour + 20*time.Minute)
+	arrival, departure, predicted, skipped := api.getPredictedTimes(
+		t.Context(), "t", serviceDate, "c", 30, scheduled, scheduled)
+	assert.True(t, predicted)
+	assert.False(t, skipped)
+	assert.Equal(t, scheduled.Add(delay), arrival)
+	assert.Equal(t, scheduled.Add(delay), departure)
 }
