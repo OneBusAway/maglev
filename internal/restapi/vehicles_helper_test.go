@@ -342,7 +342,7 @@ func TestResolveActiveTripID(t *testing.T) {
 		got, gotDate := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, active.ID, got,
 			"expected the trip whose scheduled window contains the reference time")
-		assert.True(t, serviceDate.Equal(gotDate),
+		assert.Equal(t, servicedate.Of(serviceDate), gotDate,
 			"a same-day match keeps the reference date, got %v", gotDate)
 	})
 
@@ -403,7 +403,7 @@ func TestResolveActiveTripID(t *testing.T) {
 		got, gotDate := api.resolveActiveTripID(ctx, "rollover-nominal", refTime)
 		assert.Equal(t, "rollover-past-midnight", got,
 			"a trip whose window exceeds 24:00 must match a reference time on the next calendar day")
-		assert.True(t, serviceDate.Equal(gotDate),
+		assert.Equal(t, servicedate.Of(serviceDate), gotDate,
 			"the matched trip runs on the previous service day, got %v", gotDate)
 	})
 
@@ -509,7 +509,7 @@ func TestResolveActiveTripID_OffsetsFromServiceDayStart(t *testing.T) {
 			}
 			got, gotDate := api.resolveActiveTripID(ctx, nominalID, now)
 			assert.Equal(t, want, got)
-			assert.True(t, tc.wantDate.Midnight(loc).Equal(gotDate), "got service date %v", gotDate)
+			assert.Equal(t, tc.wantDate, gotDate)
 		})
 	}
 }
