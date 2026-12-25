@@ -268,14 +268,14 @@ func tripRouteCandidates(trips []models.Trip, present map[string]bool, requestAg
 	return expectedCombinedIDs, candidateIDs
 }
 
-// appendTripRouteReferences adds the route of every referenced trip whose routeId
-// is not already in references.routes, plus that route's agency when it is not
-// requestAgencyID. A route that no longer exists costs the reference, not the
-// response.
+// appendTripRouteReferences adds missing routes referenced by trips and resolves
+// the agency of every route reference, including routes already added for stops.
+// A route that no longer exists costs the reference, not the response.
 func (api *RestAPI) appendTripRouteReferences(ctx context.Context, references *models.ReferencesModel, requestAgencyID string) error {
 	present := make(map[string]bool, len(references.Routes))
 	for _, route := range references.Routes {
 		present[route.ID] = true
+		api.appendRouteAgencyReference(ctx, references, route.AgencyID, requestAgencyID)
 	}
 
 	expectedCombinedIDs, candidateIDs := tripRouteCandidates(references.Trips, present, requestAgencyID)
