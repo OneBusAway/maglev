@@ -1383,9 +1383,12 @@ WHERE st.trip_id IN (sqlc.slice('trip_ids'))
   );
 
 -- name: GetTripsByBlockIDs :many
+-- Agencies can share a block_id, so rows for one block_id can belong to several
+-- blocks. Callers that need one agency's block group the rows by agency_id too.
 SELECT
     t.id,
     t.route_id,
+    r.agency_id,
     t.service_id,
     t.trip_headsign,
     t.trip_short_name,
@@ -1395,6 +1398,7 @@ SELECT
     t.min_arrival_time,
     t.max_departure_time
 FROM trips t
+JOIN routes r ON r.id = t.route_id
 WHERE t.block_id IN (sqlc.slice('block_ids'))
   AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY t.block_id, t.min_arrival_time, t.id;

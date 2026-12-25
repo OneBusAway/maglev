@@ -5187,6 +5187,7 @@ const getTripsByBlockIDs = `-- name: GetTripsByBlockIDs :many
 SELECT
     t.id,
     t.route_id,
+    r.agency_id,
     t.service_id,
     t.trip_headsign,
     t.trip_short_name,
@@ -5196,6 +5197,7 @@ SELECT
     t.min_arrival_time,
     t.max_departure_time
 FROM trips t
+JOIN routes r ON r.id = t.route_id
 WHERE t.block_id IN (/*SLICE:block_ids*/?)
   AND t.service_id IN (/*SLICE:service_ids*/?)
 ORDER BY t.block_id, t.min_arrival_time, t.id
@@ -5209,6 +5211,7 @@ type GetTripsByBlockIDsParams struct {
 type GetTripsByBlockIDsRow struct {
 	ID               string
 	RouteID          string
+	AgencyID         string
 	ServiceID        string
 	TripHeadsign     sql.NullString
 	TripShortName    sql.NullString
@@ -5219,6 +5222,8 @@ type GetTripsByBlockIDsRow struct {
 	MaxDepartureTime sql.NullInt64
 }
 
+// Agencies can share a block_id, so rows for one block_id can belong to several
+// blocks. Callers that need one agency's block group the rows by agency_id too.
 func (q *Queries) GetTripsByBlockIDs(ctx context.Context, arg GetTripsByBlockIDsParams) ([]GetTripsByBlockIDsRow, error) {
 	query := getTripsByBlockIDs
 	var queryParams []interface{}
@@ -5249,6 +5254,7 @@ func (q *Queries) GetTripsByBlockIDs(ctx context.Context, arg GetTripsByBlockIDs
 		if err := rows.Scan(
 			&i.ID,
 			&i.RouteID,
+			&i.AgencyID,
 			&i.ServiceID,
 			&i.TripHeadsign,
 			&i.TripShortName,
