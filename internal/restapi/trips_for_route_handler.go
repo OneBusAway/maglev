@@ -96,7 +96,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// An interlined trip can belong to an agency on another local date, so resolve every agency's zone.
-	serviceDatesByZone, agencyLocations, err := api.routeZoneServiceDates(ctx, agencies, currentAgency.ID, currentLocation, currentTime)
+	serviceDatesByZone, agencyLocations, err := api.routeZoneServiceDates(ctx, agencies, currentAgency.ID, currentLocation, currentTime, routeID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -114,7 +114,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		blockIDs, dayNullBlockTrips, err := api.routeBlocksAndTripsInService(ctx, routeID, day)
 		if err != nil {
 			if dayIndex > 0 && ctx.Err() == nil {
-				reqLogger.Warn("trips-for-route: failed to fetch previous-day blocks", "route_id", routeID, "error", err)
+				reqLogger.Warn("trips-for-route: failed to fetch earlier-day blocks", "route_id", routeID, "error", err)
 				continue
 			}
 			api.serverErrorResponse(w, r, err)
@@ -241,7 +241,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	routeToday, routeYesterday := routeServiceDays[0], routeServiceDays[1]
-	blockTripForRoute, err := api.buildBlockTripForRoute(ctx, fetchedTrips, routeID, routeToday.serviceIDs, routeYesterday.serviceIDs)
+	blockTripForRoute, err := api.buildBlockTripForRoute(ctx, fetchedTrips, routeID, routeServiceDays)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -636,14 +636,14 @@ type blockTripEntry struct {
 // buildBlockTripForRoute batch-fetches every trip in the blocks that
 // fetchedTrips are interlined through (i.e. an active trip on another route
 // sharing a block with the queried route), and returns, per block ID, the
-// queried-route trips found in it. Only today's and yesterday's active
-// service IDs are considered, matching the rest of this handler's active-trip
-// resolution window.
+// queried-route trips found in it. Only service IDs active on serviceDays are
+// considered, matching the rest of this handler's active-trip resolution
+// window.
 func (api *RestAPI) buildBlockTripForRoute(
 	ctx context.Context,
 	fetchedTrips []gtfsdb.Trip,
 	routeID string,
-	serviceIDs, prevServiceIDs []string,
+	serviceDays []serviceDay,
 ) (map[string][]blockTripEntry, error) {
 	blockTripForRoute := make(map[string][]blockTripEntry)
 
@@ -657,12 +657,9 @@ func (api *RestAPI) buildBlockTripForRoute(
 		return blockTripForRoute, nil
 	}
 
-	// Explicit copy: append(serviceIDs, ...) could alias serviceIDs' backing
-	// array if it has spare capacity, which would mutate serviceIDs.
-	allServiceIDs := make([]string, len(serviceIDs))
-	copy(allServiceIDs, serviceIDs)
-	if len(prevServiceIDs) > 0 {
-		allServiceIDs = append(allServiceIDs, prevServiceIDs...)
+	var allServiceIDs []string
+	for _, day := range serviceDays {
+		allServiceIDs = append(allServiceIDs, day.serviceIDs...)
 	}
 
 	blockTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByBlockIDs(ctx, gtfsdb.GetTripsByBlockIDsParams{
@@ -828,10 +825,11 @@ func (api *RestAPI) routeZoneServiceDates(
 	currentAgencyID string,
 	currentLocation *time.Location,
 	currentTime time.Time,
+	routeID string,
 ) (map[string]*serviceDateResolver, map[string]*time.Location, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
-	routeResolver, err := api.serviceDateResolverForZone(ctx, currentLocation, currentTime)
+	routeResolver, err := api.serviceDateResolverForZone(ctx, currentLocation, currentTime, routeID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -849,7 +847,7 @@ func (api *RestAPI) routeZoneServiceDates(
 			continue
 		}
 		if _, resolved := resolvers[location.String()]; !resolved {
-			resolver, err := api.serviceDateResolverForZone(ctx, location, currentTime)
+			resolver, err := api.serviceDateResolverForZone(ctx, location, currentTime, routeID)
 			if err != nil {
 				reqLogger.Warn("trips-for-route: skipping agency zone with no service days",
 					"agencyID", agency.ID, "zone", location.String(), "error", err)
@@ -863,13 +861,15 @@ func (api *RestAPI) routeZoneServiceDates(
 	return resolvers, locations, nil
 }
 
-// serviceDateResolverForZone builds one zone's resolver. The previous day's service IDs
-// stay best effort, as they were before this handler resolved dates per zone: losing
-// them costs past-midnight trips rather than the response.
+// serviceDateResolverForZone builds one zone's resolver, looking back as far as a
+// trip of the route or of its blocks can still be running from. The earlier days'
+// service IDs stay best effort, as they were before this handler resolved dates per
+// zone: losing them costs past-midnight trips rather than the response.
 func (api *RestAPI) serviceDateResolverForZone(
 	ctx context.Context,
 	location *time.Location,
 	currentTime time.Time,
+	routeID string,
 ) (*serviceDateResolver, error) {
 	queryDay := servicedate.FromInstant(currentTime, location)
 	queryIDs, err := api.activeServiceIDsForServiceDate(ctx, queryDay)
@@ -882,10 +882,17 @@ func (api *RestAPI) serviceDateResolverForZone(
 			"zone", location.String(), "error", err)
 		previousDay = nil
 	}
+	earliestOffset := api.runningDayOffsetForRoute(ctx, queryDay, location, currentTime, routeID)
+	earlierDays, err := api.earlierServiceIDs(ctx, queryDay, earliestOffset)
+	if err != nil {
+		logging.ForComponent(ctx, "http_server").Warn("trips-for-route: earlier service days unavailable",
+			"zone", location.String(), "error", err)
+	}
 
 	return newServiceDateResolverFor(queryDay, location, currentTime.In(location), serviceIDsByDay{
 		QueryDay:    queryIDs,
 		PreviousDay: previousDay,
+		EarlierDays: earlierDays,
 	}), nil
 }
 

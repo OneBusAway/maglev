@@ -2775,6 +2775,72 @@ func (q *Queries) GetLatestDepartureForStops(ctx context.Context, stopIds []stri
 	return latest_departure_nanos, err
 }
 
+const getLatestRunningEndForRoute = `-- name: GetLatestRunningEndForRoute :one
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.route_id = ?1
+   OR t.block_id IN (
+    SELECT route_trip.block_id FROM trips route_trip WHERE route_trip.route_id = ?1
+  )
+`
+
+// The latest end, as an offset from the service day, among the route's trips
+// and the trips that share a block with one. trips-for-route offers a block
+// for as long as it runs, whichever route its current trip is on.
+func (q *Queries) GetLatestRunningEndForRoute(ctx context.Context, routeID string) (int64, error) {
+	row := q.queryRow(ctx, q.getLatestRunningEndForRouteStmt, getLatestRunningEndForRoute, routeID)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
+const getLatestRunningEndForStops = `-- name: GetLatestRunningEndForStops :one
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.max_departure_time >= ?1
+  AND EXISTS (
+    SELECT 1
+    FROM trips mate
+        JOIN stop_times st ON st.trip_id = mate.id
+    WHERE (mate.id = t.id OR mate.block_id = t.block_id)
+      AND +st.stop_id IN (/*SLICE:stop_ids*/?)
+  )
+`
+
+type GetLatestRunningEndForStopsParams struct {
+	MinEnd  sql.NullInt64
+	StopIds []string
+}
+
+// The latest end, as an offset from the service day, among the trips ending
+// at or after min_end that serve one of the stops or share a block with a
+// trip that does. trips-for-location offers a trip for as long as it or its
+// block runs, not only until it leaves these stops, so this end rather than
+// the departures here decides how many service days back to look.
+//
+// The search starts from the few trips that end late enough and reads their
+// own stop times, so its cost follows the number of multi-day trips and not
+// the number of stop times in the area. The unary plus keeps SQLite off the
+// (stop_id, trip_id) index, which it would probe once per listed stop for
+// each of those trips.
+func (q *Queries) GetLatestRunningEndForStops(ctx context.Context, arg GetLatestRunningEndForStopsParams) (int64, error) {
+	query := getLatestRunningEndForStops
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.MinEnd)
+	if len(arg.StopIds) > 0 {
+		for _, v := range arg.StopIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", strings.Repeat(",?", len(arg.StopIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", "NULL", 1)
+	}
+	row := q.queryRow(ctx, nil, query, queryParams...)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
 const getLatestTripDeparture = `-- name: GetLatestTripDeparture :one
 SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
 FROM trips

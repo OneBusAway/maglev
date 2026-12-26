@@ -49,7 +49,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	// every configured agency's zone instead, since a trip near midnight is only
 	// in service under its own agency's day. Each entry's reported service date
 	// is settled per agency once the entries are built.
-	serviceDatesByZone, err := api.serviceDateResolversByZone(ctx, parsedReq.AgencyLocations, parsedReq.CurrentTime)
+	serviceDatesByZone, err := api.serviceDateResolversByZone(ctx, parsedReq.AgencyLocations, parsedReq.CurrentTime, stopIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -385,9 +385,9 @@ func unionStopIDs(stopTimesByTrip map[string][]gtfsdb.StopTime) []string {
 
 // inServiceTripIDs collects trips serving an in-bounds stop whose scheduled
 // span overlaps the running window [sinceMidnight-runningLate,
-// sinceMidnight+runningEarly], across the query day and the day before it —
-// the same grace window trips-for-route's runsOn applies, so a trip that just
-// ended or is about to start is still offered as a candidate here too.
+// sinceMidnight+runningEarly], across the resolver's service days — the same
+// grace window trips-for-route's runsOn applies, so a trip that just ended or
+// is about to start is still offered as a candidate here too.
 func (api *RestAPI) inServiceTripIDs(
 	ctx context.Context,
 	stopIDs []string,
@@ -528,14 +528,13 @@ func (api *RestAPI) blockedScheduledTripIDsInBounds(
 		seenActiveTrip:    make(map[string]struct{}),
 	}
 	ctx = WithSnapshotCache(ctx, newSnapshotCache())
-	serviceDateForDay := []time.Time{serviceDates.queryDayMidnight, serviceDates.previousDayMidnight}
 
 	var visible []string
-	for dayIndex, day := range serviceDates.ServiceDays() {
+	for _, day := range serviceDates.ServiceDays() {
 		if len(day.serviceIDs) == 0 {
 			continue
 		}
-		dayVisible, err := api.blockedTripIDsForServiceDay(ctx, stopIDs, day, serviceDateForDay[dayIndex], scan)
+		dayVisible, err := api.blockedTripIDsForServiceDay(ctx, stopIDs, day, day.midnight, scan)
 		if err != nil {
 			return nil, err
 		}
@@ -545,7 +544,7 @@ func (api *RestAPI) blockedScheduledTripIDsInBounds(
 	return visible, nil
 }
 
-// blockCandidateScan carries the state one block scan shares across both
+// blockCandidateScan carries the state one block scan shares across its
 // service days: what counts as in bounds, and which trips are already spoken
 // for by a live vehicle or an earlier day's anchor.
 type blockCandidateScan struct {
@@ -557,7 +556,7 @@ type blockCandidateScan struct {
 
 // blockedTripIDsForServiceDay resolves one service day's blocks to the active
 // trips that fall inside the search box, recording each one in scan so a block
-// found on both days is only emitted once.
+// found on several days is only emitted once.
 func (api *RestAPI) blockedTripIDsForServiceDay(
 	ctx context.Context,
 	stopIDs []string,
@@ -814,6 +813,10 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 	}
 
+	// The trips are known here, so the lookback is theirs: no day is read that
+	// none of them can still be running from.
+	latestEnd := latestTripEnd(trips)
+
 	// Every entry needs its agency's resolver regardless of includeSchedule, and
 	// the block lookup below needs that same agency's query-day service IDs —
 	// fetched once per agency here rather than the block lookup querying it
@@ -823,7 +826,8 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	for agencyID := range agencyIDs {
 		agencyLocation := request.AgencyLocations[agencyID]
 		queryDay := servicedate.FromInstant(request.CurrentTime, agencyLocation)
-		days, err := api.serviceIDsForDays(ctx, queryDay)
+		earliestOffset := earliestServiceDayOffset(queryDay, agencyLocation, request.CurrentTime.Add(-runningLate), latestEnd)
+		days, err := api.serviceIDsForRunningTrips(ctx, queryDay, earliestOffset)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return nil, nil
@@ -1027,10 +1031,13 @@ func agencyLocationsByID(agencies []gtfsdb.Agency) (map[string]*time.Location, e
 // resolving in every configured zone instead means a trip near midnight is
 // still found under whichever zone actually has it in service. Almost every
 // deployment has a single zone, so this is one resolver in the common case.
+// Each resolver looks back as far as a trip serving stopIDs can be running
+// from, so an area with no multi-day trip reads no earlier day.
 func (api *RestAPI) serviceDateResolversByZone(
 	ctx context.Context,
 	locations map[string]*time.Location,
 	currentTime time.Time,
+	stopIDs []string,
 ) (map[string]*serviceDateResolver, error) {
 	resolvers := make(map[string]*serviceDateResolver, len(locations))
 	for _, location := range locations {
@@ -1039,7 +1046,8 @@ func (api *RestAPI) serviceDateResolversByZone(
 			continue
 		}
 		queryDay := servicedate.FromInstant(currentTime, location)
-		days, err := api.serviceIDsForDays(ctx, queryDay)
+		earliestOffset := api.runningDayOffsetForStops(ctx, queryDay, location, currentTime, stopIDs)
+		days, err := api.serviceIDsForRunningTrips(ctx, queryDay, earliestOffset)
 		if err != nil {
 			return nil, err
 		}

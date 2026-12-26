@@ -151,17 +151,20 @@ func TestNewServiceDateResolverFor_SpringForwardMeasuresFromServiceStart(t *test
 	day := servicedate.New(2026, time.March, 8)
 	now := time.Date(2026, time.March, 8, 1, 40, 0, 0, losAngeles)
 	resolver := newServiceDateResolverFor(day, losAngeles, now, serviceIDsByDay{
-		QueryDay: []string{"sunday"},
+		QueryDay:    []string{"sunday"},
+		EarlierDays: [][]string{{"friday"}},
 	})
 
 	assert.Equal(t, now.Sub(day.Start(losAngeles)).Nanoseconds(), resolver.sinceStartNs)
 	assert.Equal(t, now.Sub(day.AddDays(-1).Start(losAngeles)).Nanoseconds(), resolver.previousSinceStartNs)
 	assert.Equal(t, day.Midnight(losAngeles), resolver.Resolve(tripWithWindow("sunday", 2.5, 2+50.0/60)))
+	assert.Equal(t, day.AddDays(-2).Midnight(losAngeles), resolver.Resolve(tripWithWindow("friday", 10, 58)))
 
 	days := resolver.ServiceDays()
-	require.Len(t, days, 2)
+	require.Len(t, days, 3)
 	assert.Equal(t, resolver.sinceStartNs, days[0].sinceStartNs)
 	assert.Equal(t, resolver.previousSinceStartNs, days[1].sinceStartNs)
+	assert.Equal(t, now.Sub(day.AddDays(-2).Start(losAngeles)).Nanoseconds(), days[2].sinceStartNs)
 }
 
 func TestNewServiceDateResolverFor_SkippedMidnightUsesServiceDate(t *testing.T) {
