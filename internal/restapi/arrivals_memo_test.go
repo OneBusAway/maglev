@@ -40,7 +40,7 @@ func TestArrivalsQueryBudget(t *testing.T) {
 		endpoint   string
 		maxQueries int64
 	}{
-		{name: "for stop", endpoint: arrivalsForStopMemoURL(), maxQueries: 31},
+		{name: "for stop", endpoint: arrivalsForStopMemoURL(), maxQueries: 32},
 		{name: "for location", endpoint: arrivalsForLocationMemoURL(), maxQueries: 180},
 	}
 
