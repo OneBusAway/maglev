@@ -5,10 +5,13 @@
 Code: [`internal/tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go)
 · [Back to overview](README.md)
 
-The `Assembler` puts the answer together. It doesn't find the trip or work out where
-a bus is; it asks [`Trips`](trips.md) and [`Trip`](trip.md) for that. It decides
-which parts to include, what counts as "not found", and which references go with the
-answer.
+The `Assembler` puts the answer together. It gets a [`Trip`](trip.md) from
+[`Trips`](trips.md), asks it for each part the client wanted, and passes what each
+part names to a [`reference.Collector`](reference-collector.md).
+
+It knows only about the response: which parts to include, what to do when one can't be
+built, and how the entry and references fit together. Finding the trip, reading the
+client's times and deciding whether the trip is running all belong to `tripstatus`.
 
 There is one `Assembler` for the whole server, created in `NewRestAPI`. It remembers
 nothing between calls, so many requests can use it at once.
@@ -38,37 +41,20 @@ a stop faces, and a clock. Tests can pass a fake clock.
 
 Returns the finished entry for one trip, and the references for what it names.
 
-- If there is no such trip, or it isn't running as asked, the error is
-  `ErrNotFound`. Any other error means something went wrong.
+- If `tripstatus` reports `ErrNotFound`, so does this. The handler then needs to know
+  only this package. Any other error means something went wrong.
 - If the client didn't want references, it returns an empty set of them, not nil.
 - If loading a reference fails, the whole request fails.
 
 ## Private methods
 
-### `trip(ctx, query)`
-
-Gets the trip from `tripstatus`. It asks [`Trips.Agency`](trips.md#agencyctx-id) for
-the agency, turns the client's times into real times in its time zone, then calls
-[`Trips.Find`](trips.md#findctx-request).
-
-### `notFoundOr(err)`
-
-Turns the four errors that mean "nothing here" into `ErrNotFound`: no such agency, no
-such trip, not running that day, and the vehicle isn't on the trip. `tripstatus`
-applies those rules. Any other error is passed on unchanged.
-
 ### `tripEntry(ctx, trip, include, refs)`
 
 Fills in the entry: the ID, service date, alerts and frequency always, and the
-schedule and status if wanted. As it adds the schedule and the status, it has the
-trip record what they name in `refs`.
+schedule and status if wanted. Each of those two comes with a list of what it names,
+which goes straight to `refs`.
 
 The two parts treat failure differently. A schedule that can't be built is left
 out, with a warning in the log. A status that can't be built fails the request.
-The endpoint already worked this way, so the prototype keeps it.
-
-### `publishedStatus(ctx, trip)`
-
-Decides whether there is a status worth sending. If a bus is being tracked, yes.
-If not, the status is sent only when the timetable says the trip should be running
-now. Otherwise it returns nil and the response has no status.
+Other endpoints treat them differently again, so the choice is made here and not in
+`tripstatus`.

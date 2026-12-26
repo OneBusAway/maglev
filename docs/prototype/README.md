@@ -40,6 +40,7 @@ flowchart TB
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
     refs["reference.Collector"]
+    names["reference.Names"]
     alerts["situation.Alerts"]
     shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
@@ -49,7 +50,8 @@ flowchart TB
     assembler --> trip
     assembler --> refs
     trips --> trip
-    trip --> refs
+    trip --> names
+    refs --> names
     trip --> alerts
     refs --> alerts
     trip --> shapes
@@ -64,6 +66,7 @@ flowchart TB
 | [`tripstatus.Trips`](trips.md) | Finds a trip, and decides which service day it is on | One request |
 | [`tripstatus.Trip`](trip.md) | Answers questions about one trip: where is it, how late, what's its timetable | One request |
 | [`reference.Collector`](reference-collector.md) | Collects what the response names, then loads it | One request |
+| [`reference.Names`](reference-collector.md#referencenames) | Lists the stops and trips that part of a response names | One request |
 | [`situation.Alerts`](situation-alerts.md) | A list of service alerts, each with the ID it is published under | One request |
 | [`shapematch.Shape`](shape.md) | The line a trip follows on the map: what is where along it | One request |
 | [`utils.RequestTime`](request-time.md) | A time from the client whose time zone isn't known yet | One request |
@@ -83,27 +86,26 @@ sequenceDiagram
     participant R as reference.Collector
 
     H->>A: ForTrip(query)
-    A->>S: Agency(id)
-    S-->>A: Agency, with its time zone
     A->>S: Find(request)
     S-->>A: Trip
     A->>T: Situations
     A->>R: AddSituations
     A->>T: Schedule
-    A->>T: AddScheduleTo(refs)
-    T->>R: AddStop, AddTrip
-    A->>T: Status
-    A->>T: AddStatusTo(refs)
-    T->>R: AddStop, AddTrip
+    T-->>A: schedule, and what it names
+    A->>R: Add(names)
+    A->>T: StatusIfRunning
+    T-->>A: status, and what it names
+    A->>R: Add(names)
     A->>R: Build
     R-->>A: references
     A-->>H: entry and references
 ```
 
 1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
-2. The `Assembler` asks `Trips` for the agency and its time zone, then for the trip.
-3. It asks the `Trip` for each part the client wanted. After each part, the
-   `Trip` tells the reference collector which stops and trips that part named.
+2. The `Assembler` asks `Trips` for the trip. `Trips` looks up the agency's time zone,
+   reads the client's times in it, and works out the service day.
+3. It asks the `Trip` for each part the client wanted. Each part comes with a list of
+   the stops and trips it names, which the `Assembler` gives to the reference collector.
 4. The reference collector loads all of those together, with the alerts.
 5. The handler sends the result, or turns the error into a 404 or a 500.
 

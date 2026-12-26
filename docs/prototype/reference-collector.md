@@ -21,6 +21,11 @@ Make one per response.
 Creates an empty collector. It needs the transit data, and the calculator that says
 which way a stop faces.
 
+### `Add(names)`
+
+Adds everything in a [`reference.Names`](#referencenames). `tripstatus` returns one
+with each status and schedule.
+
 ### `AddAgency(ids...)`, `AddRoute(ids...)`, `AddTrip(ids...)`
 
 Note that the response names these. The IDs have no agency prefix. Nothing is
@@ -57,6 +62,12 @@ fail the request, or log the error and send the rest. `trip-details` fails it. A
 trip whose route can't be found is left out, with a warning in the log.
 
 The section includes the alerts, so no caller has to attach them.
+
+## `reference.Names`
+
+A list of the stops and trips that part of a response names. It holds plain IDs, and
+the agency that each stop is published under. It does nothing by itself, so a package
+such as `tripstatus` can return one without knowing how references are built.
 
 ## Private helpers
 

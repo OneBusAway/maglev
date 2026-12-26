@@ -12,8 +12,9 @@ A client can send a time in two ways:
   the time zone. The zone is the agency's, and that takes a database lookup.
 
 The handler has to reject bad input before any lookup. So it reads the time into a
-`RequestTime`, which holds what the client wrote, and the
-[`Assembler`](assembler.md) turns it into a real time once it knows the zone.
+`RequestTime`, which holds what the client wrote, and
+[`Trips.Find`](trips.md#findctx-request) turns it into a real time once it knows the
+zone.
 
 Before this, the handler read its parameters twice: once to check them, and again
 after it had looked up the zone.

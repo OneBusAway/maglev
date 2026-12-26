@@ -38,19 +38,31 @@ bus is really out there.
 
 ## What can you tell me about it?
 
+`Status`, `StatusIfRunning` and `Schedule` each return two things: the answer, and a
+[`reference.Names`](reference-collector.md#referencenames) listing the stops and trips
+it names. A response has to describe everything it names, so pass that list to the
+response's `reference.Collector` if you publish the answer.
+
 ### `Status(ctx)`
 
-Where the bus is, how early or late it is, and its closest and next stops.
+Where the bus is, how early or late it is, and its closest and next stops. It names
+those two stops, and the trip the bus is on now, which can be a different one in the
+same block.
 
 If the client named a vehicle, it uses that one. Otherwise it finds the vehicle
 running the trip. With no live data, you still get a status, worked out from the
-timetable, whose `IsUntracked()` is true. The caller decides whether to publish it.
+timetable, whose `IsUntracked()` is true.
+
+### `StatusIfRunning(ctx)`
+
+The same, but there is no status if nothing is tracking the trip and the timetable
+doesn't have it running now. `trip-details` uses this one.
 
 ### `Schedule(ctx)`
 
 The timetable: each stop with its times and its distance along the route, the time
 zone, the frequency if there is one, and the trips before and after this one in
-the block.
+the block. It names every stop, and those two trips.
 
 ### `Frequency(ctx)`
 
@@ -64,29 +76,13 @@ The service alerts for the trip, its route and its agency, as a
 [`situation.Alerts`](situation-alerts.md). Alerts that are only about one of its stops
 aren't included. This can't fail, because alerts are already in memory.
 
-## What does it name?
-
-A response has to describe every stop and trip it mentions. These methods add them
-to a [`reference.Collector`](reference-collector.md).
-
-### `AddStatusTo(ctx, refs)`
-
-Adds the closest stop, the next stop, and the trip the bus is on now. That trip can
-be a different one in the same block. Call this only if you publish the status, or
-the response will describe things it never mentions.
-
-### `AddScheduleTo(ctx, refs)`
-
-Adds every stop in the timetable, and the previous and next trips.
-
 ## Private helpers
 
 | Name | What it does |
 | --- | --- |
 | `midnight()` | The service day as local midnight, which most of the copied code expects |
 | `frequencyRows(ctx)` | Loads the trip's frequency windows once |
-| `namedStatus(ctx)`, `namedSchedule(ctx)` | The status or schedule, along with the plain ID of each stop and trip it names. `Status`, `Schedule` and the two `Add` methods all read from these |
 | `answer[T]` | Remembers the result of a question, including an error. `T` stands for the type of the result |
 
-The plain IDs matter because a published ID, `{agency}_{id}`, can't be split
+`Names` holds plain IDs, because a published ID, `{agency}_{id}`, can't be split
 reliably: an agency's own ID can contain an underscore.

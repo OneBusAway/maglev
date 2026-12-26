@@ -13,14 +13,14 @@ on each block, so that work happens once per request.
 
 ## What you give it
 
-`Request` says which trip, and the moment to see it at:
+`Request` says which trip, and the moment to see it at. Times are as the client wrote
+them, in a [`RequestTime`](request-time.md):
 
 | Field | Meaning |
 | --- | --- |
-| `Agency` | The agency, from [`Agency`](#agencyctx-id) |
-| `TripID` | Which trip, with no agency prefix |
-| `At` | The moment to see the trip at |
-| `Day` | Optional. The service day, which the trip must run on. If left out, `Find` works it out |
+| `AgencyID`, `TripID` | Which trip. The trip ID has no agency prefix |
+| `Time` | Optional. The moment to see the trip at; otherwise now |
+| `ServiceDate` | Optional. The service day, which the trip must run on. If left out, `Find` works it out |
 | `VehicleID` | Optional. The vehicle the client asked for, with its agency prefix |
 
 ## Public methods
@@ -30,31 +30,33 @@ on each block, so that work happens once per request.
 Creates a `Trips` for one request, and connects the private objects
 that answer each part of the question.
 
-### `Agency(ctx, id)`
-
-Looks up an agency, and returns its ID and time zone as one `Agency` value. Nothing
-else makes one, so an agency can't be paired with another's time zone. Its
-`Location()` is the zone to read the client's times in.
-
-The error is `ErrAgencyNotFound` if there is no such agency.
-
 ### `Find(ctx, request)`
 
 Finds one trip. In order, it:
 
-1. Loads the trip and its route.
-2. Checks that the route belongs to the agency asked for.
-3. Checks that the trip runs on the service day given, or works out the day if none was.
-4. If a vehicle was named, checks that it is running this trip.
+1. Looks up the agency and its time zone, and reads the client's times in that zone.
+2. Loads the trip and its route.
+3. Checks that the route belongs to the agency asked for.
+4. Checks that the trip runs on the service day given, or works out the day if none was.
+5. If a vehicle was named, checks that it is running this trip.
 
 | Error | Meaning |
 | --- | --- |
+| `ErrAgencyNotFound` | There is no such agency |
 | `ErrTripNotFound` | The agency has no such trip |
 | `ErrNotInService` | The trip exists, but doesn't run on the day given |
 | `ErrVehicleNotOnTrip` | The trip exists, but the named vehicle isn't running it |
 | Anything else | A lookup failed |
 
+The first four all count as `ErrNotFound`. A caller that doesn't care why there is
+nothing to return checks for that one with `errors.Is`.
+
 ## Private methods
+
+### `agency(ctx, id)`
+
+Looks up an agency, and returns its ID and time zone as one value, so an agency can't
+be paired with another's time zone.
 
 ### `runningDay(ctx, trip, vehicleNamed)`
 
