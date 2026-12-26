@@ -83,5 +83,5 @@ func TestTripsForLocationLeavesMemoizedRowsUnchanged(t *testing.T) {
 	}
 	// Trip status reads each trip's rows through the memo, but frequencies for
 	// every trip come from one batch query.
-	assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{frequenciesBatched: true})
+	assertMemoMatchesFresh(t, gtfsdb.WithMergedAgencyBlocks(ctx), counter, direct, trips, memoCheckOptions{frequenciesBatched: true})
 }

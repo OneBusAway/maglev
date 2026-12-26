@@ -780,9 +780,10 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 	}
 
 	navResult, err := api.GtfsManager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
-		TripID:     trip.ID,
-		BlockID:    trip.BlockID,
-		ServiceIds: []string{trip.ServiceID},
+		MergeAgencies: gtfsdb.MergesAgencyBlocks(ctx),
+		TripID:        trip.ID,
+		BlockID:       trip.BlockID,
+		ServiceIds:    []string{trip.ServiceID},
 	})
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -1166,9 +1167,10 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 
 	// Use optimized query with ROW_NUMBER() window function
 	seq, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
-		TripID:     tripID,
-		BlockID:    trip.BlockID,
-		ServiceIds: activeServiceIDs,
+		MergeAgencies: gtfsdb.MergesAgencyBlocks(ctx),
+		TripID:        tripID,
+		BlockID:       trip.BlockID,
+		ServiceIds:    activeServiceIDs,
 	})
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -1531,9 +1533,10 @@ func (api *RestAPI) getFirstStopOfNextTripInBlock(ctx context.Context, currentTr
 
 	// Use optimized query with LEAD() window function
 	stopTime, err := api.GtfsManager.GtfsDB.Queries.GetFirstStopOfNextTripInBlock(ctx, gtfsdb.GetFirstStopOfNextTripInBlockParams{
-		BlockID:    trip.BlockID,
-		ServiceIds: []string{trip.ServiceID},
-		TripID:     currentTripID,
+		MergeAgencies: gtfsdb.MergesAgencyBlocks(ctx),
+		BlockID:       trip.BlockID,
+		ServiceIds:    []string{trip.ServiceID},
+		TripID:        currentTripID,
 	})
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {

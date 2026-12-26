@@ -1348,12 +1348,13 @@ func TestScheduleForStopExactTimesWithFirstStopWait(t *testing.T) {
 // last stop sequences are (matching Java's block-position rule).
 func TestBlockBoundariesUsesStopSequenceForTiedTimes(t *testing.T) {
 	tiedTime := int64(5*time.Hour + 51*time.Minute)
-	blockTrips := map[string][]gtfsdb.GetTripsByBlockIDsRow{
-		"block-1": {{ID: "trip-1", BlockID: sql.NullString{String: "block-1", Valid: true}}},
+	blockTrips := map[blockTripsKey][]gtfsdb.GetTripsByBlockIDsRow{
+		{agencyID: "agency-1", blockID: "block-1"}: {{ID: "trip-1", BlockID: sql.NullString{String: "block-1", Valid: true}}},
 	}
 	rowAt := func(stopSequence int64) gtfsdb.GetScheduleForStopOnDateRow {
 		return gtfsdb.GetScheduleForStopOnDateRow{
 			TripID:           "trip-1",
+			AgencyID:         "agency-1",
 			StopSequence:     stopSequence,
 			ArrivalTime:      tiedTime,
 			DepartureTime:    tiedTime,

@@ -13,6 +13,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/servicedate"
 )
 
@@ -313,6 +314,7 @@ func TestResolveActiveTripID(t *testing.T) {
 
 		ordered, err := api.GtfsManager.GtfsDB.Queries.GetTripsByBlockIDOrdered(ctx, gtfsdb.GetTripsByBlockIDOrderedParams{
 			BlockID:    nulls.String(row.BlockID.String),
+			AgencyID:   testdata.Raba.ID,
 			ServiceIds: serviceIDs,
 		})
 		if err != nil {

@@ -129,7 +129,7 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 
 	// Batch fetch all trips within the identified blocks for the active service day
 	// This allows us to establish the chronological sequence of trips per vehicle
-	activeServiceBlockTripsMap := make(map[string][]gtfsdb.GetTripsByBlockIDsRow)
+	activeServiceBlockTripsMap := make(map[blockTripsKey][]gtfsdb.GetTripsByBlockIDsRow)
 	uniqueBlockIDs := make([]sql.NullString, 0, len(uniqueBlockIDsMap))
 	for blockID := range uniqueBlockIDsMap {
 		uniqueBlockIDs = append(uniqueBlockIDs, nulls.String(blockID))
@@ -150,10 +150,11 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 				api.serverErrorResponse(w, r, err)
 				return
 			}
-			// Group trips by block ID. The underlying query inherently sorts by min_arrival_time ASC.
+			// Group trips by agency and block ID, as Java keys blocks. The underlying query
+			// inherently sorts by min_arrival_time ASC.
 			for _, bt := range blockTrips {
-				blockID := nulls.StringOrEmpty(bt.BlockID)
-				activeServiceBlockTripsMap[blockID] = append(activeServiceBlockTripsMap[blockID], bt)
+				key := blockTripsKey{agencyID: bt.AgencyID, blockID: nulls.StringOrEmpty(bt.BlockID)}
+				activeServiceBlockTripsMap[key] = append(activeServiceBlockTripsMap[key], bt)
 			}
 		}
 	}
@@ -385,11 +386,11 @@ type scheduleRowContext struct {
 	startOfDay time.Time
 	// serviceStart is noon less twelve hours on the service date, the base for stop time offsets.
 	serviceStart time.Time
-	// activeServiceBlockTripsMap maps block ID to that block's trips, already filtered to
+	// activeServiceBlockTripsMap maps agency and block ID to that block's trips, already filtered to
 	// the queried date's active service IDs (see GetActiveServiceIDsForDate). The name is
 	// load-bearing: blockBoundaries's first/last-in-block comparisons are only correct
 	// against a map pre-filtered this way.
-	activeServiceBlockTripsMap map[string][]gtfsdb.GetTripsByBlockIDsRow
+	activeServiceBlockTripsMap map[blockTripsKey][]gtfsdb.GetTripsByBlockIDsRow
 	// freqMap maps trip ID to its frequency rows: exact_times=0 trips emit
 	// scheduleFrequencies; exact_times=1 trips expand into stop times.
 	freqMap map[string][]gtfsdb.Frequency
@@ -564,7 +565,7 @@ func buildScheduleStopTime(row gtfsdb.GetScheduleForStopOnDateRow, rowCtx schedu
 // wrong results.
 func blockBoundaries(
 	row gtfsdb.GetScheduleForStopOnDateRow,
-	activeServiceBlockTripsMap map[string][]gtfsdb.GetTripsByBlockIDsRow,
+	activeServiceBlockTripsMap map[blockTripsKey][]gtfsdb.GetTripsByBlockIDsRow,
 ) (isFirstInBlock, isLastInBlock bool) {
 	// First, verify if the stop is at the ends of its individual trip. Stop sequence is
 	// used rather than time, because stops that share the first or last time are not
@@ -578,7 +579,7 @@ func blockBoundaries(
 	}
 
 	// If the trip belongs to a block, refine the boundaries to the block level.
-	bTrips, exists := activeServiceBlockTripsMap[blockID]
+	bTrips, exists := activeServiceBlockTripsMap[blockTripsKey{agencyID: row.AgencyID, blockID: blockID}]
 	if !exists || len(bTrips) == 0 {
 		return isFirstInTrip, isLastInTrip
 	}

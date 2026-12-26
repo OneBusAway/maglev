@@ -21,17 +21,16 @@ func TestActiveTripAgencyID(t *testing.T) {
 	assert.Equal(t, "FALLBACK", api.activeTripAgencyID(context.Background(), "nope", "FALLBACK"))
 }
 
-// TestActiveTripIDUsesActiveTripOwnAgency guards #1987 end to end: when a block
-// mixes trips from two agencies, tripStatus.activeTripId must be built from
-// the active trip's own agency — the agency references.trips uses — not from
-// the agency of the trip the arrival is for. On main the ID dangles (Y_tA
-// while references.trips holds X_tA), which crashes iOS's force-unwrap in
+// TestActiveTripIDStaysInTripsOwnAgencyBlock verifies that two agencies sharing
+// a block_id have separate blocks, as in Java: agency X's running trip is not
+// the active trip of agency Y's block. activeTripId must also resolve in
+// references.trips (#1987), because iOS force-unwraps it in
 // TripStatus.loadReferences.
-func TestActiveTripIDUsesActiveTripOwnAgency(t *testing.T) {
+func TestActiveTripIDStaysInTripsOwnAgencyBlock(t *testing.T) {
 	api := createTestApiWithFeed(t, models.GetFixturePath(t, "two-agency-block.zip"))
 
-	// Monday 2026-01-05 08:25 UTC: block B1's active trip is tA (agency X,
-	// started 08:20) while the queried trip tB (agency Y) starts at 08:40.
+	// Monday 2026-01-05 08:25 UTC: tA (agency X, block B1) started at 08:20,
+	// while the queried trip tB (agency Y, also block B1) starts at 08:40.
 	serviceDate := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC).UnixMilli()
 	current := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC).UnixMilli()
 	endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/Y_s3.json?key=TEST&tripId=Y_tB&serviceDate=%d&time=%d", serviceDate, current)
@@ -54,11 +53,12 @@ func TestActiveTripIDUsesActiveTripOwnAgency(t *testing.T) {
 
 	require.Equal(t, 200, resp.Code)
 	require.NotNil(t, resp.Data.Entry.TripStatus, "the block snapshot must produce a trip status")
-	assert.Equal(t, "X_tA", resp.Data.Entry.TripStatus.ActiveTripID, "activeTripId must use the active trip's own agency")
+	assert.Equal(t, "Y_tB", resp.Data.Entry.TripStatus.ActiveTripID, "agency X's trip is not in agency Y's block")
 
 	ids := make([]string, 0, len(resp.Data.References.Trips))
 	for _, trip := range resp.Data.References.Trips {
 		ids = append(ids, trip.ID)
 	}
-	assert.Contains(t, ids, "X_tA", "references.trips must hold the active trip under its own agency")
+	assert.Contains(t, ids, "Y_tB", "references.trips must hold the active trip")
+	assert.NotContains(t, ids, "X_tA")
 }

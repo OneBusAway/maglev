@@ -56,9 +56,10 @@ func readMemoizedTripRowsWith(t *testing.T, ctx context.Context, reader gtfsdb.M
 	}
 	if rows.trip.BlockID.Valid && len(rows.activeServiceIDs) > 0 {
 		rows.blockTripSequence, err = reader.GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
-			TripID:     tripID,
-			BlockID:    rows.trip.BlockID,
-			ServiceIds: rows.activeServiceIDs,
+			MergeAgencies: gtfsdb.MergesAgencyBlocks(ctx),
+			TripID:        tripID,
+			BlockID:       rows.trip.BlockID,
+			ServiceIds:    rows.activeServiceIDs,
 		})
 		require.NoError(t, err)
 	}

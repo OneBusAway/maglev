@@ -734,6 +734,45 @@ func TestGetVehicleForTrip_BlocklessTripTreatedAsOwnBlock(t *testing.T) {
 	assert.Equal(t, "V3", v3.ID.ID)
 }
 
+// TestGetVehicleForTrip_SharedBlockIDAcrossAgencies verifies that a block_id two
+// agencies use is one block per agency, as in Java: a vehicle serves only the
+// trips of its own agency's block.
+func TestGetVehicleForTrip_SharedBlockIDAcrossAgencies(t *testing.T) {
+	manager := createTestManagerWithGTFSFiles(t, map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Agency A,http://example.com,UTC\n" +
+			"B,Agency B,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"RA,A,A,Route A,3\n" +
+			"RB,B,B,Route B,3\n" +
+			"RB2,B,B2,Route B2,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"S1,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"STOP1,Stop 1,37.77,-122.41\n" +
+			"STOP2,Stop 2,37.78,-122.40\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\n" +
+			"RA,S1,a1,100\n" +
+			"RB,S1,b1,100\n" +
+			"RB2,S1,b2,100\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"a1,10:00:00,10:00:00,STOP1,1\n" +
+			"a1,10:30:00,10:30:00,STOP2,2\n" +
+			"b1,10:00:00,10:00:00,STOP1,1\n" +
+			"b1,10:30:00,10:30:00,STOP2,2\n" +
+			"b2,11:00:00,11:00:00,STOP1,1\n" +
+			"b2,11:30:00,11:30:00,STOP2,2\n",
+	})
+	manager.MockAddVehicle("busB", "b1", "RB")
+
+	assert.Nil(t, mustGetVehicleForTrip(t, manager, context.Background(), "a1"))
+
+	// Agency B's block still spans its routes.
+	vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "b2")
+	require.NotNil(t, vehicle)
+	assert.Equal(t, "busB", vehicle.ID.ID)
+}
+
 // queryCountingDB counts the queries an unprepared gtfsdb.Queries issues.
 type queryCountingDB struct {
 	gtfsdb.DBTX

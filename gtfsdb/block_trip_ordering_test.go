@@ -45,7 +45,7 @@ func TestBlockTripQueriesTieBreakByTripID(t *testing.T) {
 
 	t.Run("GetTripsByBlockIDOrdered", func(t *testing.T) {
 		trips, err := client.Queries.GetTripsByBlockIDOrdered(ctx, GetTripsByBlockIDOrderedParams{
-			BlockID: blockID, ServiceIds: serviceIDs,
+			BlockID: blockID, AgencyID: "A1", ServiceIds: serviceIDs,
 		})
 		require.NoError(t, err)
 		require.Len(t, trips, 3)
