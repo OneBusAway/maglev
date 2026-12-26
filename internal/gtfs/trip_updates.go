@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 )
 
 // ServiceDateLayout is the GTFS YYYYMMDD service date format.
@@ -139,7 +140,14 @@ func (collector *tripUpdateCollector) add(trip gtfs.Trip, agencyID string, dataT
 	if !trip.IsEntityInMessage || trip.ID.ID == "" || agencyID == "" {
 		return
 	}
-	key := agencyTripUpdateKey{agencyID: agencyID, trip: exportTripUpdateIdentity(trip.ID)}
+	identity := exportTripUpdateIdentity(trip.ID)
+	if properties := trip.TripProperties; trip.ID.ScheduleRelationship == gtfsrt.TripDescriptor_DUPLICATED &&
+		properties.GetTripId() != "" && properties.GetStartDate() != "" && properties.GetStartTime() != "" {
+		identity = tripUpdateIdentity{
+			tripID: properties.GetTripId(), startDate: properties.GetStartDate(), startTime: properties.GetStartTime(),
+		}
+	}
+	key := agencyTripUpdateKey{agencyID: agencyID, trip: identity}
 	if collector.seen[key] {
 		return
 	}

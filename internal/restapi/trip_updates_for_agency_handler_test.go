@@ -85,6 +85,99 @@ func TestTripUpdatesForAgencyHandler_PredictionTimestamp(t *testing.T) {
 	}, got)
 }
 
+func TestTripUpdatesForAgencyExport_DuplicateRuns(t *testing.T) {
+	// Both duplicates use the same static trip in the RABA fixture.
+	const templateID = "84f4520e-88b6-4ee6-8975-856799bc1359"
+	const serviceDate = "20261223"
+	const feedTimestamp = 1798020000
+	var entities []*gtfsrt.FeedEntity
+	for i, start := range []string{"13:30:00", "14:30:00"} {
+		runID := "duplicate-" + strconv.Itoa(i)
+		entities = append(entities, &gtfsrt.FeedEntity{
+			Id: proto.String(runID),
+			TripUpdate: &gtfsrt.TripUpdate{
+				Trip: &gtfsrt.TripDescriptor{
+					TripId:               proto.String(templateID),
+					ScheduleRelationship: gtfsrt.TripDescriptor_DUPLICATED.Enum(),
+				},
+				Timestamp: proto.Uint64(feedTimestamp - uint64(100+i)),
+				TripProperties: &gtfsrt.TripUpdate_TripProperties{
+					TripId:    proto.String(runID),
+					StartDate: proto.String(serviceDate),
+					StartTime: proto.String(start),
+				},
+				StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{{
+					StopSequence: proto.Uint32(1),
+					Arrival:      &gtfsrt.TripUpdate_StopTimeEvent{Delay: proto.Int32(int32(i + 1))},
+				}},
+			},
+		})
+	}
+	// The same template can also have a legacy update without properties.
+	const legacyDate = "20261224"
+	const legacyID = templateID + "_" + legacyDate
+	entities = append(entities, &gtfsrt.FeedEntity{
+		Id: proto.String("legacy"),
+		TripUpdate: &gtfsrt.TripUpdate{
+			Trip: &gtfsrt.TripDescriptor{
+				TripId: proto.String(templateID), StartDate: proto.String(legacyDate),
+				ScheduleRelationship: gtfsrt.TripDescriptor_DUPLICATED.Enum(),
+			},
+			Timestamp: proto.Uint64(feedTimestamp - 90),
+			StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{{
+				StopSequence: proto.Uint32(1),
+				Arrival:      &gtfsrt.TripUpdate_StopTimeEvent{Delay: proto.Int32(3)},
+			}},
+		},
+	})
+	// An unattributed template still keeps the route supplied by its feed.
+	const unknownRunID = "unknown-template-copy"
+	unattributed := proto.Clone(entities[0]).(*gtfsrt.FeedEntity)
+	unattributed.Id = proto.String(unknownRunID)
+	unattributed.TripUpdate.Trip.TripId = proto.String("missing-template")
+	unattributed.TripUpdate.Trip.RouteId = proto.String("published-route")
+	unattributed.TripUpdate.TripProperties.TripId = proto.String(unknownRunID)
+	entities = append(entities, unattributed)
+
+	wantByID := map[string]*gtfsrt.TripUpdate{
+		"duplicate-0_" + serviceDate + "_13:30:00": entities[0].GetTripUpdate(),
+		"duplicate-1_" + serviceDate + "_14:30:00": entities[1].GetTripUpdate(),
+		legacyID: entities[2].GetTripUpdate(),
+		unknownRunID + "_" + serviceDate + "_13:30:00": unattributed.GetTripUpdate(),
+	}
+
+	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(feedTimestamp)},
+		Entity: entities,
+	})
+	require.NoError(t, err)
+	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload, testdata.Raba.ID)
+	defer cleanup()
+
+	resp, body := callAPIHandler[[]byte](t, api, tripUpdatesURL(testdata.Raba.ID, "TEST"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	feed := decodeFeed(t, body)
+	assert.Equal(t, uint64(feedTimestamp), feed.GetHeader().GetTimestamp())
+	require.Len(t, feed.GetEntity(), len(entities))
+	for _, entity := range feed.GetEntity() {
+		want, found := wantByID[entity.GetId()]
+		require.True(t, found, "unexpected or duplicate entity ID %q", entity.GetId())
+		delete(wantByID, entity.GetId())
+		got := entity.GetTripUpdate()
+		assert.Equal(t, want.GetTimestamp(), got.GetTimestamp())
+		assert.Equal(t, want.GetTrip().GetTripId(), got.GetTrip().GetTripId())
+		wantRoute := want.GetTrip().GetRouteId()
+		if wantRoute == "" {
+			wantRoute = "151"
+		}
+		assert.Equal(t, wantRoute, got.GetTrip().GetRouteId())
+		assert.Equal(t, gtfsrt.TripDescriptor_DUPLICATED, got.GetTrip().GetScheduleRelationship())
+		assert.True(t, proto.Equal(want.GetTripProperties(), got.GetTripProperties()))
+		require.Len(t, got.GetStopTimeUpdate(), 1)
+		assert.True(t, proto.Equal(want.GetStopTimeUpdate()[0], got.GetStopTimeUpdate()[0]))
+	}
+}
+
 func TestTripUpdatesForAgencyHandler_DistinctTripIdentities(t *testing.T) {
 	type tripFields struct {
 		tripID, date, startTime string

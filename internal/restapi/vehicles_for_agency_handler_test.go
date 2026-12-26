@@ -1032,7 +1032,7 @@ func createTestApiWithRealTimeData(t testing.TB, c clock.Clock) (*RestAPI, func(
 	return createTestApiWithTripUpdates(t, c, tripUpdates)
 }
 
-func createTestApiWithTripUpdates(t testing.TB, c clock.Clock, tripUpdates []byte) (*RestAPI, func()) {
+func createTestApiWithTripUpdates(t testing.TB, c clock.Clock, tripUpdates []byte, agencyIDs ...string) (*RestAPI, func()) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -1062,6 +1062,7 @@ func createTestApiWithTripUpdates(t testing.TB, c clock.Clock, tripUpdates []byt
 		RTFeeds: []gtfs.RTFeedConfig{
 			{
 				ID:                  "test-feed",
+				AgencyIDs:           agencyIDs,
 				TripUpdatesURL:      server.URL + "/trip-updates",
 				VehiclePositionsURL: server.URL + "/vehicle-positions",
 				RefreshInterval:     30,

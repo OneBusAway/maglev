@@ -135,6 +135,9 @@ func exportTripUpdate(update internalgtfs.TripUpdate) *gtfsrt.TripUpdate {
 	// Trip-updates sources set the relationship on every trip. SCHEDULED is
 	// the protocol default, so writing it never misstates an absent value.
 	tripUpdate.Trip.ScheduleRelationship = update.Trip.ID.ScheduleRelationship.Enum()
+	if update.Trip.ID.ScheduleRelationship == gtfsrt.TripDescriptor_DUPLICATED {
+		tripUpdate.TripProperties = update.Trip.TripProperties
+	}
 	predictionTime := update.Timestamp
 	if measuredAt := update.Trip.Timestamp; measuredAt != nil && measuredAt.Unix() > 0 {
 		predictionTime = *measuredAt
