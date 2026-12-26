@@ -12,12 +12,9 @@ import (
 	"testing"
 	"time"
 
-	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/internal/app"
-	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
 )
 
@@ -171,22 +168,25 @@ func TestMetadataHandler_ImportMetadataQueryFails(t *testing.T) {
 }
 
 func TestMetadataHandlerReportsSourceTimeSeparatelyFromPollTime(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	sourceTime := now.Add(-10 * time.Minute)
-	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
-		Header: &gtfsrt.FeedHeader{
-			GtfsRealtimeVersion: proto.String("2.0"),
-			Timestamp:           proto.Uint64(uint64(sourceTime.Unix())),
-		},
-	})
-	require.NoError(t, err)
-	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload)
-	t.Cleanup(cleanup)
+	api := createTestApi(t)
+	feedID := t.Name()
+	receiptTime := time.Date(2026, time.December, 24, 8, 20, 0, 0, time.UTC)
+	tripSourceTime := receiptTime.Add(-20 * time.Minute)
+	vehicleSourceTime := receiptTime.Add(-time.Minute)
+	t.Cleanup(api.GtfsManager.MockSetFeedTimestamps(feedID, receiptTime, gtfs.FeedSourceTimestamps{
+		TripUpdates:      tripSourceTime,
+		VehiclePositions: vehicleSourceTime,
+	}))
 
-	resp, result := callAPIHandler[metadataResponse](t, api, "/api/v2/metadata.json?key=TEST")
+	type timestampsResponse struct {
+		RealtimeFeeds            map[string]time.Time            `json:"realtimeFeeds"`
+		RealtimeSourceTimestamps map[string]map[string]time.Time `json:"realtimeSourceTimestamps"`
+	}
+	resp, result := callAPIHandler[timestampsResponse](t, api, "/api/v2/metadata.json?key=TEST")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Contains(t, result.RealtimeSourceTimestamps, "test-feed")
-	assert.Equal(t, sourceTime, result.RealtimeSourceTimestamps["test-feed"].TripUpdates)
-	assert.NotZero(t, result.RealtimeSourceTimestamps["test-feed"].VehiclePositions)
-	assert.True(t, result.RealtimeFeeds["test-feed"].After(sourceTime))
+	assert.Equal(t, receiptTime, result.RealtimeFeeds[feedID])
+	assert.Equal(t, map[string]time.Time{
+		"tripUpdates":      tripSourceTime,
+		"vehiclePositions": vehicleSourceTime,
+	}, result.RealtimeSourceTimestamps[feedID])
 }
