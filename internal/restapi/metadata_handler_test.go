@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/app"
+	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/gtfs"
 )
 
@@ -119,6 +120,76 @@ func TestMetadataHandler_StaticGtfsHashStripsTidyMarker(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "abc123", body["staticGtfsHash"])
+}
+
+func TestMetadataHandler_FeedInfo(t *testing.T) {
+	api := createTestApi(t)
+
+	resp, body := callAPIHandler[MetadataResponse](t, api, "/api/v2/metadata.json?key=TEST")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []FeedInfoMetadata{{
+		FeedID:        "",
+		PublisherName: "Arcadis, Inc.",
+		PublisherURL:  "http://arcadis.com/",
+		Lang:          "en",
+		StartDate:     "20250101",
+		EndDate:       "20251231",
+		Version:       "20250421",
+		ContactEmail:  "otpdtsupport@arcadis.com",
+	}}, body.FeedInfo)
+}
+
+func TestMetadataHandler_NoFeedInfoIsAnEmptyList(t *testing.T) {
+	api := &RestAPI{
+		Application: &app.Application{
+			GtfsManager: newTestManagerNoData(t),
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/metadata.json", nil)
+	rr := httptest.NewRecorder()
+	api.metadataHandler(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	assert.Equal(t, []any{}, body["feedInfo"])
+}
+
+func TestMetadataHandler_ConfiguredFeedID(t *testing.T) {
+	feedPath := filepath.Join("../../testdata", "raba.zip")
+	gtfsConfig := gtfs.Config{
+		GtfsURL:      feedPath,
+		GTFSDataPath: ":memory:",
+		StaticFeeds:  []appconf.GtfsStaticFeed{{ID: "raba", URL: feedPath}},
+	}
+	manager, err := gtfs.InitGTFSManager(context.Background(), gtfsConfig)
+	require.NoError(t, err)
+	api := &RestAPI{Application: &app.Application{GtfsManager: manager}}
+	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/metadata.json", nil)
+	rr := httptest.NewRecorder()
+	api.metadataHandler(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code)
+	var body MetadataResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	require.Len(t, body.FeedInfo, 1)
+	assert.Equal(t, "raba", body.FeedInfo[0].FeedID)
+}
+
+func TestMetadataHandler_FeedInfoQueryFails(t *testing.T) {
+	api := createTestApi(t)
+	_, err := api.GtfsManager.GtfsDB.DB.Exec("DROP TABLE feed_info")
+	require.NoError(t, err)
+
+	resp, body := callAPIHandler[map[string]any](t, api, "/api/v2/metadata.json?key=TEST")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []any{}, body["feedInfo"])
+	assert.Equal(t, rabaZipSha256(t), body["staticGtfsHash"], "freshness fields are still served")
 }
 
 func TestMetadataHandler_NoImportOmitsHash(t *testing.T) {

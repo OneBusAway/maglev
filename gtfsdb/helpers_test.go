@@ -440,6 +440,18 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			feed_expires_at INTEGER
 		);
 		INSERT INTO import_metadata (id, file_hash, import_time, file_source) VALUES (1, '', 0, '');
+		CREATE TABLE feed_info (
+			feed_id TEXT NOT NULL PRIMARY KEY,
+			publisher_name TEXT NOT NULL,
+			publisher_url TEXT NOT NULL,
+			lang TEXT NOT NULL,
+			default_lang TEXT,
+			start_date TEXT,
+			end_date TEXT,
+			version TEXT,
+			contact_email TEXT,
+			contact_url TEXT
+		);
 	`)
 	require.NoError(t, err)
 	return db, New(db)
@@ -791,6 +803,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		7: "1a5f2f5129b604dfa0a9db349d9942861a2d127c52c98b892a8937902bddcadd",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

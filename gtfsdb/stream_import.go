@@ -104,7 +104,7 @@ func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, e
 		return nil, fmt.Errorf("GTFS validation failed: %w", err)
 	}
 
-	return &GtfsData{Static: stream.Static, Hash: feed.Hash, Source: feed.Source, stream: stream}, nil
+	return &GtfsData{Static: stream.Static, Hash: feed.Hash, Source: feed.Source, FeedID: feed.FeedID, stream: stream}, nil
 }
 
 // flexAwareStopTimesProblem returns the stop-times problem function for a

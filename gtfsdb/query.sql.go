@@ -132,6 +132,15 @@ func (q *Queries) ClearCalendarDates(ctx context.Context) error {
 	return err
 }
 
+const clearFeedInfo = `-- name: ClearFeedInfo :exec
+DELETE FROM feed_info WHERE TRUE
+`
+
+func (q *Queries) ClearFeedInfo(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearFeedInfoStmt, clearFeedInfo)
+	return err
+}
+
 const clearFrequencies = `-- name: ClearFrequencies :exec
 DELETE FROM frequencies
 `
@@ -492,6 +501,53 @@ func (q *Queries) CreateCalendarDate(ctx context.Context, arg CreateCalendarDate
 	var i CalendarDate
 	err := row.Scan(&i.ServiceID, &i.Date, &i.ExceptionType)
 	return i, err
+}
+
+const createFeedInfo = `-- name: CreateFeedInfo :exec
+INSERT
+OR REPLACE INTO feed_info (
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateFeedInfoParams struct {
+	FeedID        string
+	PublisherName string
+	PublisherUrl  string
+	Lang          string
+	DefaultLang   sql.NullString
+	StartDate     sql.NullString
+	EndDate       sql.NullString
+	Version       sql.NullString
+	ContactEmail  sql.NullString
+	ContactUrl    sql.NullString
+}
+
+func (q *Queries) CreateFeedInfo(ctx context.Context, arg CreateFeedInfoParams) error {
+	_, err := q.exec(ctx, q.createFeedInfoStmt, createFeedInfo,
+		arg.FeedID,
+		arg.PublisherName,
+		arg.PublisherUrl,
+		arg.Lang,
+		arg.DefaultLang,
+		arg.StartDate,
+		arg.EndDate,
+		arg.Version,
+		arg.ContactEmail,
+		arg.ContactUrl,
+	)
+	return err
 }
 
 const createFrequency = `-- name: CreateFrequency :exec
@@ -5595,6 +5651,58 @@ func (q *Queries) ListAgencyIds(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFeedInfo = `-- name: ListFeedInfo :many
+SELECT
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+FROM
+    feed_info
+ORDER BY
+    feed_id ASC
+`
+
+func (q *Queries) ListFeedInfo(ctx context.Context) ([]FeedInfo, error) {
+	rows, err := q.query(ctx, q.listFeedInfoStmt, listFeedInfo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FeedInfo
+	for rows.Next() {
+		var i FeedInfo
+		if err := rows.Scan(
+			&i.FeedID,
+			&i.PublisherName,
+			&i.PublisherUrl,
+			&i.Lang,
+			&i.DefaultLang,
+			&i.StartDate,
+			&i.EndDate,
+			&i.Version,
+			&i.ContactEmail,
+			&i.ContactUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -23,6 +23,10 @@
     "rows": 48,
     "sha256": "cf2f3c6e24f27a249aff341a1da9a733a43d9683f301643bfbda0b92c6e5d3f0"
   },
+  "feed_info": {
+    "rows": 1,
+    "sha256": "adad1617cedca27406c6b73bf3c48594022ce3ea910dcc32b272039c8aef2ca6"
+  },
   "frequencies": {
     "rows": 0,
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
