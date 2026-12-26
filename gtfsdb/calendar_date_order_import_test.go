@@ -120,6 +120,12 @@ func TestInvertedCalendarServiceRunsOnlyOnItsAddedDate(t *testing.T) {
 	monday, err := client.Queries.GetActiveServiceIDsForDate(ctx, "20250602")
 	require.NoError(t, err)
 	require.Equal(t, []string{"WEEKDAY"}, monday)
+
+	// 20281231 is the collapsed row's only in-range date, and its cleared weekday
+	// flags are what keep it inactive there.
+	collapsed, err := client.Queries.GetActiveServiceIDsForDate(ctx, "20281231")
+	require.NoError(t, err)
+	require.NotContains(t, collapsed, "INVERTED", "the collapsed end date must not activate the inverted service")
 }
 
 // TestInvertedCalendarRowDoesNotExtendTheFeedExpiry covers the feed's expiry:
