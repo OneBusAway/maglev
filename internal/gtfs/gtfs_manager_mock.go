@@ -326,6 +326,27 @@ func (m *Manager) MockSetAgencyTripUpdates(feedID, agencyID string, trips []gtfs
 	m.rebuildMergedRealtimeLocked()
 }
 
+// MockSetFeedTimestamps seeds receipt and source times for a test-only feed ID.
+// The returned cleanup removes those entries from the shared test manager.
+func (m *Manager) MockSetFeedTimestamps(feedID string, receiptTime time.Time, sourceTimes FeedSourceTimestamps) func() {
+	m.realTimeMutex.Lock()
+	defer m.realTimeMutex.Unlock()
+
+	m.recordFeedUpdateLocked(feedID, receiptTime)
+	if m.feedSourceTimestamps == nil {
+		m.feedSourceTimestamps = make(map[string]FeedSourceTimestamps)
+	}
+	m.feedSourceTimestamps[feedID] = sourceTimes
+
+	return func() {
+		m.realTimeMutex.Lock()
+		defer m.realTimeMutex.Unlock()
+
+		delete(m.feedLastUpdate, feedID)
+		delete(m.feedSourceTimestamps, feedID)
+	}
+}
+
 // MockResetRealTimeData clears all mock real-time vehicles, trip updates, and alerts.
 func (m *Manager) MockResetRealTimeData() {
 	m.realTimeMutex.Lock()
@@ -341,6 +362,7 @@ func (m *Manager) MockResetRealTimeData() {
 	m.feedAlerts = make(map[string][]gtfs.Alert)
 	m.feedAlertCreatedAt = make(map[string]map[string]time.Time)
 	m.feedLastUpdate = make(map[string]time.Time)
+	m.feedSourceTimestamps = nil
 	// rebuild republishes an empty snapshot from the (empty) feed maps, which
 	// also clears anything the Mock* helpers injected directly.
 	m.rebuildMergedRealtimeLocked()

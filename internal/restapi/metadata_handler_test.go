@@ -166,3 +166,27 @@ func TestMetadataHandler_ImportMetadataQueryFails(t *testing.T) {
 	assert.Equal(t, "unavailable", body["status"])
 	assert.NotContains(t, body, "staticGtfsHash")
 }
+
+func TestMetadataHandlerReportsSourceTimeSeparatelyFromPollTime(t *testing.T) {
+	api := createTestApi(t)
+	feedID := t.Name()
+	receiptTime := time.Date(2026, time.December, 24, 8, 20, 0, 0, time.UTC)
+	tripSourceTime := receiptTime.Add(-20 * time.Minute)
+	vehicleSourceTime := receiptTime.Add(-time.Minute)
+	t.Cleanup(api.GtfsManager.MockSetFeedTimestamps(feedID, receiptTime, gtfs.FeedSourceTimestamps{
+		TripUpdates:      tripSourceTime,
+		VehiclePositions: vehicleSourceTime,
+	}))
+
+	type timestampsResponse struct {
+		RealtimeFeeds            map[string]time.Time            `json:"realtimeFeeds"`
+		RealtimeSourceTimestamps map[string]map[string]time.Time `json:"realtimeSourceTimestamps"`
+	}
+	resp, result := callAPIHandler[timestampsResponse](t, api, "/api/v2/metadata.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, receiptTime, result.RealtimeFeeds[feedID])
+	assert.Equal(t, map[string]time.Time{
+		"tripUpdates":      tripSourceTime,
+		"vehiclePositions": vehicleSourceTime,
+	}, result.RealtimeSourceTimestamps[feedID])
+}
