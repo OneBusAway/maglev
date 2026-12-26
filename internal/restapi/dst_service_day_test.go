@@ -481,6 +481,41 @@ func TestTripEndpoints_ReportServiceDayStartOnDSTServiceDays(t *testing.T) {
 	}
 }
 
+// TestTripEndpoints_ScheduleFrequencyAcrossSkippedMidnight covers a service day
+// whose local midnight does not exist. Reading the date back from that midnight
+// gives the day before, so the schedule must not derive its own service start.
+func TestTripEndpoints_ScheduleFrequencyAcrossSkippedMidnight(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	date := servicedate.New(2025, time.September, 7)
+	require.NotEqual(t, date, servicedate.Of(date.Midnight(santiago)), "midnight must be skipped")
+	start := date.Start(santiago)
+	now := start.Add(8 * time.Hour)
+
+	files := frequencyFixtureFiles()
+	files["agency.txt"] = "agency_id,agency_name,agency_url,agency_timezone\n" +
+		freqAgencyID + ",Frequency Agency,http://example.com,America/Santiago\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "frequency-skipped-midnight.zip", files)
+	api.GtfsManager.MockAddVehicleWithOptions("freq-bus", freqTripID, freqRouteID, internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	for _, path := range []string{
+		"trip-details/" + utils.FormCombinedID(freqAgencyID, freqTripID),
+		"trip-for-vehicle/" + utils.FormCombinedID(freqAgencyID, "freq-bus"),
+	} {
+		t.Run(path, func(t *testing.T) {
+			resp, details := callAPIHandler[TripDetailsResponse](t, api, fmt.Sprintf(
+				"/api/where/%s.json?key=TEST&includeSchedule=true&serviceDate=%s", path, "2025-09-07"))
+			require.Equal(t, 200, resp.StatusCode)
+
+			entry := details.Data.Entry
+			require.NotNil(t, entry.Schedule)
+			require.NotNil(t, entry.Schedule.Frequency)
+			assert.Equal(t, start.Add(6*time.Hour).UnixMilli(), entry.Schedule.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, entry.Frequency, entry.Schedule.Frequency)
+		})
+	}
+}
+
 // stopsForRouteDSTFiles returns a minimal GTFS feed with an agency in the given
 // timezone. The route has two trips: a Sunday-only trip serving "today1" and
 // "today2", and a Saturday-only trip serving "yesterday1" and "yesterday2".

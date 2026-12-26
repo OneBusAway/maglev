@@ -89,8 +89,7 @@ func TestArrivalsLeaveMemoizedRowsUnchanged(t *testing.T) {
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 			trips := memoTripsFromArrivals(t, tt.arrivals(t, recorder.Body.Bytes()), agencyLocation)
-			// Arrivals load every trip's frequencies in one batch query.
-			assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{frequenciesBatched: true})
+			assertMemoMatchesFresh(t, ctx, counter, direct, trips)
 		})
 	}
 }

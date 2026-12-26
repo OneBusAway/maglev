@@ -1289,7 +1289,7 @@ func BenchmarkBuildTripSchedule(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &tripRow, nil, loc, serviceDate)
+		_, _ = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &tripRow, nil, nil, loc)
 	}
 }
 
@@ -1357,7 +1357,7 @@ func BenchmarkBuildTripSchedule_VaryingShapeSize(b *testing.B) {
 		b.Run(fmt.Sprintf("ShapePoints_%d", ti.shapePoints), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, _ = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, ti.trip, nil, loc, serviceDate)
+				_, _ = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, ti.trip, nil, nil, loc)
 			}
 		})
 	}
@@ -2338,8 +2338,8 @@ func TestScheduleFromStatusRows_ShapeLookupFailureLogsAndContinues(t *testing.T)
 		now,
 		&tripRow,
 		nil,
+		nil,
 		loc,
-		now,
 	)
 
 	require.NoError(t, err)
