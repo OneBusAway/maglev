@@ -67,12 +67,19 @@ const connectionCacheKiB = 2000
 // default changes.
 const connectionBusyTimeoutMs = 5000
 
+// connectionStmtCacheSize is the number of prepared statements the CGo driver
+// caches per connection. The mattn/go-sqlite3 driver leaves its statement cache
+// off unless its DSN enables it. Request handlers run the same small set of
+// queries repeatedly, so caching the compiled statements avoids recompiling
+// them through CGo on every call. The pure-Go driver has no equivalent option.
+const connectionStmtCacheSize = 128
+
 // DSN returns the connection string for path with foreign key enforcement,
-// recursive triggers, the page cache size and the busy timeout set. All four
-// are connection-scoped and not persistent, so setting them via PRAGMA on a
-// single connection leaves the rest of the pool without them; they have to
-// ride the DSN. Each driver file spells the settings in its own
-// connectionParams.
+// recursive triggers, the page cache size and the busy timeout set, plus the
+// prepared-statement cache in the CGo driver. These settings are
+// connection-scoped and not persistent, so setting them via PRAGMA on a single
+// connection leaves the rest of the pool without them; they have to ride the
+// DSN. Each driver file spells the settings in its own connectionParams.
 //
 // recursive_triggers makes SQLite fire DELETE triggers for the implicit delete
 // of INSERT OR REPLACE. Without it a feed that repeats a stop_id leaves the

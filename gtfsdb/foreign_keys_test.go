@@ -18,7 +18,7 @@ import (
 func TestDSNAppendsConnectionSettingsWithCorrectSeparator(t *testing.T) {
 	cacheSize := strconv.Itoa(-connectionCacheKiB)
 	busyTimeout := strconv.Itoa(connectionBusyTimeoutMs)
-	params := "_foreign_keys=on&_recursive_triggers=on&_cache_size=" + cacheSize + "&_busy_timeout=" + busyTimeout
+	params := "_foreign_keys=on&_recursive_triggers=on&_cache_size=" + cacheSize + "&_busy_timeout=" + busyTimeout + "&_stmt_cache_size=" + strconv.Itoa(connectionStmtCacheSize)
 	if DriverName == "sqlite" {
 		params = "_pragma=foreign_keys(1)&_pragma=recursive_triggers(1)&_pragma=cache_size(" + cacheSize + ")&_pragma=busy_timeout(" + busyTimeout + ")"
 	}
