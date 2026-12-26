@@ -1,0 +1,63 @@
+# `tripstatus.Trips`
+
+**Answers:** which trip does this request mean, and on which day?
+
+Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go)
+· [Back to overview](README.md)
+
+`Trips` is the way into the `tripstatus` package. You ask it for a trip, and it
+gives you a [`Trip`](trip.md) that you can ask questions.
+
+Make one `Trips` per request, and don't share it. It holds a cache of the work done
+on each block, so that work happens once per request.
+
+## What you give it
+
+`Request` says which trip, and the moment to see it at:
+
+| Field | Meaning |
+| --- | --- |
+| `AgencyID`, `TripID` | Which trip. The trip ID has no agency prefix |
+| `Location` | The agency's time zone |
+| `At` | The moment to see the trip at |
+| `Day` | Optional. The service day. If left out, `Find` works it out |
+| `VehicleID` | Optional. The vehicle the client asked for, with its agency prefix |
+
+## Public methods
+
+### `NewTrips(manager, clock)`
+
+Creates a `Trips` for one request, with an empty cache.
+
+### `Find(ctx, request)`
+
+Finds one trip. In order, it:
+
+1. Loads the trip and its route.
+2. Checks that the route belongs to the agency asked for.
+3. Works out the service day, if the request didn't give one.
+4. If a vehicle was named, checks that it is running this trip.
+
+| Error | Meaning |
+| --- | --- |
+| `ErrTripNotFound` | The agency has no such trip |
+| `ErrVehicleNotOnTrip` | The trip exists, but the named vehicle isn't running it |
+| Anything else | A lookup failed |
+
+`Find` doesn't check that the trip runs on a day you give it. Ask
+[`Trip.InService`](trip.md#inservicectx) for that.
+
+## Private methods
+
+### `runningDay(ctx, trip, vehicleNamed)`
+
+Works out which service day the trip is running on. This isn't always today. A
+trip that leaves at 11:50 pm and arrives at 12:30 am belongs to the day it left,
+so at 12:10 am the answer is yesterday.
+
+Usually the timetable and calendar decide. If the client named a vehicle, live trip
+updates decide instead: today if they show a vehicle on today's run, or else
+yesterday if they show one there, or else today.
+
+The package's copied files add many more private methods to `Trips`. The
+[overview](README.md#where-to-find-things) says what each file works out.

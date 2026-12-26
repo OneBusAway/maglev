@@ -1,0 +1,55 @@
+# `situation.Set`
+
+**Answers:** which service alerts apply, and what do they say?
+
+Code: [`internal/situation/set.go`](../../internal/situation/set.go)
+· [Back to overview](README.md)
+
+The API calls a service alert a "situation". Each one shows up in a response twice:
+its ID in the entry's `situationIds`, and its full text in `references.situations`.
+If those two disagree, the client has an ID that leads nowhere.
+
+`situation.Set` prevents that, because both lists come from the same set. It keeps
+alerts in the order they were added, with no repeats.
+
+## Public methods
+
+### `NewSet(manager)`
+
+Creates an empty set.
+
+### `Add(alerts)`
+
+Adds alerts from the live feed. It returns the IDs of the alerts you passed,
+including any that the set already had, because the entry you're building still
+needs to list them. An alert with no ID is ignored.
+
+### `Merge(other)`
+
+Adds everything from another set, and returns that set's IDs. This is for list
+endpoints, where each trip has its own set and the response needs one combined set.
+Nothing calls it yet.
+
+### `IDs()`
+
+Every alert's ID, for `situationIds`. If there are none, it is an empty list, not
+nil.
+
+### `References(ctx)`
+
+The full record of every alert, for `references.situations`, in the same order as
+`IDs()`.
+
+`IDs` and `References` work on a nil set too, and treat it as empty.
+
+## Private helper
+
+| Name | What it does |
+| --- | --- |
+| `add(refs)` | Does the work for `Add` and `Merge`: skips alerts already in the set, and returns the IDs |
+
+## Older code beside it
+
+The package also has `Collector` and a few functions such as `RefsFromAlerts`,
+from the `extract-situation` branch. `Collector` does nearly the same job, and
+other endpoints still use it. In the finished design, `Set` replaces it.
