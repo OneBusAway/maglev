@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"golang.org/x/sync/singleflight"
 	"maglev.onebusaway.org/gtfsdb"
@@ -21,38 +20,24 @@ const (
 	defaultStandardDeviationThreshold = 0.7
 )
 
-// AdvancedDirectionCalculator implements the OneBusAway Java algorithm for stop direction calculation
+// AdvancedDirectionCalculator implements the OneBusAway Java algorithm for stop
+// direction calculation. It runs only during an import, and its caches hold
+// that import's data, so each import creates its own calculator.
 type AdvancedDirectionCalculator struct {
 	queries                    *gtfsdb.Queries
 	standardDeviationThreshold float64
-	cache                      atomic.Pointer[directionCache]
-	recentShapes               *recentShapes      // optional; only for a calculator that lives for one import, since ClearCache doesn't empty it
+	tripDistances              sync.Map           // tripID -> bool, including unusable sequences
+	tripGroup                  singleflight.Group // merges concurrent validations of one trip
+	recentShapes               *recentShapes      // optional
 	shapeLoads                 singleflight.Group // merges concurrent reads of one shape into recentShapes
-}
-
-// Each calculation retains its generation so work in flight during a reload cannot
-// populate the new caches or share a singleflight result with new requests.
-type directionCache struct {
-	directionResults sync.Map // stopID -> string, including unknown directions
-	tripDistances    sync.Map // tripID -> bool, including unusable sequences
-	requestGroup     singleflight.Group
-	tripGroup        singleflight.Group
 }
 
 // NewAdvancedDirectionCalculator creates a new advanced direction calculator
 func NewAdvancedDirectionCalculator(queries *gtfsdb.Queries) *AdvancedDirectionCalculator {
-	calculator := &AdvancedDirectionCalculator{
+	return &AdvancedDirectionCalculator{
 		queries:                    queries,
 		standardDeviationThreshold: defaultStandardDeviationThreshold,
 	}
-	calculator.cache.Store(&directionCache{})
-	return calculator
-}
-
-// ClearCache replaces direction and trip validation caches after a GTFS reload.
-// In-flight calculations can only write to the retired generation.
-func (adc *AdvancedDirectionCalculator) ClearCache() {
-	adc.cache.Store(&directionCache{})
 }
 
 // shapeDistancesCanLocateAStop reports whether a shape's shape_dist_traveled values
@@ -113,12 +98,12 @@ func stopDistancesCanLocateStops(rows []gtfsdb.StopTime) bool {
 	return count >= 2
 }
 
-func (adc *AdvancedDirectionCalculator) tripStopDistancesUsable(ctx context.Context, tripID string, cache *directionCache) (bool, error) {
-	if cached, ok := cache.tripDistances.Load(tripID); ok {
+func (adc *AdvancedDirectionCalculator) tripStopDistancesUsable(ctx context.Context, tripID string) (bool, error) {
+	if cached, ok := adc.tripDistances.Load(tripID); ok {
 		return cached.(bool), nil
 	}
-	value, err, _ := cache.tripGroup.Do(tripID, func() (any, error) {
-		if cached, ok := cache.tripDistances.Load(tripID); ok {
+	value, err, _ := adc.tripGroup.Do(tripID, func() (any, error) {
+		if cached, ok := adc.tripDistances.Load(tripID); ok {
 			return cached.(bool), nil
 		}
 		rows, err := adc.queries.GetStopTimesForTrip(ctx, tripID)
@@ -126,7 +111,7 @@ func (adc *AdvancedDirectionCalculator) tripStopDistancesUsable(ctx context.Cont
 			return false, err
 		}
 		usable := stopDistancesCanLocateStops(rows)
-		cache.tripDistances.Store(tripID, usable)
+		adc.tripDistances.Store(tripID, usable)
 		return usable, nil
 	})
 	if err != nil {
@@ -145,36 +130,13 @@ func (adc *AdvancedDirectionCalculator) CalculateStopDirection(ctx context.Conte
 		}
 	}
 
-	// Check the in-memory result cache (includes negative cache for empty results)
-	cache := adc.cache.Load()
-	if cached, ok := cache.directionResults.Load(stopID); ok {
-		return cached.(string)
+	direction, err := adc.computeFromShapes(ctx, stopID)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("failed to compute stop direction from shapes",
+			slog.String("stopID", stopID),
+			slog.String("error", err.Error()))
 	}
-
-	// Fall back to computing from shapes, protected by singleflight
-	// This ensures concurrent requests for the SAME stopID don't hit the DB multiple times.
-	v, _, _ := cache.requestGroup.Do(stopID, func() (any, error) {
-		// Double-check cache inside the singleflight in case another goroutine just finished it
-		if cached, ok := cache.directionResults.Load(stopID); ok {
-			return cached.(string), nil
-		}
-
-		// Actually compute it (Hits the DB)
-		computedDir, err := adc.computeFromShapesWithCache(context.WithoutCancel(ctx), stopID, cache)
-
-		// Only cache when there was no transient error. A transient error (e.g. DB
-		// connection lost) must not permanently poison the cache; omitting it here
-		// means the next request will retry the DB.
-		if err == nil {
-			cache.directionResults.Store(stopID, computedDir)
-		}
-
-		// Intentionally return nil so singleflight shares the empty fallback result with concurrent callers.
-		// Since we skip caching on error, future requests will safely retry the DB.
-		return computedDir, nil
-	})
-
-	return v.(string)
+	return direction
 }
 
 // translateGtfsDirection converts a stops.txt direction value to a compass
@@ -185,18 +147,10 @@ func (adc *AdvancedDirectionCalculator) translateGtfsDirection(direction string)
 
 // computeFromShapes calculates direction from shape data using the Java algorithm.
 // Returns (direction, nil) on success, ("", nil) when there is legitimately no shape
-// data for the stop (safe to cache), or ("", err) on a transient database error
-// (must NOT be cached so the next request retries the DB).
+// data for the stop, or ("", err) on a database error.
 func (adc *AdvancedDirectionCalculator) computeFromShapes(ctx context.Context, stopID string) (string, error) {
-	return adc.computeFromShapesWithCache(ctx, stopID, adc.cache.Load())
-}
-
-func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.Context, stopID string, cache *directionCache) (string, error) {
 	stopTrips, err := adc.queries.GetStopsWithShapeContext(ctx, stopID)
 	if err != nil {
-		slog.Warn("failed to get stop shape context",
-			slog.String("stopID", stopID),
-			slog.String("error", err.Error()))
 		return "", err
 	}
 
@@ -213,7 +167,7 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 			continue
 		}
 
-		key, err := adc.orientationKeyForTrip(ctx, stopTrip, cache)
+		key, err := adc.orientationKeyForTrip(ctx, stopTrip)
 		if err != nil {
 			return "", err
 		}
@@ -250,12 +204,12 @@ type shapeOrientationKey struct {
 	useGeo       bool
 }
 
-func (adc *AdvancedDirectionCalculator) orientationKeyForTrip(ctx context.Context, stopTrip gtfsdb.GetStopsWithShapeContextRow, cache *directionCache) (shapeOrientationKey, error) {
+func (adc *AdvancedDirectionCalculator) orientationKeyForTrip(ctx context.Context, stopTrip gtfsdb.GetStopsWithShapeContextRow) (shapeOrientationKey, error) {
 	key := shapeOrientationKey{shapeID: nulls.StringOrEmpty(stopTrip.ShapeID), distTraveled: -1, useGeo: true}
 	if !(stopTrip.ShapeDistTraveled.Valid && stopTrip.ShapeDistTraveled.Float64 >= 0) {
 		return key, nil
 	}
-	usable, err := adc.tripStopDistancesUsable(ctx, stopTrip.TripID, cache)
+	usable, err := adc.tripStopDistancesUsable(ctx, stopTrip.TripID)
 	if err != nil {
 		return key, err
 	}

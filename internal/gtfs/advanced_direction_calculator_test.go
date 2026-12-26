@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -106,50 +107,39 @@ func TestTranslateGtfsDirection(t *testing.T) {
 	}
 }
 
-func TestCalculateStopDirectionResultCache(t *testing.T) {
+func TestCalculateStopDirection_SuppliedOrUnknown(t *testing.T) {
 	_, calc := getSharedTestComponents(t)
 
-	// First call: precomputed direction "NE" from DB should be recognized
 	result := calc.CalculateStopDirection(context.Background(), "stop-1", nulls.String("NE"))
 	assert.Equal(t, "NE", result, "should recognize compass abbreviation NE from precomputed direction")
 
-	// Verify that a stop with no GTFS direction falls through to computeFromShapes,
-	// gets an empty result (no data in cache for nonexistent stop), and caches the empty result.
 	result = calc.CalculateStopDirection(context.Background(), "nonexistent-stop", sql.NullString{})
 	assert.Equal(t, "", result, "should return empty for stop with no direction data")
-
-	// The empty result should be cached (negative cache) — verify via sync.Map
-	cached, ok := calc.cache.Load().directionResults.Load("nonexistent-stop")
-	assert.True(t, ok, "empty result should be cached in directionResults")
-	assert.Equal(t, "", cached.(string), "cached value should be empty string")
-
-	// Second call for same stop should return from cache without recomputation
-	result = calc.CalculateStopDirection(context.Background(), "nonexistent-stop", sql.NullString{})
-	assert.Equal(t, "", result, "second call should return cached empty result")
 }
 
-// TestTransientDBError_NotCached verifies that if the DB fails (simulated by closing it),
-// the resulting empty direction is NOT cached, allowing future requests to retry.
-func TestTransientDBError_NotCached(t *testing.T) {
-	// Simulate a transient DB failure by opening and immediately closing an in-memory DB
+// A failed read leaves the direction unknown and is logged.
+func TestCalculateStopDirection_DBErrorLogged(t *testing.T) {
 	rawDB, err := sql.Open("sqlite3", ":memory:")
-	assert.NoError(t, err)
-	err = rawDB.Close()
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	require.NoError(t, rawDB.Close())
+	calc := NewAdvancedDirectionCalculator(gtfsdb.New(rawDB))
+	logs := captureStructuredLogOutput(t)
 
-	brokenQueries := gtfsdb.New(rawDB)
+	assert.Equal(t, "", calc.CalculateStopDirection(context.Background(), "transient-error-stop"))
+	assert.Contains(t, logs.String(), `"stopID":"transient-error-stop"`)
+}
 
-	calc := NewAdvancedDirectionCalculator(brokenQueries)
+// A canceled import stops every worker at once, so the cancellation is not
+// logged for each stop.
+func TestCalculateStopDirection_CancellationNotLogged(t *testing.T) {
+	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "1", "2", "3"}, increasingDirectionShape))
+	calc := NewAdvancedDirectionCalculator(client.Queries)
+	logs := captureStructuredLogOutput(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
-	stopID := "transient-error-stop"
-
-	// The query will fail, gracefully returning an empty direction
-	result := calc.CalculateStopDirection(context.Background(), stopID)
-	assert.Equal(t, "", result, "should return empty string on DB error")
-
-	// Critical check: ensure the failure was NOT permanently cached
-	_, cached := calc.cache.Load().directionResults.Load(stopID)
-	assert.False(t, cached, "transient DB error result must not be cached in directionResults")
+	assert.Equal(t, "", calc.CalculateStopDirection(ctx, "S4"))
+	assert.Empty(t, logs.String())
 }
 
 func TestCalculateStopDirectionPrecomputedAbbreviations(t *testing.T) {

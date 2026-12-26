@@ -144,7 +144,7 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 		for _, r := range rids {
 			combinedRouteIDs = append(combinedRouteIDs, utils.FormCombinedID(r.agencyID, r.routeID))
 		}
-		results = append(results, api.buildSearchStopModel(ctx, agency.ID, stop, combinedRouteIDs))
+		results = append(results, api.buildSearchStopModel(agency.ID, stop, combinedRouteIDs))
 	}
 
 	if ctx.Err() != nil {

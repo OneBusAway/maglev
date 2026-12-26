@@ -401,18 +401,15 @@ func createTestApiWithNullDirectionID(t *testing.T) *RestAPI {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = gtfsManager.Shutdown(context.Background()) })
 
-	dirCalc := gtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries)
-
 	application := &app.Application{
 		Config: appconf.Config{
 			Env:       appconf.EnvFlagToEnvironment("test"),
 			ApiKeys:   []string{"TEST"},
 			RateLimit: 100,
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         gtfsManager,
-		DirectionCalculator: dirCalc,
-		Clock:               clock.RealClock{},
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: gtfsManager,
+		Clock:       clock.RealClock{},
 	}
 
 	api := NewRestAPI(application)
