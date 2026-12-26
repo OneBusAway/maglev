@@ -1938,6 +1938,26 @@ func findRABAStopWithNeighbour(t *testing.T, api *RestAPI, ctx context.Context) 
 	return gtfsdb.Stop{}
 }
 
+func TestArrivalsAndDeparturesForStopNearbyStopsIncludeStopsWithoutStopTimes(t *testing.T) {
+	files := blockSequenceFiles()
+	files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+		tripsForRouteStop1ID + ",Stop One,37.7749,-122.4194,0,station\n" +
+		tripsForRouteStop2ID + ",Stop Two,37.7849,-122.4094,0,\n" +
+		"station,Station,37.7750,-122.4195,1,\n" +
+		"entrance,Entrance,37.7748,-122.4193,2,station\n" +
+		"far-entrance,Far Entrance,37.7800,-122.4194,2,station\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(blockSequenceClock), "nearby-without-stop-times.zip", files)
+
+	stopID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop1ID)
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		"/api/where/arrivals-and-departures-for-stop/"+stopID+".json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.ElementsMatch(t, []string{
+		utils.FormCombinedID(tripsForRouteAgencyID, "station"),
+		utils.FormCombinedID(tripsForRouteAgencyID, "entrance"),
+	}, model.Data.Entry.NearbyStopIDs)
+}
+
 func TestGetNearbyStopIDs_UsesResolvedAgency(t *testing.T) {
 	// Use MockClock within RABA service window (calendar ends 2025-12-31).
 	mockClock := clock.NewMockClock(time.Date(2025, 6, 15, 12, 0, 0, 0, time.UTC))
@@ -1954,9 +1974,12 @@ func TestGetNearbyStopIDs_UsesResolvedAgency(t *testing.T) {
 	for i, combinedID := range result {
 		agencyID, codeID, err := utils.ExtractAgencyIDAndCodeID(combinedID)
 		require.NoError(t, err, "combined ID should be parseable: %s", combinedID)
-		assert.NotEqual(t, "WrongFallbackAgency", agencyID)
-		assert.Equal(t, agencyID, stopAgencies[codeID])
 		assert.Equal(t, codeID, bareIDs[i])
+		if resolved, ok := stopAgencies[codeID]; ok {
+			assert.Equal(t, resolved, agencyID)
+		} else {
+			assert.Equal(t, "WrongFallbackAgency", agencyID, "stop %s has no routes, so it keeps the fallback agency", codeID)
+		}
 	}
 }
 
@@ -2608,7 +2631,6 @@ func TestArrivalsAndDeparturesForStopHandler_NearbyStopsAreReferenced(t *testing
 		if !ok {
 			continue
 		}
-		assert.NotEmpty(t, stop.RouteIDs, "nearby stop %s must have route IDs", nearbyID)
 		for _, routeID := range stop.RouteIDs {
 			nearbyRoutesFound++
 			assert.True(t, referencedRoutes[routeID], "route %s for nearby stop %s must resolve in references.routes", routeID, nearbyID)
