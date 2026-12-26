@@ -255,7 +255,7 @@ func TestTripDetailsHandler_MultiDayTripResolvesRunningInstance(t *testing.T) {
 }
 
 // TestPositionVehicleServiceDate_MultiDayTrip checks a vehicle that reports no
-// start_date, two days into a weekly trip, on both endpoints that look the date
+// start_date, two days into a weekly trip, on the endpoints that look the date
 // up from a vehicle.
 func TestPositionVehicleServiceDate_MultiDayTrip(t *testing.T) {
 	scenario := multiDayScenarios[0]
@@ -283,4 +283,14 @@ func TestPositionVehicleServiceDate_MultiDayTrip(t *testing.T) {
 			assert.Equal(t, vehicleID, model.Data.Entry.Status.VehicleID)
 		})
 	}
+
+	t.Run("vehicles-for-agency", func(t *testing.T) {
+		resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(multiDayAgencyID))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		entry := findVehicleStatusByID(model.Data.List, "v1")
+		require.NotNil(t, entry)
+		require.NotNil(t, entry.TripStatus)
+		assert.Equal(t, serviceDayStart.UnixMilli(), entry.TripStatus.ServiceDate.UnixMilli())
+		assert.Equal(t, utils.FormCombinedID(multiDayAgencyID, "md-day-three"), entry.TripStatus.NextStop)
+	})
 }
