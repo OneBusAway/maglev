@@ -386,6 +386,16 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, errNotParsed
 	}
 
+	// A refresh replaces the stored schedule and nothing recovers the one it replaced,
+	// so refuse a feed whose services plan no operating date. A first import has
+	// nothing to protect and has to load, so the check is gated on there being a
+	// stored feed.
+	if hasExisting {
+		if err := refuseRefreshWithoutPlannedService(data.Static, logger); err != nil {
+			return false, err
+		}
+	}
+
 	logging.LogOperation(logger, "retrieved_static_data", slog.Int("warnings", len(data.Static.Warnings)))
 
 	staticCounts := c.staticDataCounts(data.Static)
@@ -1769,6 +1779,28 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		validTrips = append(validTrips, trip)
 	}
 
+	// go-gtfs drops a trip whose service id has no calendar row while it parses, so
+	// this counts only a feed assembled in memory. It is logged rather than refused,
+	// because a feed that parses today has to keep importing.
+	knownServiceIDs := make(map[string]struct{}, len(data.Services))
+	for _, service := range data.Services {
+		knownServiceIDs[service.Id] = struct{}{}
+	}
+	unknownServiceTrips := 0
+	for _, trip := range validTrips {
+		if trip.Service == nil {
+			continue
+		}
+		if _, ok := knownServiceIDs[trip.Service.Id]; !ok {
+			unknownServiceTrips++
+		}
+	}
+	if unknownServiceTrips > 0 {
+		logger.Warn("trips reference service ids with no calendar or calendar_dates row",
+			slog.Int("trips", unknownServiceTrips),
+		)
+	}
+
 	filteredCount := len(data.Trips) - len(validTrips)
 	if filteredCount > 0 {
 		filteredPct := float64(filteredCount) / float64(len(data.Trips)) * 100
@@ -1788,4 +1820,119 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	}
 
 	return nil
+}
+
+// classifyCalendarRows splits the feed's calendar rows into the services that plan at
+// least one operating date and the ones that do not, and counts the rows that plan none
+// by the reason: an end date before the start date, or no enabled weekday inside the
+// range. It also returns every service id the feed defines, so a trip that references a
+// service with no calendar row can be told apart from one that references a service that
+// plans nothing.
+func classifyCalendarRows(services []gtfs.Service) (planned, known map[string]struct{}, invertedRows, weekdaylessRows int) {
+	planned = make(map[string]struct{}, len(services))
+	known = make(map[string]struct{}, len(services))
+	for _, service := range services {
+		known[service.Id] = struct{}{}
+		// A type-1 exception adds service on its date, whatever the calendar row says.
+		if len(service.AddedDates) > 0 {
+			planned[service.Id] = struct{}{}
+			continue
+		}
+		// A type-2 exception removes service and adds none, so on its own it is not
+		// service: a feed whose only calendar_dates entry is a removal still needs
+		// usable regular service, or it would replace a working schedule with none.
+		if !hasWeekdayFlag(service) {
+			weekdaylessRows++
+			continue
+		}
+		// A row whose end date precedes its start date plans no regular service day,
+		// the same way Java's CalendarServiceDataFactoryImpl gives it none, so it does
+		// not count as service.
+		if service.EndDate.Before(service.StartDate) {
+			invertedRows++
+			continue
+		}
+		// An enabled weekday is not enough on its own: the range has to reach one of
+		// them. A Monday-only row whose start and end are the same Sunday plans no
+		// date at all, so it does not count as service either.
+		if !hasEnabledWeekdayInRange(service) {
+			weekdaylessRows++
+			continue
+		}
+		planned[service.Id] = struct{}{}
+	}
+	return planned, known, invertedRows, weekdaylessRows
+}
+
+// refuseRefreshWithoutPlannedService refuses a refresh that would replace a stored
+// schedule with one where nothing ever runs. It runs only when a feed is already
+// stored: on a first import there is no schedule to protect and refusing would leave
+// the server with no data at all, so the feed loads the way it always has.
+func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) error {
+	plannedServiceIDs, knownServiceIDs, invertedRows, weekdaylessRows := classifyCalendarRows(data.Services)
+	if len(plannedServiceIDs) == 0 {
+		if unplannedRows := invertedRows + weekdaylessRows; unplannedRows > 0 {
+			return fmt.Errorf("validation failed: no service calendars or calendar_dates found; %d calendar row(s) plan no service: %d with an end date before their start date and %d with no enabled weekday inside their date range", unplannedRows, invertedRows, weekdaylessRows)
+		}
+		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
+	}
+
+	// A service can plan dates without any trip using it, so a feed can pass the check
+	// above and still store a schedule where no trip ever runs: the refresh replaces
+	// the stored feed, and nothing recovers the schedule it replaced. Refuse it when
+	// every kept trip that references a service the feed defines points at one that
+	// plans nothing. A trip referencing a service with no calendar row at all is a
+	// different defect and is only logged, so such a feed still imports as before.
+	knownServiceTrips, plannedServiceTrips := 0, 0
+	usedKnownServiceIDs := make(map[string]struct{}, len(data.Trips))
+	for _, trip := range data.Trips {
+		if trip.Service == nil {
+			continue
+		}
+		if _, ok := knownServiceIDs[trip.Service.Id]; !ok {
+			continue
+		}
+		knownServiceTrips++
+		usedKnownServiceIDs[trip.Service.Id] = struct{}{}
+		if _, ok := plannedServiceIDs[trip.Service.Id]; ok {
+			plannedServiceTrips++
+		}
+	}
+	if knownServiceTrips > 0 && plannedServiceTrips == 0 {
+		return fmt.Errorf("validation failed: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", invertedRows+weekdaylessRows, len(usedKnownServiceIDs))
+	}
+	return nil
+}
+
+// hasWeekdayFlag reports whether a calendar row enables any weekday at all. A row
+// with none is how a calendar_dates-only service is stored, and on its own it
+// plans no regular day.
+func hasWeekdayFlag(service gtfs.Service) bool {
+	return service.Monday || service.Tuesday || service.Wednesday || service.Thursday ||
+		service.Friday || service.Saturday || service.Sunday
+}
+
+// hasEnabledWeekdayInRange reports whether at least one enabled weekday falls on a
+// date inside the row's inclusive [start, end] range. A row can enable a weekday
+// that its own range never reaches, and then it plans no operating date.
+func hasEnabledWeekdayInRange(service gtfs.Service) bool {
+	enabled := [7]bool{
+		time.Sunday:    service.Sunday,
+		time.Monday:    service.Monday,
+		time.Tuesday:   service.Tuesday,
+		time.Wednesday: service.Wednesday,
+		time.Thursday:  service.Thursday,
+		time.Friday:    service.Friday,
+		time.Saturday:  service.Saturday,
+	}
+	for weekday, on := range enabled {
+		if !on {
+			continue
+		}
+		daysAhead := (weekday - int(service.StartDate.Weekday()) + 7) % 7
+		if !service.StartDate.AddDate(0, 0, daysAhead).After(service.EndDate) {
+			return true
+		}
+	}
+	return false
 }
