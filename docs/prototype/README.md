@@ -3,8 +3,8 @@
 These pages describe the code on the `prototype-trip-details` branch: what
 changed, how it fits together, and what each method does.
 
-They describe the finished prototype. The code isn't there yet: see [Building
-it](#building-it). The
+They describe what is built, apart from two fixes: see [Still to
+fix](#still-to-fix). The
 [target design](https://github.com/chughes87/maglev/tree/architecture-docs/docs/target)
 covers the endpoints that come after this one.
 
@@ -112,7 +112,8 @@ any endpoint that returns an entry and its mentions can use it.
 
 ## Rules
 
-These hold for all the new code:
+These hold for all the new code. The copied code still breaks 3 and 4 in places: see
+[Still to fix](#still-to-fix).
 
 1. **Handlers use `Describe`. Transit packages can also use `Find`, `Trip` and `Run`.**
    Arrivals needs a quick prediction for every bus, and a full status only for a few.
@@ -136,11 +137,14 @@ New code, written by hand. This is the part to read:
 | --- | --- |
 | [`restapi/trip_details_handler.go`](../../internal/restapi/trip_details_handler.go) | `tripDetailsHandler` and `parseTripDetails` |
 | [`restapi/errors.go`](../../internal/restapi/errors.go) | `lookupErrorResponse`: "not found" becomes a 404, and anything else goes to the existing server-error response |
-| [`restapi/`](../../internal/restapi) | `sendEntry`: builds the references and sends the response. `trips`: makes a `Trips` for one request |
-| [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
+| [`restapi/entry_response.go`](../../internal/restapi/entry_response.go) | `sendEntry`: builds the references and sends the response |
+| [`restapi/rest_api.go`](../../internal/restapi/rest_api.go) | `trips`: makes a `Trips` for one request |
+| [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` and `Trips.Find` |
+| [`tripstatus/describe.go`](../../internal/tripstatus/describe.go) | `Trips.Describe` and `Description` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
-| `tripstatus/run.go` | `Run` |
-| [`reference/`](../../internal/reference) | `reference.Mentions` and `reference.Builder.Build` |
+| [`tripstatus/run.go`](../../internal/tripstatus/run.go) | `Run` |
+| [`tripstatus/static_feed.go`](../../internal/tripstatus/static_feed.go) | The reads of the static feed that the other types make through `timetable` |
+| [`reference/mentions.go`](../../internal/reference/mentions.go), [`build.go`](../../internal/reference/build.go) | `reference.Mentions` and `reference.Builder.Build` |
 | [`situation/alerts.go`](../../internal/situation/alerts.go) | `situation.Alerts` |
 | [`shapematch/shape.go`](../../internal/shapematch/shape.go) | `Shape` |
 | [`utils/request_time.go`](../../internal/utils/request_time.go) | `RequestTime` |
@@ -207,30 +211,19 @@ flowchart TB
   splits the ID in the URL at its first underscore, so such a request is a 404. The
   packages behind it handle those IDs correctly.
 
-## Building it
+## Still to fix
 
-Today's code has an earlier shape: `tripdetails.Assembler`, one `Trip` that also does
-the work of `Run`, and `reference.Collector`. Each step is one commit, and the tests
-should give the same results after each of the first four:
+Both of these bugs are also in the original code. Fixing them changes responses in
+rare cases, so each needs a commit of its own and a test that fails without it:
 
-1. Split `reference.Collector` into `Mentions` and `Builder.Build`.
-2. Split `Run` out of `Trip`.
-3. Move all reads of the static feed into `timetable`.
-4. Add `Trips.Describe`, `api.trips` and `sendEntry`. Remove `Assembler` and the `tripdetails` package, and move its tests.
-5. Return errors from the vehicle and block lookups. This changes behavior: a failed
-   lookup becomes a 500, where it could be a 404 or a missing status.
-6. Use `servicedate.Date` throughout. This changes times in the response on days when
-   the clocks skip midnight.
-
-Steps 5 and 6 fix bugs that are also in the original code, so each needs a test that
-fails without it. For the first four, compare the 1,600 requests below before and
-after: responses must be identical, and there must be no more queries than before.
-
-When it is built, delete this section.
+1. **Some failed lookups look like "nothing found".** The vehicle and block lookups
+   don't return errors, so a database failure can become a 404 or a missing status. It
+   should be a 500.
+2. **Some service days are still midnight timestamps.** On days when the clocks skip
+   midnight, some times in the response are a day out. The copied code should use
+   `servicedate.Date` throughout.
 
 ## How it was checked
-
-These checks were made on the code as it is today, before the steps above.
 
 - **Old against new, first version:** 3,457 `trip-details` requests over four test
   feeds. Every status code matched. 3,410 responses were identical, and the other
@@ -239,7 +232,8 @@ These checks were made on the code as it is today, before the steps above.
   service alerts added to the feeds. Every response was identical.
 - **Before and after splitting up `Trips`:** 1,600 `trip-details` requests, half with
   live vehicles and trip updates added. Every response and query count was identical.
-  The same requests were identical again after `Finder` became `Assembler`.
+- **Before and after building the current design:** the same 1,600 requests, after each
+  step. Every response was identical, none made more queries, and 214 made fewer.
 - **`restapi` tests:** six fail because of open questions about
   [how references are built](references.md#still-to-decide). Two more,
   `TestTripDetailsQueryBudget/long_block` and
@@ -247,10 +241,10 @@ These checks were made on the code as it is today, before the steps above.
   run together with certain other tests. They did so before the boundary changes
   too, and the cause isn't known.
 - **New tests:** `Shape`, and the underscore and service-day rules of `trip-details`.
-  `Trips` and `Trip` have none of their own, and `Run` will start with none.
+  `Trip` and `Run` have none of their own.
   The request tests in `restapi` cover them for now. Unit tests come once the
   structure settles.
-- **Race detector:** clean on the tests of `tripdetails`, `reference`, `situation` and
+- **Race detector:** clean on the tests of `tripstatus`, `reference`, `situation` and
   `shapematch`. It wasn't run on the `restapi` tests.
 
 It isn't ready to merge.
@@ -258,7 +252,7 @@ It isn't ready to merge.
 ## Compared with the target
 
 The target design still has the earlier shape, with an `Assembler` and no `Run`. It
-needs updating once this is built. Its design review lists
+needs updating. Its design review lists
 [what the prototype changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-the-prototype-changed).
 
 Needed by later endpoints, and not part of this one:

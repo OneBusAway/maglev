@@ -2,7 +2,8 @@
 
 **Answers:** what does this response mention, and what are the details of each?
 
-Code: [`internal/reference`](../../internal/reference) · [Back to overview](README.md)
+Code: [`mentions.go`](../../internal/reference/mentions.go) and
+[`build.go`](../../internal/reference/build.go) in `internal/reference` · [Back to overview](README.md)
 
 A response mentions stops, routes, trips and agencies by ID. Its `references` section
 holds the details of each one, once, so that a client can look them up.

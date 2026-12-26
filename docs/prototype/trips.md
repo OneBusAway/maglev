@@ -2,7 +2,8 @@
 
 **Answers:** what does the API say about the trip this request means?
 
-Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go)
+Code: [`tripstatus.go`](../../internal/tripstatus/tripstatus.go) and
+[`describe.go`](../../internal/tripstatus/describe.go) in `internal/tripstatus`
 · [Back to overview](README.md)
 
 `Trips` is the way into the `tripstatus` package. You ask it about a trip, and it
@@ -46,8 +47,8 @@ This is the method for handlers. It finds the trip and its run, and returns a
 
 Two rules decide what is left out:
 
-- **No status unless the trip is running.** If its `Run` isn't tracked, there is a status
-  only when the timetable has the `Trip` running now.
+- **No status unless the trip is running.** If nothing is tracking its bus, there is a
+  status only when the timetable has the `Trip` running now.
 - **A schedule that can't be built is left out,** with a warning in the log. A status
   that can't be built is an error.
 

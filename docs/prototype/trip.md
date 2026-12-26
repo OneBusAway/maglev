@@ -5,7 +5,7 @@
 Code: [`internal/tripstatus/trip.go`](../../internal/tripstatus/trip.go)
 · [Back to overview](README.md)
 
-A `Trip` is one trip in the timetable, on one service day. It knows nothing about
+A `Trip` is one trip in the timetable, on one service day, seen at one moment. It knows nothing about
 buses. Where the bus is and how late it is belong to a [`Run`](run.md).
 
 | | `Trip` | `Run` |
@@ -16,7 +16,7 @@ buses. Where the bus is and how late it is belong to a [`Run`](run.md).
 
 ## What it answers
 
-Each answer is worked out when first needed, and then remembered.
+The alerts and frequencies are remembered once read, because the status uses them too.
 
 | Name | The question it answers |
 | --- | --- |
@@ -25,7 +25,7 @@ Each answer is worked out when first needed, and then remembered.
 | `Schedule` | When does it reach each stop, and which trips come before and after it in the block? |
 | `Frequency` | If it runs "every 10 minutes", which time window applies? Nil for an ordinary trip |
 | `Alerts` | Which alerts are about the trip, its route or its agency? See [`situation.Alerts`](situation-alerts.md) |
-| `ScheduledAt` | Does the timetable have it running at a given moment? |
+| `ScheduledNow` | Does the timetable have it running at the moment asked about? |
 
 Handlers don't use a `Trip`. They call
 [`Trips.Describe`](trips.md#describectx-request), which does. Other transit packages,

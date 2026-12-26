@@ -2,7 +2,7 @@
 
 **Answers:** where is this bus, and how late is it?
 
-Code: `internal/tripstatus/run.go` · [Back to overview](README.md)
+Code: [`internal/tripstatus/run.go`](../../internal/tripstatus/run.go) · [Back to overview](README.md)
 
 A **block** is the list of trips that one bus does in a row. A `Run` is one bus working
 through its block, on one service day, seen at one moment. A trip with no block is a
@@ -30,7 +30,8 @@ trip the bus is on.
 ### `StatusFor(ctx, trip)`
 
 Returns the status to publish in the entry for `trip`, and the stops and trip that the
-status mentions. With no live data, it is worked out from the timetable.
+status mentions. With no live data, it is worked out from the timetable, and its
+`IsUntracked` is true.
 
 It needs the [`Trip`](trip.md) because a status isn't only about the bus. These parts
 come from the trip that the entry is for:
@@ -42,14 +43,10 @@ come from the trip that the entry is for:
 Everything else is about the bus: its position, its delay, the trip it is on, that
 trip's frequency, and its closest and next stops.
 
-### `Tracked(ctx)`
-
-Is there live data for the bus?
-
 ## Finding the bus
 
 If the client named a vehicle, `Trips.Find` has already checked it, and the `Run` uses
 it. Otherwise the `Run` looks for the bus the first time it needs one, so a request
 that doesn't want a status never pays for the search. There may be no bus.
 
-What the `Run` works out about the bus is remembered, so its answers agree.
+The `Run` remembers which bus it found.
