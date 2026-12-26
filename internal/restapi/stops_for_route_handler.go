@@ -249,13 +249,13 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 
 	// When includeReferences=false the references block is present but empty.
 	if includeReferences {
-		refs := api.newReferences()
-		refs.AddAgency(currentAgency.ID)
+		var mentions reference.Mentions
+		mentions.AddAgency(currentAgency.ID)
 		for _, stop := range stopsList {
-			addCombinedStop(refs, stop.ID)
+			addCombinedStop(&mentions, stop.ID)
 		}
 		var err error
-		if references, err = refs.Build(ctx); err != nil {
+		if references, err = api.references().Build(ctx, &mentions); err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}

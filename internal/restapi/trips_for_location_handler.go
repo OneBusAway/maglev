@@ -14,6 +14,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
@@ -130,7 +131,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	references := *models.NewEmptyReferences()
 
 	if parsedReq.IncludeReferences {
-		refs := api.newReferences()
+		var mentions reference.Mentions
 		for _, entry := range result {
 			var stopTimes []models.StopTime
 			var linked []string
@@ -139,13 +140,13 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 				linked = []string{entry.Schedule.NextTripId, entry.Schedule.PreviousTripId}
 			}
 			if parsedReq.IncludeTrip {
-				addMentioned(refs, entry.Status, stopTimes, append(linked, entry.TripId)...)
+				addMentioned(&mentions, entry.Status, stopTimes, append(linked, entry.TripId)...)
 			} else {
-				addMentionedStops(refs, entry.Status, stopTimes)
+				addMentionedStops(&mentions, entry.Status, stopTimes)
 			}
 		}
-		refs.AddSituations(situations...)
-		built, buildErr := refs.Build(ctx)
+		mentions.AddSituations(situations...)
+		built, buildErr := api.references().Build(ctx, &mentions)
 		if buildErr != nil {
 			api.serverErrorResponse(w, r, buildErr)
 			return

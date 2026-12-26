@@ -139,25 +139,25 @@ func (t *Trip) Situations(context.Context) situation.Alerts {
 	return alerts
 }
 
-// AddStatusTo adds the stops and the trip that Status names to refs. Call it
+// AddStatusTo adds the stops and the trip that Status names to mentions. Call it
 // only if the status is published.
-func (t *Trip) AddStatusTo(ctx context.Context, refs *reference.Collector) error {
+func (t *Trip) AddStatusTo(ctx context.Context, mentions *reference.Mentions) error {
 	status, err := t.namedStatus(ctx)
 	if err != nil {
 		return err
 	}
-	refs.AddStop(t.agency.id, status.closestStopID, status.nextStopID)
-	refs.AddTrip(status.activeTripID)
+	mentions.AddStop(t.agency.id, status.closestStopID, status.nextStopID)
+	mentions.AddTrip(status.activeTripID)
 	return nil
 }
 
 // AddScheduleTo does the same for Schedule.
-func (t *Trip) AddScheduleTo(ctx context.Context, refs *reference.Collector) error {
+func (t *Trip) AddScheduleTo(ctx context.Context, mentions *reference.Mentions) error {
 	schedule, err := t.namedSchedule(ctx)
 	if err != nil {
 		return err
 	}
-	refs.AddStop(t.agency.id, schedule.stopIDs...)
-	refs.AddTrip(schedule.nextTripID, schedule.previousTripID)
+	mentions.AddStop(t.agency.id, schedule.stopIDs...)
+	mentions.AddTrip(schedule.nextTripID, schedule.previousTripID)
 	return nil
 }

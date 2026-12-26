@@ -10,6 +10,7 @@ import (
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/gtfstest"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -33,7 +34,7 @@ func newBlockAssembler(t *testing.T) *Assembler {
 			"t3,09:00:00,09:00:00,s1,1\n" + "t3,09:20:00,09:20:00,s2,2\n",
 	})
 	now := time.Date(2025, 6, 12, 8, 40, 0, 0, time.UTC)
-	return NewAssembler(manager, gtfs.NewAdvancedDirectionCalculator(manager.GtfsDB.Queries), clock.NewMockClock(now))
+	return NewAssembler(manager, reference.NewBuilder(manager, gtfs.NewAdvancedDirectionCalculator(manager.GtfsDB.Queries)), clock.NewMockClock(now))
 }
 
 // A published ID can't be split at its first underscore, since the agency ID can

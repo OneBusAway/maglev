@@ -446,9 +446,9 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 
 	var references models.ReferencesModel
 	if includeReferences {
-		refs := api.newReferences()
+		var mentions reference.Mentions
 		if includeTrip {
-			refs.AddTrip(baseTripIDs...)
+			mentions.AddTrip(baseTripIDs...)
 		}
 		for _, entry := range result {
 			var stopTimes []models.StopTime
@@ -460,10 +460,10 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			if includeTrip {
 				linked = append(linked, entry.TripId)
 			}
-			addMentioned(refs, entry.Status, stopTimes, linked...)
+			addMentioned(&mentions, entry.Status, stopTimes, linked...)
 		}
-		refs.AddSituations(situations.Refs()...)
-		built, buildErr := refs.Build(ctx)
+		mentions.AddSituations(situations.Refs()...)
+		built, buildErr := api.references().Build(ctx, &mentions)
 		if buildErr != nil {
 			reqLogger.Warn("some references are missing", "error", buildErr)
 		}

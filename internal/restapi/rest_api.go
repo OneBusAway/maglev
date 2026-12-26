@@ -18,7 +18,7 @@ type RestAPI struct {
 func NewRestAPI(app *app.Application) *RestAPI {
 	return &RestAPI{
 		Application: app,
-		TripDetails: tripdetails.NewAssembler(app.GtfsManager, app.DirectionCalculator, app.Clock),
+		TripDetails: tripdetails.NewAssembler(app.GtfsManager, reference.NewBuilder(app.GtfsManager, app.DirectionCalculator), app.Clock),
 		rateLimiter: NewRateLimitMiddleware(app.Config.RateLimit, time.Second, app.Config.ExemptApiKeys, app.Clock),
 	}
 }
@@ -26,13 +26,7 @@ func NewRestAPI(app *app.Application) *RestAPI {
 // Shutdown gracefully stops the RestAPI resources
 func (api *RestAPI) Shutdown() {}
 
-// newReferences returns an empty collector for one response's references.
-func (api *RestAPI) newReferences() *reference.Collector {
-	return reference.NewCollector(api.GtfsManager, api.DirectionCalculator)
-}
-
-// references returns a builder for the stop, route and agency references a
-// response carries.
+// references returns the builder of the references that a response carries.
 func (api *RestAPI) references() *reference.Builder {
 	return reference.NewBuilder(api.GtfsManager, api.DirectionCalculator)
 }

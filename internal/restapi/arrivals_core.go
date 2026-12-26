@@ -1410,20 +1410,20 @@ type arrivalsReferencesInput struct {
 // their trips, the stops those arrivals and trip statuses point at, the routes
 // serving them, every route's agency, and the situations in acc.
 func (api *RestAPI) buildArrivalsReferences(ctx context.Context, in arrivalsReferencesInput, acc *arrivalsAccumulator) (*models.ReferencesModel, error) {
-	refs := api.newReferences()
+	var mentions reference.Mentions
 	if in.primaryAgency != nil {
-		refs.AddAgency(in.primaryAgency.ID)
+		mentions.AddAgency(in.primaryAgency.ID)
 	}
-	refs.AddRoute(slices.Sorted(maps.Keys(acc.routes))...)
-	refs.AddTrip(slices.Sorted(maps.Keys(acc.trips))...)
+	mentions.AddRoute(slices.Sorted(maps.Keys(acc.routes))...)
+	mentions.AddTrip(slices.Sorted(maps.Keys(acc.trips))...)
 	for _, stopID := range slices.Sorted(maps.Keys(acc.stopIDs)) {
-		refs.AddStop(resolveStopAgency(stopID, in.stopAgencies, in.fallbackAgencyID), stopID)
+		mentions.AddStop(resolveStopAgency(stopID, in.stopAgencies, in.fallbackAgencyID), stopID)
 	}
 	for _, ref := range acc.statusStops {
-		refs.AddStop(ref.agencyID, ref.stopID)
+		mentions.AddStop(ref.agencyID, ref.stopID)
 	}
-	refs.AddSituations(acc.situations.Refs()...)
-	references, err := refs.Build(ctx)
+	mentions.AddSituations(acc.situations.Refs()...)
+	references, err := api.references().Build(ctx, &mentions)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

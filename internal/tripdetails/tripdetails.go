@@ -35,12 +35,12 @@ var ErrNotFound = errors.New("no such trip")
 // requests can use it at once.
 type Assembler struct {
 	manager    *gtfs.Manager
-	directions *gtfs.AdvancedDirectionCalculator
+	references *reference.Builder
 	clock      clock.Clock
 }
 
-func NewAssembler(manager *gtfs.Manager, directions *gtfs.AdvancedDirectionCalculator, clock clock.Clock) *Assembler {
-	return &Assembler{manager: manager, directions: directions, clock: clock}
+func NewAssembler(manager *gtfs.Manager, references *reference.Builder, clock clock.Clock) *Assembler {
+	return &Assembler{manager: manager, references: references, clock: clock}
 }
 
 // Include says which optional parts the client asked for.
@@ -65,13 +65,13 @@ func (a *Assembler) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetai
 		return nil, nil, err
 	}
 
-	refs := reference.NewCollector(a.manager, a.directions)
-	refs.AddAgency(q.AgencyID)
-	refs.AddSituations(trip.Situations(ctx)...)
+	var mentions reference.Mentions
+	mentions.AddAgency(q.AgencyID)
+	mentions.AddSituations(trip.Situations(ctx)...)
 	if q.Include.Trip {
-		refs.AddTrip(trip.ID())
+		mentions.AddTrip(trip.ID())
 	}
-	entry, err := tripEntry(ctx, trip, q.Include, refs)
+	entry, err := tripEntry(ctx, trip, q.Include, &mentions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,7 +79,7 @@ func (a *Assembler) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetai
 		return entry, models.NewEmptyReferences(), nil
 	}
 
-	references, err := refs.Build(ctx)
+	references, err := a.references.Build(ctx, &mentions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,8 +117,8 @@ func notFoundOr(err error) error {
 	return err
 }
 
-// tripEntry fills in one entry, and adds what it names to refs.
-func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, refs *reference.Collector) (*models.TripDetails, error) {
+// tripEntry fills in one entry, and adds what it names to mentions.
+func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, mentions *reference.Mentions) (*models.TripDetails, error) {
 	entry := &models.TripDetails{
 		TripID:       trip.PublishedID(),
 		ServiceDate:  models.NewModelTime(trip.ServiceStart()),
@@ -134,7 +134,7 @@ func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, refs
 		// That is how the endpoint behaves today.
 		if entry.Schedule, err = trip.Schedule(ctx); err != nil {
 			logging.ForComponent(ctx, "tripdetails").Warn("leaving out schedule", "tripID", trip.ID(), "error", err)
-		} else if err = trip.AddScheduleTo(ctx, refs); err != nil {
+		} else if err = trip.AddScheduleTo(ctx, mentions); err != nil {
 			return nil, err
 		}
 	}
@@ -144,7 +144,7 @@ func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, refs
 			return nil, err
 		}
 		if entry.Status != nil {
-			if err = trip.AddStatusTo(ctx, refs); err != nil {
+			if err = trip.AddStatusTo(ctx, mentions); err != nil {
 				return nil, err
 			}
 		}

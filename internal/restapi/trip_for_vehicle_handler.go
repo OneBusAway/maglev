@@ -10,6 +10,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/reference"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
@@ -168,19 +169,19 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 // those stops, and — when includeTrip is set or a status block was built — the
 // scheduled trip record. It also describes situations.
 func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID string, agency gtfsdb.Agency, trip gtfsdb.Trip, status *models.TripStatus, schedule *models.Schedule, situations []situation.Ref, includeTrip bool) (*models.ReferencesModel, error) {
-	refs := api.newReferences()
-	refs.AddAgency(agencyID)
+	var mentions reference.Mentions
+	mentions.AddAgency(agencyID)
 	var stopTimes []models.StopTime
 	if schedule != nil {
 		stopTimes = schedule.StopTimes
 	}
-	addMentionedStops(refs, status, stopTimes)
+	addMentionedStops(&mentions, status, stopTimes)
 	if includeTrip || status != nil {
-		refs.AddTrip(trip.ID)
+		mentions.AddTrip(trip.ID)
 	}
-	addMentioned(refs, nil, nil, scheduleLinkedTripIDs(schedule)...)
-	refs.AddSituations(situations...)
-	return refs.Build(ctx)
+	addMentioned(&mentions, nil, nil, scheduleLinkedTripIDs(schedule)...)
+	mentions.AddSituations(situations...)
+	return api.references().Build(ctx, &mentions)
 }
 
 // referencedStopIDs returns the bare stop IDs that the entry refers to and so

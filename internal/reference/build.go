@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -13,99 +12,44 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
-type stopKey struct{ agencyID, id string }
-
-// ordered is a set of IDs that remembers insertion order.
-type ordered struct {
-	seen map[string]struct{}
-	ids  []string
-}
-
-func (o *ordered) add(ids ...string) {
-	if o.seen == nil {
-		o.seen = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		if _, ok := o.seen[id]; ok || id == "" {
-			continue
-		}
-		o.seen[id] = struct{}{}
-		o.ids = append(o.ids, id)
-	}
-}
-
-// Collector collects what one response mentions and builds its references section.
-type Collector struct {
-	manager                 *gtfs.Manager
-	directions              *gtfs.AdvancedDirectionCalculator
-	agencies, routes, trips ordered
-	stops                   []stopKey
-	seenStops               map[string]struct{} // by published ID
-	situations              []situation.Ref
-}
-
-// NewCollector returns an empty Collector. Use one per request.
-func NewCollector(manager *gtfs.Manager, directions *gtfs.AdvancedDirectionCalculator) *Collector {
-	return &Collector{manager: manager, directions: directions, seenStops: map[string]struct{}{}}
-}
-
-// AddAgency, AddRoute and AddTrip take database IDs, without an agency prefix.
-func (c *Collector) AddAgency(ids ...string) { c.agencies.add(ids...) }
-func (c *Collector) AddRoute(ids ...string)  { c.routes.add(ids...) }
-func (c *Collector) AddTrip(ids ...string)   { c.trips.add(ids...) }
-
-// AddStop records stops under the agency whose prefix the response gave them.
-func (c *Collector) AddStop(agencyID string, ids ...string) {
-	for _, id := range ids {
-		published := utils.FormCombinedID(agencyID, id)
-		if _, ok := c.seenStops[published]; ok || published == "" {
-			continue
-		}
-		c.seenStops[published] = struct{}{}
-		c.stops = append(c.stops, stopKey{agencyID, id})
-	}
-}
-
-// AddSituations records alerts under the IDs that the response gives them.
-func (c *Collector) AddSituations(refs ...situation.Ref) {
-	c.situations = append(c.situations, refs...)
-}
-
-// Build loads everything added plus what those records name in turn. When a
-// lookup fails it returns what it could build along with the error, so that a
-// caller can fail the request or log and send the rest.
-func (c *Collector) Build(ctx context.Context) (*models.ReferencesModel, error) {
-	q := c.manager.GtfsDB.Queries
+// Build loads everything in mentions, plus what those records name in turn. It
+// doesn't change mentions. When a lookup fails it returns what it could build
+// along with the error, so that a caller can fail the request or log and send the
+// rest.
+func (b *Builder) Build(ctx context.Context, mentions *Mentions) (*models.ReferencesModel, error) {
+	q := b.manager.GtfsDB.Queries
+	var all Mentions // grows as the records name more
+	all.Merge(mentions)
 	refs := models.NewEmptyReferences()
 	var errs []error
 
-	trips, err := utils.QueryInBatches(ctx, c.trips.ids, q.GetTripsByIDs)
+	trips, err := utils.QueryInBatches(ctx, all.trips.ids, q.GetTripsByIDs)
 	errs = append(errs, err)
 	tripByID := make(map[string]gtfsdb.Trip, len(trips))
 	for _, t := range trips {
 		tripByID[t.ID] = t
-		c.AddRoute(t.RouteID)
+		all.AddRoute(t.RouteID)
 	}
 
-	refs.Stops, err = c.buildStops(ctx)
+	refs.Stops, err = b.buildStops(ctx, &all)
 	errs = append(errs, err)
 
-	routes, err := utils.QueryInBatches(ctx, c.routes.ids, q.GetRoutesByIDs)
+	routes, err := utils.QueryInBatches(ctx, all.routes.ids, q.GetRoutesByIDs)
 	errs = append(errs, err)
 	agencyOfRoute := make(map[string]string, len(routes))
 	for _, r := range routes {
 		agencyOfRoute[r.ID] = r.AgencyID
-		c.AddAgency(r.AgencyID)
+		all.AddAgency(r.AgencyID)
 		refs.Routes = append(refs.Routes, routeModel(r))
 	}
 
-	agencies, err := utils.QueryInBatches(ctx, c.agencies.ids, q.GetAgenciesByIDs)
+	agencies, err := utils.QueryInBatches(ctx, all.agencies.ids, q.GetAgenciesByIDs)
 	errs = append(errs, err)
 	for _, a := range agencies {
 		refs.Agencies = append(refs.Agencies, models.AgencyReferenceFromDatabase(&a))
 	}
 
-	for _, id := range c.trips.ids {
+	for _, id := range all.trips.ids {
 		t, found := tripByID[id]
 		agencyID, ok := agencyOfRoute[t.RouteID]
 		if found && ok {
@@ -114,18 +58,19 @@ func (c *Collector) Build(ctx context.Context) (*models.ReferencesModel, error) 
 			logging.ForComponent(ctx, "http_server").Warn("leaving out trip reference", "tripID", id, "routeID", t.RouteID)
 		}
 	}
-	refs.Situations = situation.BuildReferences(ctx, c.manager, situation.DedupeRefs(c.situations))
+	refs.Situations = situation.BuildReferences(ctx, b.manager, situation.DedupeRefs(all.situations))
 	return refs, errors.Join(errs...)
 }
 
-// buildStops builds the added stops, then their parent stations, and so on up.
-func (c *Collector) buildStops(ctx context.Context) ([]models.Stop, error) {
-	q := c.manager.GtfsDB.Queries
+// buildStops builds the stops in all, then their parent stations, and so on up. It
+// adds those stations, and the routes that serve each stop, to all.
+func (b *Builder) buildStops(ctx context.Context, all *Mentions) ([]models.Stop, error) {
+	q := b.manager.GtfsDB.Queries
 	built := []models.Stop{}
 	var errs []error
-	for next := 0; next < len(c.stops); {
-		pending := c.stops[next:]
-		next = len(c.stops)
+	for next := 0; next < len(all.stops); {
+		pending := all.stops[next:]
+		next = len(all.stops)
 		var ids ordered
 		for _, k := range pending {
 			ids.add(k.id)
@@ -141,7 +86,7 @@ func (c *Collector) buildStops(ctx context.Context) ([]models.Stop, error) {
 		utils.SortRouteIDsForStopsRowsByName(rows)
 		routeIDs := map[string][]string{}
 		for _, r := range rows {
-			c.AddRoute(r.RouteID)
+			all.AddRoute(r.RouteID)
 			routeIDs[r.StopID] = append(routeIDs[r.StopID], utils.FormCombinedID(r.AgencyID, r.RouteID))
 		}
 		for _, k := range pending {
@@ -149,9 +94,9 @@ func (c *Collector) buildStops(ctx context.Context) ([]models.Stop, error) {
 			if !ok {
 				continue
 			}
-			direction := c.directions.CalculateStopDirection(ctx, stop.ID, stop.Direction)
+			direction := b.directions.CalculateStopDirection(ctx, stop.ID, stop.Direction)
 			built = append(built, stopModel(k.agencyID, stop, direction, routeIDs[k.id]))
-			c.AddStop(k.agencyID, nulls.StringOrEmpty(stop.ParentStation))
+			all.AddStop(k.agencyID, nulls.StringOrEmpty(stop.ParentStation))
 		}
 	}
 	return built, errors.Join(errs...)

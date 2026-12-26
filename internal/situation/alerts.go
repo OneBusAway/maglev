@@ -5,8 +5,8 @@ import (
 )
 
 // Alerts is a list of alerts, each under the ID it is published with. Use the
-// same list for an entry's situationIds and for reference.Collector, which
-// publishes the full records, so that every ID has a record.
+// same list for an entry's situationIds and for reference.Mentions, whose
+// builder publishes the full records, so that every ID has a record.
 type Alerts []Ref
 
 // ForTrip returns the alerts for a trip as a whole, its route and its agency.
