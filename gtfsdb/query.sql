@@ -1138,6 +1138,40 @@ SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nan
 FROM stop_times
 WHERE stop_id IN (sqlc.slice('stop_ids'));
 
+-- name: GetLatestRunningEndForStops :one
+-- The latest end, as an offset from the service day, among the trips ending
+-- at or after min_end that serve one of the stops or share a block with a
+-- trip that does. trips-for-location offers a trip for as long as it or its
+-- block runs, not only until it leaves these stops, so this end rather than
+-- the departures here decides how many service days back to look.
+--
+-- The search starts from the few trips that end late enough and reads their
+-- own stop times, so its cost follows the number of multi-day trips and not
+-- the number of stop times in the area. The unary plus keeps SQLite off the
+-- (stop_id, trip_id) index, which it would probe once per listed stop for
+-- each of those trips.
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.max_departure_time >= sqlc.arg('min_end')
+  AND EXISTS (
+    SELECT 1
+    FROM trips mate
+        JOIN stop_times st ON st.trip_id = mate.id
+    WHERE (mate.id = t.id OR mate.block_id = t.block_id)
+      AND +st.stop_id IN (sqlc.slice('stop_ids'))
+  );
+
+-- name: GetLatestRunningEndForRoute :one
+-- The latest end, as an offset from the service day, among the route's trips
+-- and the trips that share a block with one. trips-for-route offers a block
+-- for as long as it runs, whichever route its current trip is on.
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.route_id = sqlc.arg('route_id')
+   OR t.block_id IN (
+    SELECT route_trip.block_id FROM trips route_trip WHERE route_trip.route_id = sqlc.arg('route_id')
+  );
+
 -- name: GetStopTimesForStopsInWindow :many
 SELECT
     st.trip_id,

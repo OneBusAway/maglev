@@ -96,7 +96,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// An interlined trip can belong to an agency on another local date, so resolve every agency's zone.
-	serviceDatesByZone, agencyLocations, err := api.routeZoneServiceDates(ctx, agencies, currentAgency.ID, currentLocation, currentTime)
+	serviceDatesByZone, agencyLocations, err := api.routeZoneServiceDates(ctx, agencies, currentAgency.ID, currentLocation, currentTime, routeID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -825,10 +825,11 @@ func (api *RestAPI) routeZoneServiceDates(
 	currentAgencyID string,
 	currentLocation *time.Location,
 	currentTime time.Time,
+	routeID string,
 ) (map[string]*serviceDateResolver, map[string]*time.Location, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
-	routeResolver, err := api.serviceDateResolverForZone(ctx, currentLocation, currentTime)
+	routeResolver, err := api.serviceDateResolverForZone(ctx, currentLocation, currentTime, routeID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -846,7 +847,7 @@ func (api *RestAPI) routeZoneServiceDates(
 			continue
 		}
 		if _, resolved := resolvers[location.String()]; !resolved {
-			resolver, err := api.serviceDateResolverForZone(ctx, location, currentTime)
+			resolver, err := api.serviceDateResolverForZone(ctx, location, currentTime, routeID)
 			if err != nil {
 				reqLogger.Warn("trips-for-route: skipping agency zone with no service days",
 					"agencyID", agency.ID, "zone", location.String(), "error", err)
@@ -860,13 +861,15 @@ func (api *RestAPI) routeZoneServiceDates(
 	return resolvers, locations, nil
 }
 
-// serviceDateResolverForZone builds one zone's resolver. The earlier days' service IDs
-// stay best effort, as they were before this handler resolved dates per zone: losing
-// them costs past-midnight trips rather than the response.
+// serviceDateResolverForZone builds one zone's resolver, looking back as far as a
+// trip of the route or of its blocks can still be running from. The earlier days'
+// service IDs stay best effort, as they were before this handler resolved dates per
+// zone: losing them costs past-midnight trips rather than the response.
 func (api *RestAPI) serviceDateResolverForZone(
 	ctx context.Context,
 	location *time.Location,
 	currentTime time.Time,
+	routeID string,
 ) (*serviceDateResolver, error) {
 	queryDay := servicedate.FromInstant(currentTime, location)
 	queryIDs, err := api.activeServiceIDsForServiceDate(ctx, queryDay)
@@ -879,7 +882,8 @@ func (api *RestAPI) serviceDateResolverForZone(
 			"zone", location.String(), "error", err)
 		previousDay = nil
 	}
-	earlierDays, err := api.earlierServiceIDs(ctx, queryDay, location, currentTime)
+	earliestOffset := api.runningDayOffsetForRoute(ctx, queryDay, location, currentTime, routeID)
+	earlierDays, err := api.earlierServiceIDs(ctx, queryDay, earliestOffset)
 	if err != nil {
 		logging.ForComponent(ctx, "http_server").Warn("trips-for-route: earlier service days unavailable",
 			"zone", location.String(), "error", err)

@@ -1801,25 +1801,21 @@ func (api *RestAPI) serviceIDsForDays(ctx context.Context, queryDay servicedate.
 	}, nil
 }
 
-// serviceIDsForRunningTrips is serviceIDsForDays plus every earlier day a trip
-// of this feed can still be running from at currentTime.
-func (api *RestAPI) serviceIDsForRunningTrips(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time) (serviceIDsByDay, error) {
+// serviceIDsForRunningTrips is serviceIDsForDays plus the earlier days, back
+// to earliestOffset, that a trip can still be running from.
+func (api *RestAPI) serviceIDsForRunningTrips(ctx context.Context, queryDay servicedate.Date, earliestOffset int) (serviceIDsByDay, error) {
 	days, err := api.serviceIDsForDays(ctx, queryDay)
 	if err != nil {
 		return serviceIDsByDay{}, err
 	}
-	days.EarlierDays, err = api.earlierServiceIDs(ctx, queryDay, loc, currentTime)
+	days.EarlierDays, err = api.earlierServiceIDs(ctx, queryDay, earliestOffset)
 	return days, err
 }
 
-// earlierServiceIDs fetches the service IDs of the days before yesterday that
-// the feed's longest trip can still be running from, newest first. Most feeds
-// have no such trip and get nothing without reading the calendar. An unknown
-// longest trip reads as zero, which also stops at yesterday.
-func (api *RestAPI) earlierServiceIDs(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time) ([][]string, error) {
-	feedLatest, _ := api.GtfsManager.LatestTripDeparture()
-	earliestOffset := earliestServiceDayOffset(queryDay, loc, currentTime.Add(-runningLate), feedLatest)
-
+// earlierServiceIDs fetches the service IDs of the days before yesterday, back
+// to earliestOffset, newest first. Most requests stop at yesterday and get
+// nothing without reading the calendar.
+func (api *RestAPI) earlierServiceIDs(ctx context.Context, queryDay servicedate.Date, earliestOffset int) ([][]string, error) {
 	var earlier [][]string
 	for offset := yesterdayOffset - 1; offset >= earliestOffset; offset-- {
 		serviceIDs, err := api.activeServiceIDsForServiceDate(ctx, queryDay.AddDays(offset))
@@ -1829,6 +1825,75 @@ func (api *RestAPI) earlierServiceIDs(ctx context.Context, queryDay servicedate.
 		earlier = append(earlier, serviceIDs)
 	}
 	return earlier, nil
+}
+
+// runningDayOffsetForStops returns the oldest service day, relative to
+// queryDay, that a trip or block serving the stops can still be running from
+// at currentTime. It is never later than yesterday. Like firstServiceDayOffset
+// for arrivals, it tries the feed's longest trip first: only a feed with a
+// trip that can still be running from before yesterday pays for the query,
+// and then only an area such a trip or its block serves reads the extra days.
+//
+// It asks for the trips' ends, not their departures at the stops: a train is
+// offered for as long as it runs, so the day it started on is still needed
+// after it has left the last of these stops. A failed query falls back to the
+// feed's longest trip.
+func (api *RestAPI) runningDayOffsetForStops(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time, stopIDs []string) int {
+	windowStart := currentTime.Add(-runningLate)
+	if api.feedEndsByYesterday(queryDay, loc, windowStart) {
+		return yesterdayOffset
+	}
+	// A trip ending before this cannot be running from before yesterday.
+	minEnd := windowStart.Sub(queryDay.AddDays(yesterdayOffset - 1).Start(loc))
+	latestPerBatch, err := utils.QueryInBatchesReserving(ctx, stopIDs, 1, func(ctx context.Context, batch []string) ([]int64, error) {
+		latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestRunningEndForStops(ctx, gtfsdb.GetLatestRunningEndForStopsParams{
+			MinEnd:  nulls.Int64(int64(minEnd)),
+			StopIds: batch,
+		})
+		return []int64{latest}, err
+	})
+	if err != nil {
+		return api.feedRunningDayOffset(ctx, queryDay, loc, windowStart, err)
+	}
+	var latest int64
+	for _, batchLatest := range latestPerBatch {
+		latest = max(latest, batchLatest)
+	}
+	return earliestServiceDayOffset(queryDay, loc, windowStart, time.Duration(latest))
+}
+
+// runningDayOffsetForRoute is runningDayOffsetForStops for the route's trips
+// and the trips sharing a block with them.
+func (api *RestAPI) runningDayOffsetForRoute(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time, routeID string) int {
+	windowStart := currentTime.Add(-runningLate)
+	if api.feedEndsByYesterday(queryDay, loc, windowStart) {
+		return yesterdayOffset
+	}
+	latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestRunningEndForRoute(ctx, routeID)
+	if err != nil {
+		return api.feedRunningDayOffset(ctx, queryDay, loc, windowStart, err)
+	}
+	return earliestServiceDayOffset(queryDay, loc, windowStart, time.Duration(latest))
+}
+
+// feedRunningDayOffset is the lookback of the feed's longest trip, for a
+// request whose own bound could not be read: too many days cost time, too few
+// drop trips. An unknown longest trip stops at yesterday.
+func (api *RestAPI) feedRunningDayOffset(ctx context.Context, queryDay servicedate.Date, loc *time.Location, windowStart time.Time, err error) int {
+	logging.ForComponent(ctx, "http_server").Warn("failed to query the latest running end, using the feed's longest trip",
+		slog.Any("error", err))
+	feedLatest, _ := api.GtfsManager.LatestTripDeparture()
+	return earliestServiceDayOffset(queryDay, loc, windowStart, feedLatest)
+}
+
+// latestTripEnd returns the latest end among trips, as an offset from the
+// service day.
+func latestTripEnd(trips []gtfsdb.Trip) time.Duration {
+	var latest int64
+	for _, trip := range trips {
+		latest = max(latest, nulls.Int64OrDefault(trip.MaxDepartureTime, 0))
+	}
+	return time.Duration(latest)
 }
 
 func (api *RestAPI) activeServiceIDsForServiceDate(ctx context.Context, day servicedate.Date) ([]string, error) {

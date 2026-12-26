@@ -246,6 +246,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getLatestDepartureForStopsStmt, err = db.PrepareContext(ctx, getLatestDepartureForStops); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLatestDepartureForStops: %w", err)
 	}
+	if q.getLatestRunningEndForRouteStmt, err = db.PrepareContext(ctx, getLatestRunningEndForRoute); err != nil {
+		return nil, fmt.Errorf("error preparing query GetLatestRunningEndForRoute: %w", err)
+	}
+	if q.getLatestRunningEndForStopsStmt, err = db.PrepareContext(ctx, getLatestRunningEndForStops); err != nil {
+		return nil, fmt.Errorf("error preparing query GetLatestRunningEndForStops: %w", err)
+	}
 	if q.getLatestTripDepartureStmt, err = db.PrepareContext(ctx, getLatestTripDeparture); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLatestTripDeparture: %w", err)
 	}
@@ -804,6 +810,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getLatestDepartureForStopsStmt: %w", cerr)
 		}
 	}
+	if q.getLatestRunningEndForRouteStmt != nil {
+		if cerr := q.getLatestRunningEndForRouteStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getLatestRunningEndForRouteStmt: %w", cerr)
+		}
+	}
+	if q.getLatestRunningEndForStopsStmt != nil {
+		if cerr := q.getLatestRunningEndForStopsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getLatestRunningEndForStopsStmt: %w", cerr)
+		}
+	}
 	if q.getLatestTripDepartureStmt != nil {
 		if cerr := q.getLatestTripDepartureStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getLatestTripDepartureStmt: %w", cerr)
@@ -1222,6 +1238,8 @@ type Queries struct {
 	getImportMetadataStmt                     *sql.Stmt
 	getInServiceTripIDsForStopsStmt           *sql.Stmt
 	getLatestDepartureForStopsStmt            *sql.Stmt
+	getLatestRunningEndForRouteStmt           *sql.Stmt
+	getLatestRunningEndForStopsStmt           *sql.Stmt
 	getLatestTripDepartureStmt                *sql.Stmt
 	getNextAndPreviousTripsInBlockStmt        *sql.Stmt
 	getNextStopInTripStmt                     *sql.Stmt
@@ -1363,6 +1381,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getImportMetadataStmt:                     q.getImportMetadataStmt,
 		getInServiceTripIDsForStopsStmt:           q.getInServiceTripIDsForStopsStmt,
 		getLatestDepartureForStopsStmt:            q.getLatestDepartureForStopsStmt,
+		getLatestRunningEndForRouteStmt:           q.getLatestRunningEndForRouteStmt,
+		getLatestRunningEndForStopsStmt:           q.getLatestRunningEndForStopsStmt,
 		getLatestTripDepartureStmt:                q.getLatestTripDepartureStmt,
 		getNextAndPreviousTripsInBlockStmt:        q.getNextAndPreviousTripsInBlockStmt,
 		getNextStopInTripStmt:                     q.getNextStopInTripStmt,
