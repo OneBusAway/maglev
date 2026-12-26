@@ -74,13 +74,12 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	}
 	stopID := utils.FormCombinedID(stopAgencyID, stopCode)
 
-	// Install a request-scoped snapshot cache so BuildTripStatus, called
-	// per-arrival, shares block snapshots across every row whose trip is
-	// in the same shift. Without this each row pays for the full compute
+	// Install a request-scoped snapshot cache so the trip runs of one block
+	// share its snapshots. Without this each run pays for the full compute
 	// chain (blockTripIDsForServiceDate + loadBlockTripData + emitBlock
 	// Stops), amplifying to thousands of round-trips on wide time windows.
 	// The read memo does the same for the trip, route and stop-time rows that
-	// rows on different shifts still look up again.
+	// different steps of a run still look up again.
 	ctx := WithSnapshotCache(gtfsdb.WithReadMemo(r.Context()), newSnapshotCache())
 
 	// Capture parsing errors
