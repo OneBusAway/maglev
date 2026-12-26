@@ -39,8 +39,8 @@ flowchart TB
     finder["tripdetails.Finder"]
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
-    refs["reference.Set"]
-    alerts["situation.Set"]
+    refs["reference.Collector"]
+    alerts["situation.Alerts"]
     shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
 
@@ -63,8 +63,8 @@ flowchart TB
 | [`tripdetails.Finder`](finder.md) | Puts together the whole answer about a trip | The whole server |
 | [`tripstatus.Trips`](trips.md) | Finds a trip, and decides which service day it is on | One request |
 | [`tripstatus.Trip`](trip.md) | Answers questions about one trip: where is it, how late, what's its timetable | One request |
-| [`reference.Set`](reference-set.md) | Collects what the response names, then loads it | One request |
-| [`situation.Set`](situation-set.md) | Collects service alerts, and keeps their IDs and records in step | One request |
+| [`reference.Collector`](reference-collector.md) | Collects what the response names, then loads it | One request |
+| [`situation.Alerts`](situation-alerts.md) | A list of service alerts, each with the ID it is published under | One request |
 | [`shapematch.Shape`](shape.md) | The line a trip follows on the map: what is where along it | One request |
 | [`utils.RequestTime`](request-time.md) | A time from the client whose time zone isn't known yet | One request |
 
@@ -80,7 +80,7 @@ sequenceDiagram
     participant F as Finder
     participant S as Trips
     participant T as Trip
-    participant R as reference.Set
+    participant R as reference.Collector
 
     H->>F: ForTrip(query)
     F->>S: Find(request)
@@ -101,8 +101,8 @@ sequenceDiagram
 1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
 2. The `Finder` looks up the agency's time zone, then asks `Trips` for the trip.
 3. It asks the `Trip` for each part the client wanted. After each part, the
-   `Trip` tells the reference set which stops and trips that part named.
-4. The reference set loads all of those together, with the alerts.
+   `Trip` tells the reference collector which stops and trips that part named.
+4. The reference collector loads all of those together, with the alerts.
 5. The handler sends the result, or turns the error into a 404 or a 500.
 
 ## Where to find things
@@ -116,8 +116,8 @@ New code, written by hand. This is the part to read:
 | [`tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go) | `Finder` |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
-| [`reference/set.go`](../../internal/reference/set.go) | `reference.Set` |
-| [`situation/set.go`](../../internal/situation/set.go) | `situation.Set` |
+| [`reference/collector.go`](../../internal/reference/collector.go) | `reference.Collector` |
+| [`situation/alerts.go`](../../internal/situation/alerts.go) | `situation.Alerts` |
 | [`shapematch/shape.go`](../../internal/shapematch/shape.go) | `Shape` |
 | [`utils/request_time.go`](../../internal/utils/request_time.go) | `RequestTime` |
 
@@ -144,7 +144,7 @@ and trip they name, so nothing has to split a published ID to get it back.
 - **The originals are still in `restapi`.** Other endpoints use them, so the
   logic exists twice for now. A fix to one copy has to be made in the other. The
   originals can go once every endpoint has moved.
-- **Only `trip-details` uses `Finder`, `Trips` and `Trip`.** `reference.Set`
+- **Only `trip-details` uses `Finder`, `Trips` and `Trip`.** `reference.Collector`
   came from the branch below this one, `prototype-reference-set`. Six other
   endpoints use it, straight from their handlers.
 
@@ -160,7 +160,7 @@ and trip they name, so nothing has to split a published ID to get it back.
 - **Before and after the boundary changes:** 3,609 requests to six endpoints, with
   service alerts added to the feeds. Every response was identical.
 - **`restapi` tests:** six fail because of open questions about
-  [`reference.Set`](reference-set.md#still-to-decide). Two more,
+  [`reference.Collector`](reference-collector.md#still-to-decide). Two more,
   `TestTripDetailsQueryBudget/long_block` and
   `TestTripsForLocationHandler_ScheduledTripsHonorTimeParameter`, fail only when
   run together with certain other tests. They did so before the boundary changes

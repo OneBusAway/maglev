@@ -26,9 +26,9 @@ func NewRestAPI(app *app.Application) *RestAPI {
 // Shutdown gracefully stops the RestAPI resources
 func (api *RestAPI) Shutdown() {}
 
-// newReferences returns an empty set for one response's references.
-func (api *RestAPI) newReferences() *reference.Set {
-	return reference.NewSet(api.GtfsManager, api.DirectionCalculator)
+// newReferences returns an empty collector for one response's references.
+func (api *RestAPI) newReferences() *reference.Collector {
+	return reference.NewCollector(api.GtfsManager, api.DirectionCalculator)
 }
 
 // references returns a builder for the stop, route and agency references a

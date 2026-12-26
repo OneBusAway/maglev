@@ -1,14 +1,14 @@
-# `reference.Set`
+# `reference.Collector`
 
 **Answers:** what does this response mention, and what are the details of each?
 
-Code: [`internal/reference/set.go`](../../internal/reference/set.go)
+Code: [`internal/reference/collector.go`](../../internal/reference/collector.go)
 · [Back to overview](README.md)
 
 A response names stops, routes, trips and agencies by ID. Its `references` section
 holds the details of each one, once, so that a client can look them up.
 
-`reference.Set` builds that section. You tell it what the response names as you go,
+`reference.Collector` builds that section. You tell it what the response names as you go,
 and call `Build` at the end. It ignores empty IDs, and adding the same thing twice
 has no effect.
 
@@ -16,9 +16,9 @@ Make one per response.
 
 ## Public methods
 
-### `NewSet(manager, directions)`
+### `NewCollector(manager, directions)`
 
-Creates an empty set. It needs the transit data, and the calculator that says
+Creates an empty collector. It needs the transit data, and the calculator that says
 which way a stop faces.
 
 ### `AddAgency(ids...)`, `AddRoute(ids...)`, `AddTrip(ids...)`
@@ -35,7 +35,7 @@ was used.
 ### `AddSituations(refs...)`
 
 Adds service alerts, each with the ID that the response gave it. They usually come
-from [`situation.Set.Refs`](situation-set.md#refs).
+from [`situation.Alerts`](situation-alerts.md).
 
 ### `Build(ctx)`
 
@@ -68,7 +68,7 @@ The section includes the alerts, so no caller has to attach them.
 
 ## Still to decide
 
-Six tests fail because of `reference.Set`. Each raises one of these questions:
+Six tests fail because of `reference.Collector`. Each raises one of these questions:
 
 - Should arrivals include `tripShortName` in trip references? They now do.
 - Should a trip with an unknown route be left out? It now is.

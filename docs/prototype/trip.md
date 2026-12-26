@@ -61,13 +61,13 @@ For an ordinary trip it is nil.
 ### `Situations(ctx)`
 
 The service alerts for the trip, its route and its agency, as a
-[`situation.Set`](situation-set.md). Alerts that are only about one of its stops
+[`situation.Alerts`](situation-alerts.md). Alerts that are only about one of its stops
 aren't included. This can't fail, because alerts are already in memory.
 
 ## What does it name?
 
 A response has to describe every stop and trip it mentions. These methods add them
-to a [`reference.Set`](reference-set.md).
+to a [`reference.Collector`](reference-collector.md).
 
 ### `AddStatusTo(ctx, refs)`
 

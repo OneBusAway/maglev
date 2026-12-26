@@ -7,7 +7,7 @@ import (
 )
 
 // addMentioned records the stops and trips that a trip's status and schedule name.
-func addMentioned(refs *reference.Set, status *models.TripStatus, stopTimes []models.StopTime, linkedTrips ...string) {
+func addMentioned(refs *reference.Collector, status *models.TripStatus, stopTimes []models.StopTime, linkedTrips ...string) {
 	addMentionedStops(refs, status, stopTimes)
 	if status != nil {
 		linkedTrips = append(linkedTrips, status.ActiveTripID)
@@ -20,7 +20,7 @@ func addMentioned(refs *reference.Set, status *models.TripStatus, stopTimes []mo
 }
 
 // addCombinedStop records stops given by their combined IDs.
-func addCombinedStop(refs *reference.Set, ids ...string) {
+func addCombinedStop(refs *reference.Collector, ids ...string) {
 	for _, id := range ids {
 		if agencyID, stopID, err := utils.ExtractAgencyIDAndCodeID(id); err == nil {
 			refs.AddStop(agencyID, stopID)
@@ -29,7 +29,7 @@ func addCombinedStop(refs *reference.Set, ids ...string) {
 }
 
 // addMentionedStops records only the stops that a status and schedule name.
-func addMentionedStops(refs *reference.Set, status *models.TripStatus, stopTimes []models.StopTime) {
+func addMentionedStops(refs *reference.Collector, status *models.TripStatus, stopTimes []models.StopTime) {
 	if status != nil {
 		addCombinedStop(refs, status.ClosestStop, status.NextStop)
 	}

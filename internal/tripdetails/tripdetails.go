@@ -62,9 +62,9 @@ func (f *Finder) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails,
 		return nil, nil, err
 	}
 
-	refs := reference.NewSet(f.manager, f.directions)
+	refs := reference.NewCollector(f.manager, f.directions)
 	refs.AddAgency(q.AgencyID)
-	refs.AddSituations(trip.Situations(ctx).Refs()...)
+	refs.AddSituations(trip.Situations(ctx)...)
 	if q.Include.Trip {
 		refs.AddTrip(trip.ID())
 	}
@@ -116,7 +116,7 @@ func (f *Finder) location(ctx context.Context, agencyID string) (*time.Location,
 }
 
 // tripEntry fills in one entry, and adds what it names to refs.
-func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, refs *reference.Set) (*models.TripDetails, error) {
+func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, refs *reference.Collector) (*models.TripDetails, error) {
 	entry := &models.TripDetails{
 		TripID:       trip.PublishedID(),
 		ServiceDate:  models.NewModelTime(trip.ServiceStart()),

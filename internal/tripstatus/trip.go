@@ -26,7 +26,7 @@ type Trip struct {
 
 	status      answer[*namedStatus]
 	schedule    answer[*namedSchedule]
-	situations  answer[*situation.Set]
+	situations  answer[situation.Alerts]
 	frequencies answer[[]gtfsdb.Frequency]
 }
 
@@ -133,16 +133,16 @@ func (t *Trip) frequencyRows(ctx context.Context) ([]gtfsdb.Frequency, error) {
 // Situations are the alerts for the trip as a whole, its route and its agency.
 // They aren't alerts for one of its stops. This can't fail: Find has already
 // loaded all it needs, and alerts are in memory.
-func (t *Trip) Situations(context.Context) *situation.Set {
-	set, _ := t.situations.get(func() (*situation.Set, error) {
+func (t *Trip) Situations(context.Context) situation.Alerts {
+	alerts, _ := t.situations.get(func() (situation.Alerts, error) {
 		return situation.ForTrip(t.trips.manager, t.row.ID, t.row.RouteID, t.agencyID), nil
 	})
-	return set
+	return alerts
 }
 
 // AddStatusTo adds the stops and the trip that Status names to refs. Call it
 // only if the status is published.
-func (t *Trip) AddStatusTo(ctx context.Context, refs *reference.Set) error {
+func (t *Trip) AddStatusTo(ctx context.Context, refs *reference.Collector) error {
 	status, err := t.namedStatus(ctx)
 	if err != nil {
 		return err
@@ -153,7 +153,7 @@ func (t *Trip) AddStatusTo(ctx context.Context, refs *reference.Set) error {
 }
 
 // AddScheduleTo does the same for Schedule.
-func (t *Trip) AddScheduleTo(ctx context.Context, refs *reference.Set) error {
+func (t *Trip) AddScheduleTo(ctx context.Context, refs *reference.Collector) error {
 	schedule, err := t.namedSchedule(ctx)
 	if err != nil {
 		return err
