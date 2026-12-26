@@ -456,7 +456,7 @@ func (api *RestAPI) activeTripOfTripUpdateVehicle(ctx context.Context, agencyID,
 	if err != nil {
 		return tripID, true
 	}
-	location, err := loadAgencyLocation(agency.ID, agency.Timezone)
+	location, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 	if err != nil {
 		return tripID, true
 	}

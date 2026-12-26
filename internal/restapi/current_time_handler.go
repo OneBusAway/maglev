@@ -6,6 +6,7 @@ import (
 
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/servicedate"
 )
 
 // currentTimeHandler returns the server's current time as a JSON response.
@@ -29,7 +30,7 @@ func agencyTimezone(api *RestAPI, r *http.Request) *time.Location {
 	if err != nil || len(agencies) == 0 {
 		return time.UTC
 	}
-	loc, err := loadAgencyLocation(agencies[0].ID, agencies[0].Timezone)
+	loc, err := servicedate.AgencyLocation(agencies[0].ID, agencies[0].Timezone)
 	if err != nil {
 		reqLogger.Warn("failed to load agency timezone", "agencyID", agencies[0].ID, "error", err)
 		return time.UTC

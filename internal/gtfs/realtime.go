@@ -2,7 +2,6 @@ package gtfs
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -431,37 +430,6 @@ func (manager *Manager) GetAlertsByIDs(tripID, routeID, agencyID string) []FeedA
 		addUnique(idx.byAgency[agencyID])
 	}
 	return alerts
-}
-
-// GetAlertsForTrip returns alerts matching the trip, its route, or agency.
-// It acquires the realTimeMutex internally via GetAlertsByIDs.
-func (manager *Manager) GetAlertsForTrip(ctx context.Context, tripID string) []FeedAlert {
-	var routeID string
-	var agencyID string
-
-	if manager.GtfsDB != nil {
-		trip, err := manager.GtfsDB.Queries.GetTrip(ctx, tripID)
-		if err == nil {
-			routeID = trip.RouteID
-			route, err := manager.GtfsDB.Queries.GetRoute(ctx, routeID)
-			if err == nil {
-				agencyID = route.AgencyID
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				slog.WarnContext(ctx, "Failed to fetch route for alerts; degrading to trip+route matching only",
-					slog.String("trip_id", tripID),
-					slog.String("route_id", routeID),
-					slog.Any("error", err),
-				)
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			slog.WarnContext(ctx, "Failed to fetch trip for alerts",
-				slog.String("trip_id", tripID),
-				slog.Any("error", err),
-			)
-		}
-	}
-
-	return manager.GetAlertsByIDs(tripID, routeID, agencyID)
 }
 
 // GetAlertsForStop returns the alerts that apply at a stop: the stop's own

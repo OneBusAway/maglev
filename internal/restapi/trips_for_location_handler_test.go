@@ -1099,7 +1099,7 @@ func findTripServingOnlyLateStop(
 	queries := api.GtfsManager.GtfsDB.Queries
 	agencies := mustGetAgencies(t, api)
 	require.NotEmpty(t, agencies)
-	loc, err := loadAgencyLocation(agencies[0].ID, agencies[0].Timezone)
+	loc, err := servicedate.AgencyLocation(agencies[0].ID, agencies[0].Timezone)
 	require.NoError(t, err)
 
 	activeServiceIDs, err := queries.GetActiveServiceIDsForDate(ctx, clockTime.In(loc).Format("20060102"))

@@ -12,6 +12,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/reference"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -44,7 +45,7 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	currentLocation, err := loadAgencyLocation(currentAgency.ID, currentAgency.Timezone)
+	currentLocation, err := servicedate.AgencyLocation(currentAgency.ID, currentAgency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -236,7 +237,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 			RouteIDs:           routeIdsString,
 			StaticRouteIDs:     routeIdsString,
 			TTSStopName:        nulls.StringOrEmpty(stop.TtsStopName),
-			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
+			WheelchairBoarding: models.WheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
 		})
 	}
 	return stopsList, nil

@@ -91,3 +91,20 @@ func TestDate_CalendarFields(t *testing.T) {
 	assert.Equal(t, servicedate.New(2026, time.February, 28), servicedate.New(2026, time.March, 1).AddDays(-1))
 	assert.Equal(t, servicedate.New(2027, time.January, 1), servicedate.New(2026, time.December, 31).AddDays(1))
 }
+
+func TestAgencyLocation(t *testing.T) {
+	t.Run("valid timezone", func(t *testing.T) {
+		loc, err := servicedate.AgencyLocation("agency-1", "America/Los_Angeles")
+		require.NoError(t, err)
+		require.NotNil(t, loc)
+		assert.Equal(t, "America/Los_Angeles", loc.String())
+	})
+
+	t.Run("invalid timezone returns error", func(t *testing.T) {
+		loc, err := servicedate.AgencyLocation("agency-1", "Invalid/Timezone")
+		require.Error(t, err)
+		assert.Nil(t, loc)
+		assert.Contains(t, err.Error(), `invalid timezone for agency "agency-1"`)
+		assert.Contains(t, err.Error(), "unknown time zone")
+	})
+}

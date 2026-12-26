@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/clock"
@@ -349,61 +347,6 @@ func TestFormBlockID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, FormBlockID(tt.agencyID, tt.blockID, tt.tripID))
-		})
-	}
-}
-
-func TestMapWheelchairBoarding(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    gtfs.WheelchairBoarding
-		expected string
-	}{
-		{
-			name:     "Possible",
-			input:    gtfs.WheelchairBoarding_Possible,
-			expected: models.Accessible,
-		},
-		{
-			name:     "Not possible",
-			input:    gtfs.WheelchairBoarding_NotPossible,
-			expected: models.NotAccessible,
-		},
-		{
-			name:     "Not specified (default)",
-			input:    gtfs.WheelchairBoarding_NotSpecified,
-			expected: models.UnknownValue,
-		},
-		{
-			name:     "Invalid value (defaults to unknown)",
-			input:    gtfs.WheelchairBoarding(99),
-			expected: models.UnknownValue,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := MapWheelchairBoarding(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
-func TestMapTripWheelchairAccessible(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    sql.NullInt64
-		expected string
-	}{
-		{name: "Null", input: sql.NullInt64{}, expected: ""},
-		{name: "Zero", input: sql.NullInt64{Int64: 0, Valid: true}, expected: ""},
-		{name: "Accessible", input: sql.NullInt64{Int64: 1, Valid: true}, expected: models.Accessible},
-		{name: "Not accessible", input: sql.NullInt64{Int64: 2, Valid: true}, expected: models.NotAccessible},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, MapTripWheelchairAccessible(tt.input))
 		})
 	}
 }

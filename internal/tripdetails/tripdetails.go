@@ -12,7 +12,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
@@ -65,6 +64,7 @@ func (f *Finder) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails,
 
 	refs := reference.NewSet(f.manager, f.directions)
 	refs.AddAgency(q.AgencyID)
+	refs.AddSituations(trip.Situations(ctx).Refs()...)
 	if q.Include.Trip {
 		refs.AddTrip(trip.ID())
 	}
@@ -80,7 +80,6 @@ func (f *Finder) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails,
 	if err != nil {
 		return nil, nil, err
 	}
-	references.Situations = trip.Situations(ctx).References(ctx)
 	return entry, references, nil
 }
 
@@ -98,24 +97,11 @@ func (f *Finder) find(ctx context.Context, q TripQuery) (*tripstatus.Trip, error
 	}
 
 	trip, err := tripstatus.NewTrips(f.manager, f.clock).Find(ctx, request)
-	if errors.Is(err, tripstatus.ErrTripNotFound) || errors.Is(err, tripstatus.ErrVehicleNotOnTrip) {
+	if errors.Is(err, tripstatus.ErrTripNotFound) || errors.Is(err, tripstatus.ErrNotInService) ||
+		errors.Is(err, tripstatus.ErrVehicleNotOnTrip) {
 		return nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-
-	// Per the wiki, naming a service date the trip doesn't run on is a 404.
-	if q.ServiceDate.IsSet() {
-		runs, err := trip.InService(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !runs {
-			return nil, ErrNotFound
-		}
-	}
-	return trip, nil
+	return trip, err
 }
 
 func (f *Finder) location(ctx context.Context, agencyID string) (*time.Location, error) {
@@ -126,11 +112,7 @@ func (f *Finder) location(ctx context.Context, agencyID string) (*time.Location,
 	if err != nil {
 		return nil, err
 	}
-	location, err := time.LoadLocation(agency.Timezone)
-	if err != nil {
-		return nil, fmt.Errorf("invalid timezone for agency %q: %w", agencyID, err)
-	}
-	return location, nil
+	return servicedate.AgencyLocation(agencyID, agency.Timezone)
 }
 
 // tripEntry fills in one entry, and adds what it names to refs.

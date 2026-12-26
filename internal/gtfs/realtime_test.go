@@ -23,7 +23,7 @@ import (
 	logging "maglev.onebusaway.org/internal/logging"
 )
 
-func TestGetAlertsForTrip(t *testing.T) {
+func TestGetAlertsByIDs_MatchesTrip(t *testing.T) {
 	tripID := gtfs.TripID{ID: "trip123"}
 	manager := &Manager{
 		realTimeMutex: sync.RWMutex{},
@@ -42,7 +42,7 @@ func TestGetAlertsForTrip(t *testing.T) {
 	}
 	manager.rebuildMergedRealtimeLocked()
 
-	alerts := manager.GetAlertsForTrip(context.Background(), "trip123")
+	alerts := manager.GetAlertsByIDs("trip123", "", "")
 
 	assert.Len(t, alerts, 1)
 	assert.Equal(t, "alert1", alerts[0].ID)

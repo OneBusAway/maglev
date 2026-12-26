@@ -55,6 +55,9 @@ It returns `ErrNotFound` when:
 - the client named a vehicle that isn't on the trip
 - the client named a service date the trip doesn't run on
 
+`Trips.Find` applies all three rules. This method only turns its errors into
+`ErrNotFound`.
+
 ### `location(ctx, agencyID)`
 
 Looks up the agency's time zone. An unknown agency is `ErrNotFound`.

@@ -46,7 +46,7 @@ func (api *RestAPI) currentServiceDay(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	loc, err := loadAgencyLocation(agency.ID, agency.Timezone)
+	loc, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 	if err != nil {
 		return "", err
 	}

@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -21,20 +20,45 @@ import (
 )
 
 // startTripStatusAtServiceStart reports the trip status's serviceDate and frequency from serviceStart.
-func startTripStatusAtServiceStart(status *models.TripStatus, freqMap map[string][]gtfsdb.Frequency, tripID string, serviceStart, queryTime time.Time) {
+func startTripStatusAtServiceStart(status *namedStatus, freqMap map[string][]gtfsdb.Frequency, tripID string, serviceStart, queryTime time.Time) {
 	status.ServiceDate = models.NewModelTime(serviceStart)
 	if status.Frequency == nil {
 		return
 	}
 	freqs := freqMap[tripID]
-	if _, activeTripID, err := utils.ExtractAgencyIDAndCodeID(status.ActiveTripID); err == nil && len(freqMap[activeTripID]) > 0 {
-		freqs = freqMap[activeTripID]
+	if active := freqMap[status.activeTripID]; len(active) > 0 {
+		freqs = active
 	}
 	if len(freqs) == 0 {
 		return
 	}
 	converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqs, serviceStart, queryTime), serviceStart)
 	status.Frequency = &converted
+}
+
+// namedStatus is a status being built, with the plain ID of each stop and trip it
+// names. A published ID can't be split reliably, since an agency ID can contain
+// an underscore. Set those fields with the methods here, so that the two agree.
+type namedStatus struct {
+	*models.TripStatus
+	closestStopID, nextStopID, activeTripID string
+}
+
+func (s *namedStatus) setClosestStop(agencyID, stopID string, offset int) {
+	s.closestStopID = stopID
+	s.ClosestStop = utils.FormCombinedID(agencyID, stopID)
+	s.ClosestStopTimeOffset = offset
+}
+
+func (s *namedStatus) setNextStop(agencyID, stopID string, offset int) {
+	s.nextStopID = stopID
+	s.NextStop = utils.FormCombinedID(agencyID, stopID)
+	s.NextStopTimeOffset = offset
+}
+
+func (s *namedStatus) setActiveTrip(agencyID, tripID string) {
+	s.activeTripID = tripID
+	s.ActiveTripID = utils.FormCombinedID(agencyID, tripID)
 }
 
 // tripStatusExtras carries what BuildTripStatus resolved on the way to the
@@ -78,7 +102,7 @@ type tripStatusInput struct {
 // arrival predictions and the finished trip status.
 type preparedTripStatus struct {
 	input  tripStatusInput
-	status *models.TripStatus
+	status *namedStatus
 	extras tripStatusExtras
 	err    error
 }
@@ -117,7 +141,7 @@ func (ts *Trips) buildTripStatusForVehicle(
 	serviceDate time.Time,
 	currentTime time.Time,
 	freqMap map[string][]gtfsdb.Frequency,
-) (*models.TripStatus, error) {
+) (*namedStatus, error) {
 	prepared := ts.prepareTripStatus(ctx, tripStatusInput{
 		agencyID: agencyID, tripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
 	}, freqMap)
@@ -126,8 +150,8 @@ func (ts *Trips) buildTripStatusForVehicle(
 }
 
 func (ts *Trips) prepareTripStatus(ctx context.Context, input tripStatusInput, freqMap map[string][]gtfsdb.Frequency) *preparedTripStatus {
-	status := models.NewTripStatus()
-	status.ActiveTripID = utils.FormCombinedID(input.agencyID, input.tripID)
+	status := &namedStatus{TripStatus: models.NewTripStatus()}
+	status.setActiveTrip(input.agencyID, input.tripID)
 	status.ServiceDate = models.NewModelTime(servicedate.Of(input.serviceDate).Midnight(input.serviceDate.Location()))
 	prepared := &preparedTripStatus{input: input, status: status}
 	applyVehicleDescriptorFields(status, input.agencyID, input.vehicle)
@@ -135,12 +159,7 @@ func (ts *Trips) prepareTripStatus(ctx context.Context, input tripStatusInput, f
 
 	// Frequencies are reported even for CANCELED trips, so resolve the DB
 	// trip ID before the early-return.
-	_, activeTripRawID, err := utils.ExtractAgencyIDAndCodeID(status.ActiveTripID)
-	if err != nil {
-		prepared.err = err
-		return prepared
-	}
-	input.dbTripID = ts.statusLookupTripID(ctx, activeTripRawID, input.tripID)
+	input.dbTripID = ts.statusLookupTripID(ctx, status.activeTripID, input.tripID)
 	prepared.input = input
 
 	// Reuse the batch-fetched frequencies when supplied; single-entry handlers
@@ -165,7 +184,7 @@ func (ts *Trips) prepareTripStatus(ctx context.Context, input tripStatusInput, f
 	return prepared
 }
 
-func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*models.TripStatus, *tripStatusExtras, error) {
+func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*namedStatus, *tripStatusExtras, error) {
 	status, extras, input := prepared.status, &prepared.extras, prepared.input
 	extras.tripBlockSequence = ts.calculateBlockTripSequence(ctx, input.tripID, input.serviceDate)
 	if extras.tripBlockSequence > 0 {
@@ -179,7 +198,7 @@ func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripS
 	stopTimes := ts.statusStopTimes(ctx, input.dbTripID)
 	ts.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
 
-	shapeRows := ts.statusShapeRows(ctx, input.dbTripID)
+	shape := ts.statusShape(ctx, input.dbTripID)
 	// Snap is built from BLOCK trip data (loadBlockTripData + emitBlockStops
 	// with per-block-trip haversine fallback), so it does not require the
 	// target trip's own shape. Computing it outside the target-shape gate
@@ -198,14 +217,14 @@ func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripS
 		snap = ts.statusBlockSnapshot(ctx, status, input, extras.record, scheduleDeviation)
 	}
 	ts.applySnapshotToStatus(ctx, status, extras, input, snap)
-	ts.applyShapeToStatus(ctx, status, input, snap, shapeRows, stopTimes)
+	ts.applyShapeToStatus(ctx, status, input, snap, shape, stopTimes)
 
 	extras.snapshot = snap
 	return status, extras, nil
 }
 
 // applyVehicleDescriptorFields copies the vehicle's ID and occupancy to the status.
-func applyVehicleDescriptorFields(status *models.TripStatus, agencyID string, vehicle *gtfs.Vehicle) {
+func applyVehicleDescriptorFields(status *namedStatus, agencyID string, vehicle *gtfs.Vehicle) {
 	if vehicle == nil {
 		return
 	}
@@ -250,7 +269,7 @@ func (ts *Trips) statusLookupTripID(ctx context.Context, activeTripRawID, tripID
 // applyVehicleRecord treats a fresh trip-update record as live even when its GPS
 // fix is stale. buildVehicleStatus still excludes stale coordinates and location
 // timestamps; record freshness must not revive those fields.
-func (ts *Trips) applyVehicleRecord(ctx context.Context, status *models.TripStatus, extras *tripStatusExtras, input tripStatusInput) {
+func (ts *Trips) applyVehicleRecord(ctx context.Context, status *namedStatus, extras *tripStatusExtras, input tripStatusInput) {
 	extras.blockTripIDs = ts.blockShiftTripIDsSortedByStartTime(ctx, input.dbTripID, input.serviceDate)
 	extras.record = ts.resolveVehicleRecord(ctx, input.vehicle, extras.blockTripIDs, input.serviceDate)
 	if extras.record.present {
@@ -261,7 +280,7 @@ func (ts *Trips) applyVehicleRecord(ctx context.Context, status *models.TripStat
 
 // applyBlockDeviation sets the status's deviation and predicted flag from the
 // block's trip updates.
-func (ts *Trips) applyBlockDeviation(ctx context.Context, status *models.TripStatus, extras *tripStatusExtras, input tripStatusInput) {
+func (ts *Trips) applyBlockDeviation(ctx context.Context, status *namedStatus, extras *tripStatusExtras, input tripStatusInput) {
 	// Mirror Java's applyTripUpdatesToRecord: iterate all block trips in
 	// start-time order; last trip-level delay wins (Java overwrites
 	// best.scheduleDeviation unconditionally each time a trip-level delay is
@@ -320,16 +339,16 @@ func (ts *Trips) statusStopTimes(ctx context.Context, dbTripID string) []gtfsdb.
 	return stopTimes
 }
 
-// statusShapeRows returns the trip's shape points. A failed query logs and
-// returns none, so the status falls back to what it can report without them.
-func (ts *Trips) statusShapeRows(ctx context.Context, dbTripID string) []gtfsdb.GetShapePointsByTripIDRow {
+// statusShape returns the trip's shape. A failed query logs and returns one with
+// no points, so the status falls back to what it can report without them.
+func (ts *Trips) statusShape(ctx context.Context, dbTripID string) *shapematch.Shape {
 	shapeRows, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get shape points",
 			slog.String("trip_id", dbTripID),
 			slog.String("error", err.Error()))
 	}
-	return shapeRows
+	return shapeOf(shapeRows)
 }
 
 // snapshotLocatesActiveTrip reports whether the snapshot places the block on a
@@ -346,7 +365,7 @@ func snapshotLocatesActiveTrip(snap *scheduledBlockSnapshot) bool {
 // depend on the target trip's shape.
 func (ts *Trips) applySnapshotToStatus(
 	ctx context.Context,
-	status *models.TripStatus,
+	status *namedStatus,
 	extras *tripStatusExtras,
 	input tripStatusInput,
 	snap *scheduledBlockSnapshot,
@@ -360,10 +379,10 @@ func (ts *Trips) applySnapshotToStatus(
 		// Java's TripStatusBeanServiceImpl reports the active trip's sequence.
 		status.BlockTripSequence = ts.activeTripBlockSequence(ctx, snap.ActiveTripID, input.serviceDate)
 	}
-	status.ActiveTripID = utils.FormCombinedID(activeAgency, snap.ActiveTripID)
+	status.setActiveTrip(activeAgency, snap.ActiveTripID)
 	status.ScheduledDistanceAlongTrip = snap.ActiveTripScheduledDistance
-	if snap.ActiveTripTotalDistance > 0 {
-		status.TotalDistanceAlongTrip = snap.ActiveTripTotalDistance
+	if length := snap.ActiveTripShape.Length(); length > 0 {
+		status.TotalDistanceAlongTrip = length
 	}
 	applySnapshotDistanceAlongTrip(status, extras, input, snap)
 }
@@ -397,7 +416,7 @@ func (ts *Trips) applySnapshotToStatus(
 //     but is never wildly wrong.
 //
 // Both are gated on the shift check to match Java's per-BlockInstance semantics.
-func applySnapshotDistanceAlongTrip(status *models.TripStatus, extras *tripStatusExtras, input tripStatusInput, snap *scheduledBlockSnapshot) {
+func applySnapshotDistanceAlongTrip(status *namedStatus, extras *tripStatusExtras, input tripStatusInput, snap *scheduledBlockSnapshot) {
 	vehicle := input.vehicle
 	if vehicle == nil || vehicle.Trip == nil || snap.ShiftTripIDs == nil {
 		return
@@ -435,7 +454,8 @@ func liveVehicleDistanceOnSnapshot(input tripStatusInput, snap *scheduledBlockSn
 		Lat: float64(*vehicle.Position.Latitude),
 		Lon: float64(*vehicle.Position.Longitude),
 	}
-	return projectVehicleDistanceOnShape(snap.ActiveTripShape, snap.ActiveTripCumulativeDistances, gpsPos)
+	_, distance, onShape := snap.ActiveTripShape.Nearest(gpsPos)
+	return distance, onShape
 }
 
 func vehicleHasCoordinates(vehicle *gtfs.Vehicle) bool {
@@ -454,13 +474,13 @@ func vehicleHasLiveCoordinates(input tripStatusInput) bool {
 // inference, and within-target interpolation fallback.
 func (ts *Trips) applyShapeToStatus(
 	ctx context.Context,
-	status *models.TripStatus,
+	status *namedStatus,
 	input tripStatusInput,
 	snap *scheduledBlockSnapshot,
-	shapeRows []gtfsdb.GetShapePointsByTripIDRow,
+	shape *shapematch.Shape,
 	stopTimes []gtfsdb.StopTime,
 ) {
-	if len(shapeRows) <= 1 {
+	if !shape.IsLine() {
 		// A trip with no shape still gets the block's scheduled position,
 		// between stops when no block trip has a shape either.
 		if !vehicleHasLiveCoordinates(input) {
@@ -468,17 +488,15 @@ func (ts *Trips) applyShapeToStatus(
 		}
 		return
 	}
-	shapePoints := shapeRowsToPoints(shapeRows)
-	cumulativeDistances := shapematch.CumulativeDistances(shapePoints)
-	// Snap's ActiveTripTotalDistance takes precedence; only fall back to target's
-	// shape total when snap didn't provide one.
+	// The active trip's length takes precedence; only fall back to the target's
+	// when the snapshot didn't provide one.
 	if status.TotalDistanceAlongTrip == 0 {
-		status.TotalDistanceAlongTrip = cumulativeDistances[len(cumulativeDistances)-1]
+		status.TotalDistanceAlongTrip = shape.Length()
 	}
 
 	switch {
 	case vehicleHasLiveCoordinates(input):
-		applyVehiclePositionOnShape(status, input.vehicle, shapePoints)
+		applyVehiclePositionOnShape(status, input.vehicle, shape)
 	case snapshotLocatesActiveTrip(snap):
 		applySnapshotPosition(status, snap)
 	case len(stopTimes) > 0:
@@ -487,7 +505,7 @@ func (ts *Trips) applyShapeToStatus(
 		// (0, 0). scheduledDistanceAlongTrip stays at its default; Java
 		// leaves it unset in this case too.
 		ts.applyScheduledTripPositionToStatus(
-			ctx, status, stopTimes, shapePoints, cumulativeDistances, input.currentTime, input.serviceDate,
+			ctx, status, stopTimes, shape, input.currentTime, input.serviceDate,
 		)
 	}
 }
@@ -495,18 +513,18 @@ func (ts *Trips) applyShapeToStatus(
 // applyVehiclePositionOnShape snaps the vehicle's reported location to the shape.
 // If the feed does not provide a bearing, it infers orientation from the heading
 // of the closest shape segment at the vehicle's position.
-func applyVehiclePositionOnShape(status *models.TripStatus, vehicle *gtfs.Vehicle, shapePoints []gtfs.ShapePoint) {
+func applyVehiclePositionOnShape(status *namedStatus, vehicle *gtfs.Vehicle, shape *shapematch.Shape) {
 	if status.LastKnownLocation == nil {
 		return
 	}
 	actualPosition := *status.LastKnownLocation
-	if projected := projectPositionWithShapePoints(shapePoints, actualPosition); projected != nil {
-		status.Position = *projected
+	if place, _, onShape := shape.Nearest(actualPosition); onShape {
+		status.Position = place
 	}
 	if vehicle.Position.Bearing != nil {
 		return
 	}
-	if inferred := inferOrientationFromShape(actualPosition.Lat, actualPosition.Lon, shapePoints); inferred >= 0 {
+	if inferred := shape.HeadingNear(actualPosition); inferred >= 0 {
 		status.Orientation = inferred
 		status.LastKnownOrientation = inferred
 	}
@@ -514,7 +532,7 @@ func applyVehiclePositionOnShape(status *models.TripStatus, vehicle *gtfs.Vehicl
 
 // applySnapshotPosition places a bus with no live vehicle at the block's
 // scheduled position: along the active trip's shape, else between stops.
-func applySnapshotPosition(status *models.TripStatus, snap *scheduledBlockSnapshot) {
+func applySnapshotPosition(status *namedStatus, snap *scheduledBlockSnapshot) {
 	position, orientation := snap.scheduledPosition()
 	if position == nil {
 		return
@@ -645,13 +663,6 @@ func (ts *Trips) blockTripSequence(ctx context.Context, tripID string, serviceDa
 	return int(seq), true
 }
 
-// distanceToLineSegment returns the distance from a point to the closest point on a line segment
-// and the projection ratio t ∈ [0,1].
-func distanceToLineSegment(px, py, x1, y1, x2, y2 float64) (distance, ratio float64) {
-	d, r, _, _ := shapematch.NearestOnSegment(px, py, x1, y1, x2, y2)
-	return d, r
-}
-
 func interpolateDistanceAtScheduledTime(
 	scheduledTime int64,
 	stopTimes []gtfsdb.StopTime,
@@ -688,44 +699,4 @@ func interpolateDistanceAtScheduledTime(
 	}
 
 	return cumulativeDistances[len(cumulativeDistances)-1]
-}
-
-// inferOrientationFromShape computes the OBA orientation (degrees, 0=East, 90=North)
-// for a vehicle at (lat, lon) by finding the closest shape segment and returning its heading.
-// Returns -1 if the shape has fewer than 2 points.
-func inferOrientationFromShape(lat, lon float64, shape []gtfs.ShapePoint) float64 {
-	if len(shape) < 2 {
-		return -1
-	}
-
-	var minDist = math.Inf(1)
-	bestIdx := 0
-
-	for i := 0; i < len(shape)-1; i++ {
-		d, _ := distanceToLineSegment(lat, lon,
-			shape[i].Latitude, shape[i].Longitude,
-			shape[i+1].Latitude, shape[i+1].Longitude,
-		)
-		if d < minDist {
-			minDist = d
-			bestIdx = i
-		}
-	}
-
-	return segmentOrientation(shape[bestIdx], shape[bestIdx+1])
-}
-
-// segmentOrientation returns the OBA orientation (degrees; 0=East, 90=North) of
-// the from→to segment. Like Java's SphericalGeometryLibrary.getOrientation it
-// measures the angle in latitude and longitude degrees without correcting
-// longitude for latitude. The longitude difference follows the short path
-// across the antimeridian.
-func segmentOrientation(from, to gtfs.ShapePoint) float64 {
-	dLat := to.Latitude - from.Latitude
-	dLon := shapematch.WrapLongitude(to.Longitude - from.Longitude)
-	deg := math.Atan2(dLat, dLon) * 180 / math.Pi
-	if deg < 0 {
-		deg += 360
-	}
-	return deg
 }

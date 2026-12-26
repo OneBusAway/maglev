@@ -24,8 +24,8 @@ type Trip struct {
 	day      servicedate.Date
 	vehicle  *gogtfs.Vehicle // the one the client asked for, or nil
 
-	status      answer[*models.TripStatus]
-	schedule    answer[*models.Schedule]
+	status      answer[*namedStatus]
+	schedule    answer[*namedSchedule]
 	situations  answer[*situation.Set]
 	frequencies answer[[]gtfsdb.Frequency]
 }
@@ -58,11 +58,6 @@ func (t *Trip) ServiceStart() time.Time { return t.day.Start(t.location) }
 // midnight is what most of the copied code takes as a service date.
 func (t *Trip) midnight() time.Time { return t.day.Midnight(t.location) }
 
-// InService reports whether the calendar has the trip running on its day.
-func (t *Trip) InService(ctx context.Context) (bool, error) {
-	return t.trips.serviceActiveOn(ctx, t.row.ServiceID, t.day)
-}
-
 // ScheduledNow reports whether the timetable has the trip running at this
 // moment. It ignores live data.
 func (t *Trip) ScheduledNow(ctx context.Context) (bool, error) {
@@ -76,7 +71,15 @@ func (t *Trip) ScheduledNow(ctx context.Context) (bool, error) {
 // Status is where the trip's bus is and how late it is. It is never nil without
 // an error. A trip with no live data has a status whose IsUntracked is true.
 func (t *Trip) Status(ctx context.Context) (*models.TripStatus, error) {
-	return t.status.get(func() (*models.TripStatus, error) {
+	status, err := t.namedStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return status.TripStatus, nil
+}
+
+func (t *Trip) namedStatus(ctx context.Context) (*namedStatus, error) {
+	return t.status.get(func() (*namedStatus, error) {
 		frequencies, err := t.frequencyRows(ctx)
 		if err != nil {
 			return nil, err
@@ -98,7 +101,15 @@ func (t *Trip) Status(ctx context.Context) (*models.TripStatus, error) {
 
 // Schedule is the trip's timetable.
 func (t *Trip) Schedule(ctx context.Context) (*models.Schedule, error) {
-	return t.schedule.get(func() (*models.Schedule, error) {
+	schedule, err := t.namedSchedule(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return schedule.Schedule, nil
+}
+
+func (t *Trip) namedSchedule(ctx context.Context) (*namedSchedule, error) {
+	return t.schedule.get(func() (*namedSchedule, error) {
 		return t.trips.buildTripSchedule(ctx, t.agencyID, t.midnight(), &t.row, t.location, t.at)
 	})
 }
@@ -132,43 +143,22 @@ func (t *Trip) Situations(context.Context) *situation.Set {
 // AddStatusTo adds the stops and the trip that Status names to refs. Call it
 // only if the status is published.
 func (t *Trip) AddStatusTo(ctx context.Context, refs *reference.Set) error {
-	status, err := t.Status(ctx)
+	status, err := t.namedStatus(ctx)
 	if err != nil {
 		return err
 	}
-	t.addStops(refs, status.ClosestStop, status.NextStop)
-	addTrips(refs, status.ActiveTripID)
+	refs.AddStop(t.agencyID, status.closestStopID, status.nextStopID)
+	refs.AddTrip(status.activeTripID)
 	return nil
 }
 
 // AddScheduleTo does the same for Schedule.
 func (t *Trip) AddScheduleTo(ctx context.Context, refs *reference.Set) error {
-	schedule, err := t.Schedule(ctx)
+	schedule, err := t.namedSchedule(ctx)
 	if err != nil {
 		return err
 	}
-	for _, stopTime := range schedule.StopTimes {
-		t.addStops(refs, stopTime.StopID)
-	}
-	addTrips(refs, schedule.NextTripID, schedule.PreviousTripID)
+	refs.AddStop(t.agencyID, schedule.stopIDs...)
+	refs.AddTrip(schedule.nextTripID, schedule.previousTripID)
 	return nil
-}
-
-// addStops takes published stop IDs. A trip publishes its stops under its own
-// agency, so the prefix to remove is known.
-func (t *Trip) addStops(refs *reference.Set, publishedIDs ...string) {
-	for _, id := range publishedIDs {
-		refs.AddStop(t.agencyID, utils.ExtractBareEntityID(id, t.agencyID))
-	}
-}
-
-// addTrips takes published trip IDs. A linked trip can belong to another agency,
-// so this splits at the first underscore, which is wrong for an agency ID that
-// contains one. The copied code should return bare IDs and remove the need.
-func addTrips(refs *reference.Set, publishedIDs ...string) {
-	for _, id := range publishedIDs {
-		if _, tripID, err := utils.ExtractAgencyIDAndCodeID(id); err == nil {
-			refs.AddTrip(tripID)
-		}
-	}
 }

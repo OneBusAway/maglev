@@ -63,7 +63,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	currentLocation, err := loadAgencyLocation(currentAgency.ID, currentAgency.Timezone)
+	currentLocation, err := servicedate.AgencyLocation(currentAgency.ID, currentAgency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -462,11 +462,11 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			}
 			addMentioned(refs, entry.Status, stopTimes, linked...)
 		}
+		refs.AddSituations(situations.Refs()...)
 		built, buildErr := refs.Build(ctx)
 		if buildErr != nil {
 			reqLogger.Warn("some references are missing", "error", buildErr)
 		}
-		built.Situations = situation.BuildReferences(ctx, api.GtfsManager, situations.Refs())
 		references = *built
 	} else {
 		references = *models.NewEmptyReferences()
@@ -841,7 +841,7 @@ func (api *RestAPI) routeZoneServiceDates(
 		if agency.ID == currentAgencyID {
 			continue
 		}
-		location, err := loadAgencyLocation(agency.ID, agency.Timezone)
+		location, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 		if err != nil {
 			reqLogger.Warn("trips-for-route: skipping agency with an unusable time zone",
 				"agencyID", agency.ID, "timezone", agency.Timezone, "error", err)
@@ -1534,7 +1534,7 @@ func newTripReference(trip gtfsdb.Trip) models.Trip {
 		DirectionID:          nulls.DirectionIDString(trip.DirectionID),
 		BlockID:              nulls.StringOrEmpty(trip.BlockID),
 		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
-		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		WheelchairAccessible: models.WheelchairAccessible(trip.WheelchairAccessible),
 	}
 }
 

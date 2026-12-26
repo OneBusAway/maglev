@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/servicedate"
@@ -111,27 +109,6 @@ func FormBlockID(agencyID, blockID, tripID string) string {
 		blockID = tripID
 	}
 	return FormCombinedID(agencyID, blockID)
-}
-
-// MapWheelchairBoarding converts GTFS wheelchair boarding values to our API format
-func MapWheelchairBoarding(wheelchairBoarding gtfs.WheelchairBoarding) string {
-	switch wheelchairBoarding {
-	case gtfs.WheelchairBoarding_Possible:
-		return models.Accessible
-	case gtfs.WheelchairBoarding_NotPossible:
-		return models.NotAccessible
-	default:
-		return models.UnknownValue
-	}
-}
-
-// MapTripWheelchairAccessible converts a nullable DB wheelchair_accessible value
-// to its API string, returning "" when unknown/unset so omitempty omits it.
-func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
-	if !wheelchairAccessible.Valid || wheelchairAccessible.Int64 == 0 {
-		return ""
-	}
-	return MapWheelchairBoarding(gtfs.WheelchairBoarding(wheelchairAccessible.Int64))
 }
 
 // ParseFloatParam retrieves a float64 value from the provided URL query parameters.

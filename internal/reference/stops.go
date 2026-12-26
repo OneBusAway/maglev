@@ -219,7 +219,7 @@ func (b *Builder) BuildStopModel(ctx context.Context, agencyID string, stop gtfs
 		Code:               nulls.StringOrNonEmpty(stop.Code, stop.ID),
 		Direction:          b.directions.CalculateStopDirection(ctx, stop.ID, stop.Direction),
 		LocationType:       int(nulls.Int64OrDefault(stop.LocationType, 0)),
-		WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
+		WheelchairBoarding: models.WheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
 		RouteIDs:           combinedRouteIDs,
 		StaticRouteIDs:     combinedRouteIDs,
 		TTSStopName:        nulls.StringOrEmpty(stop.TtsStopName),

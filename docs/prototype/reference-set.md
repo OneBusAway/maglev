@@ -32,6 +32,11 @@ The same for stops, but it also needs the agency whose prefix the response gave
 them. Agencies can share a stop, so the stop alone doesn't tell you which prefix
 was used.
 
+### `AddSituations(refs...)`
+
+Adds service alerts, each with the ID that the response gave it. They usually come
+from [`situation.Set.Refs`](situation-set.md#refs).
+
 ### `Build(ctx)`
 
 Loads everything that was added, and returns the finished section. Call it once,
@@ -51,7 +56,7 @@ If a lookup fails, you get both an error and whatever did load. The caller can t
 fail the request, or log the error and send the rest. `trip-details` fails it. A
 trip whose route can't be found is left out, with a warning in the log.
 
-It doesn't fill in alerts. Those come from a [`situation.Set`](situation-set.md).
+The section includes the alerts, so no caller has to attach them.
 
 ## Private helpers
 

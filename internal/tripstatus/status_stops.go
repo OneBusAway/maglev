@@ -13,7 +13,6 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -22,7 +21,7 @@ import (
 // its schedule.
 func (ts *Trips) applyStatusStops(
 	ctx context.Context,
-	status *models.TripStatus,
+	status *namedStatus,
 	input tripStatusInput,
 	stopTimes []gtfsdb.StopTime,
 	scheduleDeviation int,
@@ -34,12 +33,10 @@ func (ts *Trips) applyStatusStops(
 		}
 		closestStopID, closestOffset, nextStopID, nextOffset := ts.findStatusStops(ctx, input, stopTimesPtrs, scheduleDeviation)
 		if closestStopID != "" {
-			status.ClosestStop = utils.FormCombinedID(input.agencyID, closestStopID)
-			status.ClosestStopTimeOffset = closestOffset
+			status.setClosestStop(input.agencyID, closestStopID, closestOffset)
 		}
 		if nextStopID != "" {
-			status.NextStop = utils.FormCombinedID(input.agencyID, nextStopID)
-			status.NextStopTimeOffset = nextOffset
+			status.setNextStop(input.agencyID, nextStopID, nextOffset)
 		}
 	}
 
@@ -97,7 +94,7 @@ func (ts *Trips) findStatusStopsForPosition(
 	return ts.findStopsByScheduleDeviation(stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 }
 
-func (ts *Trips) fillStopsFromSchedule(ctx context.Context, status *models.TripStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {
+func (ts *Trips) fillStopsFromSchedule(ctx context.Context, status *namedStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {
 	var stopTimes []gtfsdb.StopTime
 	if len(preloaded) > 0 {
 		stopTimes = preloaded
@@ -126,13 +123,11 @@ func (ts *Trips) fillStopsFromSchedule(ctx context.Context, status *models.TripS
 
 		if predictedArrival > currentSeconds {
 			if i > 0 && status.ClosestStop == "" {
-				status.ClosestStop = utils.FormCombinedID(agencyID, stopTimes[i-1].StopID)
 				closestArrival := utils.EffectiveStopTimeSeconds(stopTimes[i-1].ArrivalTime, stopTimes[i-1].DepartureTime)
-				status.ClosestStopTimeOffset = int(closestArrival + schedDev - currentSeconds)
+				status.setClosestStop(agencyID, stopTimes[i-1].StopID, int(closestArrival+schedDev-currentSeconds))
 			}
 			if status.NextStop == "" {
-				status.NextStop = utils.FormCombinedID(agencyID, st.StopID)
-				status.NextStopTimeOffset = int(predictedArrival - currentSeconds)
+				status.setNextStop(agencyID, st.StopID, int(predictedArrival-currentSeconds))
 			}
 			return
 		}
@@ -140,9 +135,8 @@ func (ts *Trips) fillStopsFromSchedule(ctx context.Context, status *models.TripS
 
 	if len(stopTimes) > 0 && status.ClosestStop == "" {
 		lastStop := stopTimes[len(stopTimes)-1]
-		status.ClosestStop = utils.FormCombinedID(agencyID, lastStop.StopID)
 		arrivalTime := utils.EffectiveStopTimeSeconds(lastStop.ArrivalTime, lastStop.DepartureTime)
-		status.ClosestStopTimeOffset = int(arrivalTime + schedDev - currentSeconds)
+		status.setClosestStop(agencyID, lastStop.StopID, int(arrivalTime+schedDev-currentSeconds))
 	}
 }
 

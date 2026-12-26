@@ -10,6 +10,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/reference"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -53,7 +54,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		api.dbErrorResponse(w, r, err)
 		return
 	}
-	loc, err := loadAgencyLocation(agency.ID, agency.Timezone)
+	loc, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -305,7 +306,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
 				utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
 			)
-			tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(t.WheelchairAccessible)
+			tripRef.WheelchairAccessible = models.WheelchairAccessible(t.WheelchairAccessible)
 			references.Trips = append(references.Trips, *tripRef)
 		}
 	}

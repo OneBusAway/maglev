@@ -5,7 +5,6 @@ package tripstatus
 
 import (
 	"context"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
-	"maglev.onebusaway.org/internal/shapematch"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -507,7 +505,7 @@ func isCanceledVehicle(vehicle *gtfs.Vehicle) bool {
 // Pass nil status when only the snapshot is needed to predict arrival times.
 func (ts *Trips) statusBlockSnapshot(
 	ctx context.Context,
-	status *models.TripStatus,
+	status *namedStatus,
 	input tripStatusInput,
 	record vehicleRecord,
 	scheduleDeviation int,
@@ -628,15 +626,13 @@ func runsOwnSchedule(vehicle *gtfs.Vehicle) bool {
 
 // applySnapshotStops copies the block's scheduled stops to the status, using
 // the same dwell and closest-stop rules with or without a trip-update record.
-func applySnapshotStops(status *models.TripStatus, snap *scheduledBlockSnapshot, agencyID string) {
+func applySnapshotStops(status *namedStatus, snap *scheduledBlockSnapshot, agencyID string) {
 	stops, ok := snap.closestAndNextStops()
 	if !ok {
 		return
 	}
-	status.NextStop = utils.FormCombinedID(agencyID, stops.nextStopID)
-	status.NextStopTimeOffset = stops.nextOffset
-	status.ClosestStop = utils.FormCombinedID(agencyID, stops.closestStopID)
-	status.ClosestStopTimeOffset = stops.closestOffset
+	status.setNextStop(agencyID, stops.nextStopID, stops.nextOffset)
+	status.setClosestStop(agencyID, stops.closestStopID, stops.closestOffset)
 }
 
 // staleDetector checks whether a vehicle's real-time data is too old to trust.
@@ -735,7 +731,7 @@ func (ts *Trips) buildVehicleStatus(
 	vehicle *gtfs.Vehicle,
 	tripID string,
 	agencyID string,
-	status *models.TripStatus,
+	status *namedStatus,
 	currentTime time.Time,
 ) {
 	if vehicle == nil || defaultStaleDetector.Check(vehicle, currentTime) {
@@ -775,86 +771,8 @@ func (ts *Trips) buildVehicleStatus(
 		if vehicle.Trip.ID.ID != tripID {
 			activeAgency = ts.activeTripAgencyID(ctx, vehicle.Trip.ID.ID, agencyID)
 		}
-		status.ActiveTripID = utils.FormCombinedID(activeAgency, vehicle.Trip.ID.ID)
+		status.setActiveTrip(activeAgency, vehicle.Trip.ID.ID)
 	} else {
-		status.ActiveTripID = utils.FormCombinedID(agencyID, tripID)
+		status.setActiveTrip(agencyID, tripID)
 	}
-}
-
-// projectPositionWithShapePoints projects actualPos onto the nearest segment
-// of the given shape, returning nil if no segment is within 200 m.
-func projectPositionWithShapePoints(shapePoints []gtfs.ShapePoint, actualPos models.Location) *models.Location {
-	if len(shapePoints) < 2 {
-		return nil
-	}
-
-	minDistance := math.MaxFloat64
-	var closestPoint models.Location
-
-	for i := 0; i < len(shapePoints)-1; i++ {
-		distance, projectedPoint := projectPointToSegment(
-			actualPos.Lat, actualPos.Lon,
-			shapePoints[i].Latitude, shapePoints[i].Longitude,
-			shapePoints[i+1].Latitude, shapePoints[i+1].Longitude,
-		)
-
-		if distance < minDistance {
-			minDistance = distance
-			closestPoint = projectedPoint
-		}
-	}
-
-	if minDistance <= 200 {
-		return &closestPoint
-	}
-
-	return nil
-}
-
-func projectPointToSegment(px, py, x1, y1, x2, y2 float64) (float64, models.Location) {
-	dist, _, projLat, projLon := shapematch.NearestOnSegment(px, py, x1, y1, x2, y2)
-	return dist, models.Location{Lat: projLat, Lon: projLon}
-}
-
-// projectVehicleDistanceOnShape returns the vehicle's cumulative distance
-// along the given shape polyline, projected from its lat/lon. Returns
-// (0, false) when the shape is unusable or the projection is farther than
-// 200m from every segment (matches the projectPositionWithShapePoints
-// threshold — bus is off-route or the shape doesn't cover it).
-//
-// The caller decides what the "given shape" is. For tripStatus.distance
-// AlongTrip on an arrivals row, the correct shape is the BLOCK's currently-
-// active-trip shape (snap.ActiveTripShape), NOT the arrival's target trip.
-// Projecting onto the target trip's shape gives a nonsense number when the
-// vehicle is currently on a different trip in the same block — the shared
-// polyline coincidence makes the projection succeed with a large-but-
-// meaningless distance.
-func projectVehicleDistanceOnShape(
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
-	pos models.Location,
-) (float64, bool) {
-	if len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
-		return 0, false
-	}
-	minDist := math.MaxFloat64
-	bestIdx := -1
-	bestRatio := 0.0
-	for i := 0; i < len(shapePoints)-1; i++ {
-		d, ratio, _, _ := shapematch.NearestOnSegment(
-			pos.Lat, pos.Lon,
-			shapePoints[i].Latitude, shapePoints[i].Longitude,
-			shapePoints[i+1].Latitude, shapePoints[i+1].Longitude,
-		)
-		if d < minDist {
-			minDist = d
-			bestIdx = i
-			bestRatio = ratio
-		}
-	}
-	if bestIdx < 0 || minDist > 200 {
-		return 0, false
-	}
-	segLen := cumulativeDistances[bestIdx+1] - cumulativeDistances[bestIdx]
-	return cumulativeDistances[bestIdx] + bestRatio*segLen, true
 }

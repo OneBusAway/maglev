@@ -1,10 +1,7 @@
 package situation
 
 import (
-	"context"
-
 	"maglev.onebusaway.org/internal/gtfs"
-	"maglev.onebusaway.org/internal/models"
 )
 
 // Set is an ordered set of alerts, each under the ID it is published with. An
@@ -50,12 +47,13 @@ func (s *Set) IDs() []string {
 	return IDsFromRefs(s.refs)
 }
 
-// References returns the full records, in the same order as IDs.
-func (s *Set) References(ctx context.Context) []models.Situation {
+// Refs returns every alert with its ID, in the same order as IDs. Give them to
+// reference.Set, which publishes the full records.
+func (s *Set) Refs() []Ref {
 	if s == nil {
-		return []models.Situation{}
+		return nil
 	}
-	return BuildReferences(ctx, s.manager, s.refs)
+	return s.refs
 }
 
 func (s *Set) add(refs []Ref) []string {

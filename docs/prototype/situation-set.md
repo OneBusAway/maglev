@@ -42,12 +42,12 @@ Nothing calls it yet.
 Every alert's ID, for `situationIds`. If there are none, it is an empty list, not
 nil.
 
-### `References(ctx)`
+### `Refs()`
 
-The full record of every alert, for `references.situations`, in the same order as
-`IDs()`.
+Every alert paired with its ID, in the same order as `IDs()`. Pass these to
+[`reference.Set`](reference-set.md), which publishes the full records.
 
-`IDs` and `References` work on a nil set too, and treat it as empty.
+`IDs` and `Refs` work on a nil set too, and treat it as empty.
 
 ## Private helper
 

@@ -13,6 +13,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/reference"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -74,7 +75,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Parse requested reference time for status entries, falling back to server clock if absent.
-	loc, err := loadAgencyLocation(agency.ID, agency.Timezone)
+	loc, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return

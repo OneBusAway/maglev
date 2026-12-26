@@ -354,7 +354,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			RouteShortName:       "",
 			TimeZone:             "",
 			PeakOffPeak:          0,
-			WheelchairAccessible: utils.MapTripWheelchairAccessible(refTrip.WheelchairAccessible),
+			WheelchairAccessible: models.WheelchairAccessible(refTrip.WheelchairAccessible),
 		}
 
 		referencedTrips = append(referencedTrips, refTripModel)

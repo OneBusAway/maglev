@@ -18,6 +18,16 @@ func New(year int, month time.Month, day int) Date {
 	return Of(time.Date(year, month, day, 12, 0, 0, 0, time.UTC))
 }
 
+// AgencyLocation returns the time zone that an agency's service dates and stop
+// times are in. timezone is the zone's name in the agency's feed.
+func AgencyLocation(agencyID, timezone string) (*time.Location, error) {
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, fmt.Errorf("invalid timezone for agency %q: %w", agencyID, err)
+	}
+	return location, nil
+}
+
 // Of returns the calendar date t falls on in t's own location.
 func Of(t time.Time) Date {
 	year, month, day := t.Date()

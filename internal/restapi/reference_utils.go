@@ -49,26 +49,14 @@ func (rb *referenceBuilder) getRoutesList() []models.Route {
 	return routes
 }
 
-// TripSituations returns a trip's situation IDs together with the matching
-// situation references, so an entry's situationIds always resolve.
-func (api *RestAPI) TripSituations(ctx context.Context, tripID string) ([]string, []models.Situation) {
-	return api.situationsFromRefs(ctx, api.situationRefsForTrip(ctx, tripID))
-}
-
-// situationsFromRefs splits already-resolved references into the entry IDs and
-// the reference block built from the same lookup.
-func (api *RestAPI) situationsFromRefs(ctx context.Context, refs []situation.Ref) ([]string, []models.Situation) {
-	return situation.IDsFromRefs(refs), situation.BuildReferences(ctx, api.GtfsManager, refs)
-}
-
 // tripSituationsFor returns a trip's situations, reusing the references
 // BuildTripStatus already resolved for the same trip rather than querying for
 // them a second time. Extras is nil when the caller skipped the status.
-func (api *RestAPI) tripSituationsFor(ctx context.Context, tripID string, extras *tripStatusExtras) ([]string, []models.Situation) {
+func (api *RestAPI) tripSituationsFor(ctx context.Context, tripID string, extras *tripStatusExtras) []situation.Ref {
 	if extras == nil {
-		return api.TripSituations(ctx, tripID)
+		return api.situationRefsForTrip(ctx, tripID)
 	}
-	return api.situationsFromRefs(ctx, extras.situations)
+	return extras.situations
 }
 
 type tripScheduleAndStatus struct {

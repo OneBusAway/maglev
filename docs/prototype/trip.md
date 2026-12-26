@@ -30,11 +30,6 @@ midnight except on days when the clocks change.
 
 ## Is it running?
 
-### `InService(ctx)`
-
-Does the calendar say this trip runs on its service day? It looks only at the day,
-not the time.
-
 ### `ScheduledNow(ctx)`
 
 Does the timetable say this trip should be running at this moment? It checks both
@@ -90,10 +85,8 @@ Adds every stop in the timetable, and the previous and next trips.
 | --- | --- |
 | `midnight()` | The service day as local midnight, which most of the copied code expects |
 | `frequencyRows(ctx)` | Loads the trip's frequency windows once |
-| `addStops(refs, ids...)` | Removes the agency prefix from stop IDs and adds the stops |
-| `addTrips(refs, ids...)` | The same for trips |
+| `namedStatus(ctx)`, `namedSchedule(ctx)` | The status or schedule, along with the plain ID of each stop and trip it names. `Status`, `Schedule` and the two `Add` methods all read from these |
 | `answer[T]` | Remembers the result of a question, including an error. `T` stands for the type of the result |
 
-**Known weakness:** `addTrips` splits an ID at its first underscore, which goes
-wrong if the agency's own ID contains an underscore. The fix is for the copied code
-to return IDs without prefixes, so that there is nothing to split.
+The plain IDs matter because a published ID, `{agency}_{id}`, can't be split
+reliably: an agency's own ID can contain an underscore.

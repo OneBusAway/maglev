@@ -71,11 +71,9 @@ type scheduledBlockSnapshot struct {
 
 	// Active trip = the latest block trip whose first stop has already passed.
 	// Empty when currentTime is before any block trip starts.
-	ActiveTripID                  string
-	ActiveTripShape               []gtfs.ShapePoint
-	ActiveTripCumulativeDistances []float64
-	ActiveTripScheduledDistance   float64 // within-active-trip distance at currentTime
-	ActiveTripTotalDistance       float64
+	ActiveTripID                string
+	ActiveTripShape             *shapematch.Shape
+	ActiveTripScheduledDistance float64 // within-active-trip distance at currentTime
 
 	// ShiftTripIDs is the set of trip IDs in the shift the snapshot was
 	// built for, after keepShiftContainingTrip filtering. Callers use it to
@@ -96,9 +94,7 @@ type scheduledStopKey struct {
 type blockTripData struct {
 	id           string
 	stopTimes    []gtfsdb.GetBlockStopTimesForTripIDsRow
-	shapePoints  []gtfs.ShapePoint
-	cumDistances []float64
-	totalDist    float64
+	shape        *shapematch.Shape // nil if the trip has none
 	firstSeconds int64
 	lastSeconds  int64
 }
@@ -375,9 +371,7 @@ func (s *scheduledBlockSnapshot) scheduledPosition() (*models.Location, float64)
 	if s == nil || !s.InRange {
 		return nil, -1
 	}
-	if position, orientation := positionAndOrientationAtDistance(
-		s.ActiveTripShape, s.ActiveTripCumulativeDistances, s.ActiveTripScheduledDistance,
-	); position != nil {
+	if position, orientation := s.ActiveTripShape.PositionAt(s.ActiveTripScheduledDistance); position != nil {
 		return position, orientation
 	}
 	return s.positionBetweenStops()
@@ -403,19 +397,8 @@ func (s *scheduledBlockSnapshot) positionBetweenStops() (*models.Location, float
 		return next.Location, 0
 	}
 	ratio := float64(s.CurrentSeconds-departed) / float64(span)
-	from, to := *previous.Location, *next.Location
-	// Unwrap the destination so both interpolation and orientation follow
-	// the short segment when the stops straddle the antimeridian.
-	to.Lon = from.Lon + shapematch.WrapLongitude(to.Lon-from.Lon)
-	position := &models.Location{
-		Lat: from.Lat + ratio*(to.Lat-from.Lat),
-		Lon: shapematch.WrapLongitude(from.Lon + ratio*(to.Lon-from.Lon)),
-	}
-	orientation := segmentOrientation(
-		gtfs.ShapePoint{Latitude: from.Lat, Longitude: from.Lon},
-		gtfs.ShapePoint{Latitude: to.Lat, Longitude: to.Lon},
-	)
-	return position, orientation
+	position, orientation := shapematch.Between(*previous.Location, *next.Location, ratio)
+	return &position, orientation
 }
 
 func absInt(n int) int {
@@ -445,9 +428,7 @@ func assignActiveTrip(snap *scheduledBlockSnapshot, trips []blockTripData, tripO
 	}
 	active := trips[activeIdx]
 	snap.ActiveTripID = active.id
-	snap.ActiveTripShape = active.shapePoints
-	snap.ActiveTripCumulativeDistances = active.cumDistances
-	snap.ActiveTripTotalDistance = active.totalDist
+	snap.ActiveTripShape = active.shape
 	snap.ActiveTripScheduledDistance = math.Max(0, snap.DistanceAlongBlock-tripOffsets[activeIdx])
 }
 
@@ -502,9 +483,9 @@ func (ts *Trips) emitBlockStops(ctx context.Context, trips []blockTripData) ([]b
 		tripOffsets[i] = cumulativeBlockDist
 		var tripStopDistances []float64
 		var tripLength float64
-		if len(t.shapePoints) >= 2 {
+		if t.shape.IsLine() {
 			tripStopDistances = projections.distances(t, stopIDsByTrip[i])
-			tripLength = t.totalDist
+			tripLength = t.shape.Length()
 		} else {
 			// Shapeless trip (missing shape_id, unresolvable shape, or shape
 			// has <2 points). Java's StopTimeEntriesFactory.ensureStopTimes
@@ -514,7 +495,7 @@ func (ts *Trips) emitBlockStops(ctx context.Context, trips []blockTripData) ([]b
 			// stop gets a distinct DistanceAlongBlock. Without this the
 			// trip collapses to zero and every later trip in the block is
 			// short by this trip's length.
-			tripStopDistances, tripLength = haversineStopDistances(stopIDsByTrip[i], stopByID)
+			tripStopDistances, tripLength = shapematch.StraightStopDistances(stopIDsByTrip[i], stopByID)
 		}
 		for k, st := range t.stopTimes {
 			var location *models.Location
@@ -544,15 +525,7 @@ func (ts *Trips) emitBlockStops(ctx context.Context, trips []blockTripData) ([]b
 // trips that share a shape and an ordered stop pattern.
 type blockProjectionCache struct {
 	stopByID map[string]gtfsdb.Stop
-	byShape  map[blockShapeKey][]blockProjection
-}
-
-// blockShapeKey identifies a trip's shape. loadBlockShapes shares immutable
-// slices for a block's trips. Include the slice length so a prefix of the
-// same backing array remains distinct.
-type blockShapeKey struct {
-	first  *gtfs.ShapePoint
-	length int
+	byShape  map[*shapematch.Shape][]blockProjection
 }
 
 type blockProjection struct {
@@ -561,21 +534,20 @@ type blockProjection struct {
 }
 
 func newBlockProjectionCache(stopByID map[string]gtfsdb.Stop) *blockProjectionCache {
-	return &blockProjectionCache{stopByID: stopByID, byShape: make(map[blockShapeKey][]blockProjection)}
+	return &blockProjectionCache{stopByID: stopByID, byShape: make(map[*shapematch.Shape][]blockProjection)}
 }
 
 // distances returns each stop's distance along the trip's shape, projecting
-// only the first trip with this shape and stop pattern. The trip must have at
-// least two shape points.
+// only the first trip with this shape and stop pattern. Trips on one shape share
+// one Shape: see loadBlockShapes.
 func (cache *blockProjectionCache) distances(trip blockTripData, stopIDs []string) []float64 {
-	key := blockShapeKey{first: &trip.shapePoints[0], length: len(trip.shapePoints)}
-	for _, projection := range cache.byShape[key] {
+	for _, projection := range cache.byShape[trip.shape] {
 		if slices.Equal(projection.stopIDs, stopIDs) {
 			return projection.distances
 		}
 	}
-	distances := shapematch.StopDistances(stopIDs, cache.stopByID, trip.shapePoints, trip.cumDistances)
-	cache.byShape[key] = append(cache.byShape[key], blockProjection{stopIDs: stopIDs, distances: distances})
+	distances := trip.shape.StopDistances(stopIDs, cache.stopByID)
+	cache.byShape[trip.shape] = append(cache.byShape[trip.shape], blockProjection{stopIDs: stopIDs, distances: distances})
 	return distances
 }
 
@@ -597,7 +569,7 @@ func accumulateBlockSlack(stops []blockStopMetric, trips []blockTripData, tripOf
 		if len(previousTripStops) > 0 {
 			previousTripLength := tripOffsets[i] - tripOffsets[i-1]
 			deadhead := previousTripLength - previousTripStops[len(previousTripStops)-1].DistanceAlongTrip +
-				shapeGapDistance(trips[i-1], trip) +
+				trips[i-1].shape.GapTo(trip.shape) +
 				tripStops[0].DistanceAlongTrip
 			accumulated += layoverSlack(previousTripStops, tripStops[0], deadhead)
 		}
@@ -636,18 +608,6 @@ func averageTravelVelocity(tripStops []blockStopMetric) float64 {
 	return travelDistance / float64(travelSeconds)
 }
 
-// shapeGapDistance mirrors Java's computeGapDistancesBetweenTrips: the
-// straight-line distance from the end of one trip's shape to the start of
-// the next one's, or 0 when either trip has no shape.
-func shapeGapDistance(from, to blockTripData) float64 {
-	if len(from.shapePoints) == 0 || len(to.shapePoints) == 0 {
-		return 0
-	}
-	end := from.shapePoints[len(from.shapePoints)-1]
-	start := to.shapePoints[0]
-	return utils.Distance(end.Latitude, end.Longitude, start.Latitude, start.Longitude)
-}
-
 // applyScheduledTripPositionToStatus is the fallback for the rare case where
 // the block snapshot has no active trip (currentTime falls before every block
 // trip starts). It interpolates within the target trip only, so position and
@@ -655,21 +615,19 @@ func shapeGapDistance(from, to blockTripData) float64 {
 // (0, 0) lat/lon default.
 func (ts *Trips) applyScheduledTripPositionToStatus(
 	ctx context.Context,
-	status *models.TripStatus,
+	status *namedStatus,
 	stopTimes []gtfsdb.StopTime,
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
+	shape *shapematch.Shape,
 	currentTime time.Time,
 	serviceDate time.Time,
 ) {
-	if len(stopTimes) == 0 || len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
+	if len(stopTimes) == 0 || !shape.IsLine() {
 		return
 	}
 	// Block metrics degrade to zero distances rather than failing the
 	// snapshot; the helper logs the cause.
 	stopByID, _ := ts.fetchStopCoords(ctx, stopIDsOf(stopTimes))
-	pos, orient, dist := scheduledTripPosition(
-		stopTimes, stopByID, shapePoints, cumulativeDistances, currentTime, serviceDate)
+	pos, orient, dist := scheduledTripPosition(stopTimes, stopByID, shape, currentTime, serviceDate)
 	status.ScheduledDistanceAlongTrip = dist
 
 	if pos != nil {
@@ -683,22 +641,19 @@ func (ts *Trips) applyScheduledTripPositionToStatus(
 // scheduledTripPosition projects a trip's schedule onto its shape at
 // currentTime: where along the shape the trip should be, its orientation
 // there, and the distance along the trip that position represents.
-// cumulativeDistances is precalculated by the caller since some callers need
-// it for more than this one projection.
 func scheduledTripPosition(
 	stopTimes []gtfsdb.StopTime,
 	stopByID map[string]gtfsdb.Stop,
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
+	shape *shapematch.Shape,
 	currentTime time.Time,
 	serviceDate time.Time,
 ) (position *models.Location, orientation float64, distanceAlongTrip float64) {
-	stopDistances := shapematch.StopDistances(stopIDsOf(stopTimes), stopByID, shapePoints, cumulativeDistances)
+	stopDistances := shape.StopDistances(stopIDsOf(stopTimes), stopByID)
 
 	currentSeconds := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate)
 	distanceAlongTrip = interpolateDistanceAtScheduledTime(currentSeconds, stopTimes, stopDistances)
 
-	position, orientation = positionAndOrientationAtDistance(shapePoints, cumulativeDistances, distanceAlongTrip)
+	position, orientation = shape.PositionAt(distanceAlongTrip)
 	return position, orientation, distanceAlongTrip
 }
 
@@ -827,8 +782,8 @@ func (ts *Trips) blockTripsForServiceDate(
 // a real handle on the plural arrivals handler's amplification.
 //
 // Trips with no stop_times are skipped. Shape errors / missing shapes
-// leave shapePoints empty; emitBlockStops falls back to stop-only
-// haversine (haversineStopDistances) so shapeless trips still contribute
+// leave shape nil; emitBlockStops falls back to straight
+// lines between stops (shapematch.StraightStopDistances) so shapeless trips still contribute
 // a real length to the block cursor. Trip is still appended so
 // block_sequence stays consistent.
 func (ts *Trips) loadBlockTripData(ctx context.Context, blockTrips []blockTripRef) []blockTripData {
@@ -858,13 +813,10 @@ func (ts *Trips) loadBlockTripData(ctx context.Context, blockTrips []blockTripRe
 		if len(stopTimes) == 0 {
 			continue
 		}
-		shape := shapesByTrip[id]
 		out = append(out, blockTripData{
 			id:           id,
 			stopTimes:    stopTimes,
-			shapePoints:  shape.points,
-			cumDistances: shape.cumDistances,
-			totalDist:    shape.totalDist,
+			shape:        shapesByTrip[id],
 			firstSeconds: utils.EffectiveStopTimeSeconds(stopTimes[0].ArrivalTime, stopTimes[0].DepartureTime),
 			lastSeconds: utils.EffectiveStopTimeSeconds(
 				stopTimes[len(stopTimes)-1].ArrivalTime,
@@ -875,23 +827,14 @@ func (ts *Trips) loadBlockTripData(ctx context.Context, blockTrips []blockTripRe
 	return out
 }
 
-// blockShape is one shape's points with their cumulative distances, which are
-// set only when the shape has at least two points.
-type blockShape struct {
-	points       []gtfs.ShapePoint
-	cumDistances []float64
-	totalDist    float64
-}
-
 // loadBlockShapes returns each trip's shape keyed by trip ID; a trip with no
 // shape is absent. Block-mates usually run the same few shapes, so each
 // distinct shape is loaded and measured once and shared between its trips.
-// Callers must treat the shared slices as read-only.
 //
 // Shape errors are non-fatal: emitBlockStops falls back to haversine, still
 // correct just less precise. Real DB errors are logged so an operator sees
 // the degradation instead of silently losing shape-based precision.
-func (ts *Trips) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef) map[string]blockShape {
+func (ts *Trips) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef) map[string]*shapematch.Shape {
 	shapeIDs := make([]string, 0, len(blockTrips))
 	for _, blockTrip := range blockTrips {
 		if blockTrip.shapeID != "" && !slices.Contains(shapeIDs, blockTrip.shapeID) {
@@ -905,17 +848,12 @@ func (ts *Trips) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef)
 		return nil
 	}
 
-	shapesByID := make(map[string]blockShape, len(pointsByShapeID))
+	shapesByID := make(map[string]*shapematch.Shape, len(pointsByShapeID))
 	for shapeID, points := range pointsByShapeID {
-		shape := blockShape{points: points}
-		if len(points) >= 2 {
-			shape.cumDistances = shapematch.CumulativeDistances(points)
-			shape.totalDist = shape.cumDistances[len(shape.cumDistances)-1]
-		}
-		shapesByID[shapeID] = shape
+		shapesByID[shapeID] = shapematch.New(points)
 	}
 
-	shapesByTrip := make(map[string]blockShape, len(blockTrips))
+	shapesByTrip := make(map[string]*shapematch.Shape, len(blockTrips))
 	for _, blockTrip := range blockTrips {
 		if shape, ok := shapesByID[blockTrip.shapeID]; ok {
 			shapesByTrip[blockTrip.id] = shape
@@ -966,41 +904,6 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 		stopIDs[i] = stopTime.StopID
 	}
 	return stopIDs
-}
-
-// haversineStopDistances is the fallback used when a trip has no shape
-// polyline (missing shape_id, GetShapePointsByTripID error, or fewer than
-// two shape points). It accumulates the great-circle distance between
-// consecutive stops using their static lat/lon and returns per-stop
-// cumulative distances plus the trip's total length.
-//
-// Mirrors Java's StopTimeEntriesFactory.ensureStopTimesHaveShapeDistance
-// TraveledSet:266-280, which does the same "make do without" cumulative
-// haversine when shape data is unavailable. Without this fallback,
-// shapeless trips collapse to a per-stop distance of zero and their
-// entire length disappears from the block cursor — every later trip in
-// the block is then short by the missing trip's length.
-//
-// Returns a zero-filled slice and length 0 only when a stop's static
-// coordinates cannot be resolved (unknown stop_id in stopByID); at that
-// point we can't do any better than the pre-fix behaviour.
-func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
-	distances := make([]float64, len(stopIDs))
-	if len(stopIDs) == 0 {
-		return distances, 0
-	}
-	var cumulative float64
-	prev, prevOK := stopByID[stopIDs[0]]
-	distances[0] = 0
-	for i := 1; i < len(stopIDs); i++ {
-		curr, currOK := stopByID[stopIDs[i]]
-		if prevOK && currOK {
-			cumulative += utils.Distance(prev.Lat, prev.Lon, curr.Lat, curr.Lon)
-		}
-		distances[i] = cumulative
-		prev, prevOK = curr, currOK
-	}
-	return distances, cumulative
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
@@ -1119,57 +1022,14 @@ func interpolateBlockDistance(stops []blockStopMetric, currentSeconds int64, mon
 	return from.DistanceAlongBlock + ratio*(to.DistanceAlongBlock-from.DistanceAlongBlock)
 }
 
-// positionAndOrientationAtDistance projects a distance-along-shape back to a
-// lat/lon and infers the shape segment's heading at that point. Returns
-// (nil, -1) when the shape is unusable.
-func positionAndOrientationAtDistance(
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
-	distance float64,
-) (*models.Location, float64) {
-	if len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
-		return nil, -1
+// shapeOf returns the shape through a trip's shape rows. Its distances are
+// measured, since the rows carry no shape_dist_traveled.
+func shapeOf(rows []gtfsdb.GetShapePointsByTripIDRow) *shapematch.Shape {
+	points := make([]gtfs.ShapePoint, len(rows))
+	for i, row := range rows {
+		points[i] = gtfs.ShapePoint{Latitude: row.Lat, Longitude: row.Lon}
 	}
-	if distance <= 0 {
-		return &models.Location{Lat: shapePoints[0].Latitude, Lon: shapePoints[0].Longitude},
-			segmentOrientation(shapePoints[0], shapePoints[1])
-	}
-	last := cumulativeDistances[len(cumulativeDistances)-1]
-	if distance >= last {
-		end := shapePoints[len(shapePoints)-1]
-		prev := shapePoints[len(shapePoints)-2]
-		return &models.Location{Lat: end.Latitude, Lon: end.Longitude}, segmentOrientation(prev, end)
-	}
-	for i := 0; i < len(cumulativeDistances)-1; i++ {
-		segStart, segEnd := cumulativeDistances[i], cumulativeDistances[i+1]
-		if distance >= segStart && distance <= segEnd {
-			span := segEnd - segStart
-			if span == 0 {
-				return &models.Location{Lat: shapePoints[i].Latitude, Lon: shapePoints[i].Longitude},
-					segmentOrientation(shapePoints[i], shapePoints[i+1])
-			}
-			ratio := (distance - segStart) / span
-			from, to := shapePoints[i], shapePoints[i+1]
-			longitudeDelta := shapematch.WrapLongitude(to.Longitude - from.Longitude)
-			return &models.Location{
-					Lat: from.Latitude + ratio*(to.Latitude-from.Latitude),
-					Lon: shapematch.WrapLongitude(from.Longitude + ratio*longitudeDelta),
-				},
-				segmentOrientation(from, to)
-		}
-	}
-	return nil, -1
-}
-
-// shapeRowsToPoints converts a trip's shape rows to a gtfs.ShapePoint slice.
-// The rows carry no shape_dist_traveled; cumulative distances are recomputed
-// from scratch via shapematch.CumulativeDistances to ensure consistency.
-func shapeRowsToPoints(rows []gtfsdb.GetShapePointsByTripIDRow) []gtfs.ShapePoint {
-	pts := make([]gtfs.ShapePoint, len(rows))
-	for i, sp := range rows {
-		pts[i] = gtfs.ShapePoint{Latitude: sp.Lat, Longitude: sp.Lon}
-	}
-	return pts
+	return shapematch.New(points)
 }
 
 // shapePointsByShapeIDs returns the points of each shape, keyed by shape ID.

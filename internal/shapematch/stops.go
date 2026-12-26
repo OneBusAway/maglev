@@ -24,24 +24,10 @@ type stopProjectionMatcher struct {
 	positions  []float64
 }
 
-// StopDistances returns each stop's distance-along-trip in metres,
-// projecting the stop's lat/lon onto the shape polyline. The publisher's
-// stop_times.shape_dist_traveled is deliberately ignored — Java's
-// StopTimeEntriesFactory.ensureStopTimesHaveShapeDistanceTraveledSet does
-// the same, overwriting the publisher value at load time with the projected
-// value from DistanceAlongShapeLibrary. Publisher-supplied values are often
-// wrong (bad units, corrupt data on some feeds), so both codebases treat
-// projection as authoritative.
-func StopDistances(
-	stopIDs []string,
-	stopByID map[string]gtfsdb.Stop,
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
-) []float64 {
+// matchStops returns each stop's distance along the shape in metres, keeping the
+// stops in trip order. The shape must be a line.
+func matchStops(stopIDs []string, stopByID map[string]gtfsdb.Stop, shapePoints []gtfs.ShapePoint, cumulativeDistances []float64) []float64 {
 	positions := make([]float64, len(stopIDs))
-	if len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
-		return positions
-	}
 	matcher := stopProjectionMatcher{
 		shape:      shapePoints,
 		cumulative: cumulativeDistances,
@@ -117,8 +103,8 @@ func (stop stopProjectionGeometry) segment(from, to gtfs.ShapePoint) segmentStop
 	if math.Abs(deltaLon) > 180 || math.Abs(stopLon) > 90 {
 		// Use the copy of the whole segment whose midpoint is nearest the stop.
 		// Wrapping the two endpoints independently can split a segment in two.
-		deltaLon = WrapLongitude(deltaLon)
-		stopLon = WrapLongitude(stopLon-deltaLon/2) + deltaLon/2
+		deltaLon = wrapLongitude(deltaLon)
+		stopLon = wrapLongitude(stopLon-deltaLon/2) + deltaLon/2
 	}
 	dx := deltaLon * stop.lonMetres
 	dy := (to.Latitude - from.Latitude) * metresPerDegree

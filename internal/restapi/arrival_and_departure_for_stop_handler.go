@@ -187,7 +187,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	// Interpret a timezone-less query time in the stop agency's timezone.
-	loc, err := loadAgencyLocation(stopAgency.ID, stopAgency.Timezone)
+	loc, err := servicedate.AgencyLocation(stopAgency.ID, stopAgency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -224,7 +224,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			api.dbErrorResponse(w, r, agencyErr)
 			return
 		}
-		tripLoc, locErr := loadAgencyLocation(routeAgency.ID, routeAgency.Timezone)
+		tripLoc, locErr := servicedate.AgencyLocation(routeAgency.ID, routeAgency.Timezone)
 		if locErr != nil {
 			api.serverErrorResponse(w, r, locErr)
 			return
@@ -471,7 +471,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
-	tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+	tripRef.WheelchairAccessible = models.WheelchairAccessible(trip.WheelchairAccessible)
 	references.Trips = append(references.Trips, *tripRef)
 
 	// Include active trip if it's different from the parameter trip and trip status is not null
@@ -494,7 +494,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
-					activeTripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(activeTrip.WheelchairAccessible)
+					activeTripRef.WheelchairAccessible = models.WheelchairAccessible(activeTrip.WheelchairAccessible)
 					references.Trips = append(references.Trips, *activeTripRef)
 				}
 			}
@@ -583,7 +583,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			Parent:             reference.ParentStationID(stopAgencyID, stopData),
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
-			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
+			WheelchairBoarding: models.WheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			RouteIDs:           combinedRouteIDs,
 			StaticRouteIDs:     combinedRouteIDs,
 			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),

@@ -11,6 +11,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -52,7 +53,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	loc, err := loadAgencyLocation(agency.ID, agency.Timezone)
+	loc, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -130,7 +131,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	// BuildTripStatus above was given this same tripID, so when the status was
 	// built its situations are this trip's and are reused here.
-	situationIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
+	situations := api.tripSituationsFor(ctx, tripID, statusExtras)
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
@@ -145,18 +146,17 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		Frequency:    frequency,
 		Status:       status,
 		Schedule:     schedule,
-		SituationIDs: situationIDs,
+		SituationIDs: situation.IDsFromRefs(situations),
 	}
 
 	references := models.NewEmptyReferences()
 	// When includeReferences=false the references block is present but empty.
 	if includeReferences {
-		references, err = api.buildTripForVehicleReferences(ctx, agencyID, agency, trip, status, schedule, params.IncludeTrip)
+		references, err = api.buildTripForVehicleReferences(ctx, agencyID, agency, trip, status, schedule, situations, params.IncludeTrip)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-		references.Situations = situationRefs
 	}
 
 	response := models.NewEntryResponse(entry, *references, api.Clock)
@@ -166,8 +166,8 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 // buildTripForVehicleReferences dereferences the IDs the entry exposes: the
 // agency, the stops named by the status and schedule blocks, the routes serving
 // those stops, and — when includeTrip is set or a status block was built — the
-// scheduled trip record.
-func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID string, agency gtfsdb.Agency, trip gtfsdb.Trip, status *models.TripStatus, schedule *models.Schedule, includeTrip bool) (*models.ReferencesModel, error) {
+// scheduled trip record. It also describes situations.
+func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID string, agency gtfsdb.Agency, trip gtfsdb.Trip, status *models.TripStatus, schedule *models.Schedule, situations []situation.Ref, includeTrip bool) (*models.ReferencesModel, error) {
 	refs := api.newReferences()
 	refs.AddAgency(agencyID)
 	var stopTimes []models.StopTime
@@ -179,6 +179,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 		refs.AddTrip(trip.ID)
 	}
 	addMentioned(refs, nil, nil, scheduleLinkedTripIDs(schedule)...)
+	refs.AddSituations(situations...)
 	return refs.Build(ctx)
 }
 

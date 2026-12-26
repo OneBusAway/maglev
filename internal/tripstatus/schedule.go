@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -20,16 +19,24 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
+// namedSchedule is a schedule, with the plain ID of each stop and trip it names.
+type namedSchedule struct {
+	*models.Schedule
+	stopIDs                    []string
+	nextTripID, previousTripID string // empty if there is none
+}
+
 // buildTripSchedule returns the trip's schedule (stop times, block
 // neighbors, frequency) resolved around serviceDate in the agency's timezone.
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
-func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
+func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*namedSchedule, error) {
 	stopTimes, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
 	if err != nil {
 		return nil, err
 	}
 
+	var shape *shapematch.Shape
 	shapeRows, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
 	if err != nil {
 		slog.Warn(
@@ -37,36 +44,25 @@ func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, service
 			slog.String("trip_id", trip.ID),
 			slog.String("error", err.Error()),
 		)
+	} else {
+		shape = shapeOf(shapeRows)
 	}
 
-	var shapePoints []gtfs.ShapePoint
-	if err == nil && len(shapeRows) > 0 {
-		shapePoints = shapeRowsToPoints(shapeRows)
-	}
-
-	var nextTripID, previousTripID string
-	nextTripID, previousTripID, _, err = ts.nextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
+	nextTripID, previousTripID, err := ts.nextAndPreviousTripIDs(ctx, trip)
 	if err != nil {
 		return nil, err
 	}
 
 	// Batch-fetch all stop coordinates at once
-	stopIDs := make([]string, len(stopTimes))
-	for i, st := range stopTimes {
-		stopIDs[i] = st.StopID
-	}
-
+	stopIDs := stopIDsOf(stopTimes)
 	stops, err := ts.manager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}
-
-	stopCoords := make(map[string]struct{ lat, lon float64 })
+	stopByID := make(map[string]gtfsdb.Stop, len(stops))
 	for _, stop := range stops {
-		stopCoords[stop.ID] = struct{ lat, lon float64 }{lat: stop.Lat, lon: stop.Lon}
+		stopByID[stop.ID] = stop
 	}
-
-	stopTimesVals := ts.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
 
 	// Populate frequency data for the schedule sub-object.
 	var scheduleFrequency *models.Frequency
@@ -80,149 +76,69 @@ func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, service
 		scheduleFrequency = &converted
 	}
 
-	return &models.Schedule{
-		StopTimes:      stopTimesVals,
-		TimeZone:       loc.String(),
-		Frequency:      scheduleFrequency,
-		NextTripID:     nextTripID,
-		PreviousTripID: previousTripID,
+	return &namedSchedule{
+		Schedule: &models.Schedule{
+			StopTimes:      publishedStopTimes(agencyID, stopTimes, shape.StopDistances(stopIDs, stopByID)),
+			TimeZone:       loc.String(),
+			Frequency:      scheduleFrequency,
+			NextTripID:     utils.FormCombinedID(agencyID, nextTripID),
+			PreviousTripID: utils.FormCombinedID(agencyID, previousTripID),
+		},
+		stopIDs:        stopIDs,
+		nextTripID:     nextTripID,
+		previousTripID: previousTripID,
 	}, nil
 }
 
-func (ts *Trips) nextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, stopTimes []gtfsdb.StopTime, err error) {
+// nextAndPreviousTripIDs returns the plain IDs of the trips after and before this
+// one in its block. An ID is empty if there is no such trip.
+func (ts *Trips) nextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip) (next, previous string, err error) {
 	if !trip.BlockID.Valid {
-		stopTimes, stopErr := ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
+		return "", "", nil
 	}
-
-	navResult, err := ts.manager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
+	neighbors, err := ts.manager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
 		TripID:     trip.ID,
 		BlockID:    trip.BlockID,
 		ServiceIds: []string{trip.ServiceID},
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
 	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			// Real DB error (timeout, connection failure, etc.) — propagate it.
-			return "", "", nil, err
-		}
-		// ErrNoRows: trip not in block for this service date — no prev/next, but
-		// still fetch stop times so callers get the schedule for the trip itself.
-		stopTimes, stopErr := ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
+		return "", "", err
 	}
-
-	// LAG/LEAD return interface{} (nullable); type-switch to handle both string and []byte
-	switch prev := navResult.PrevTripID.(type) {
-	case string:
-		if prev != "" {
-			previousTripID = utils.FormCombinedID(agencyID, prev)
-		}
-	case []byte:
-		if len(prev) > 0 {
-			previousTripID = utils.FormCombinedID(agencyID, string(prev))
-		}
-	case nil:
-		// Expected for the first trip in the block.
-	default:
-		slog.Warn("nextAndPreviousTripIDs: unexpected type for prev_trip_id",
-			slog.String("type", fmt.Sprintf("%T", prev)),
-			slog.String("trip_id", trip.ID))
-	}
-
-	switch next := navResult.NextTripID.(type) {
-	case string:
-		if next != "" {
-			nextTripID = utils.FormCombinedID(agencyID, next)
-		}
-	case []byte:
-		if len(next) > 0 {
-			nextTripID = utils.FormCombinedID(agencyID, string(next))
-		}
-	case nil:
-		// Expected for the last trip in the block.
-	default:
-		slog.Warn("nextAndPreviousTripIDs: unexpected type for next_trip_id",
-			slog.String("type", fmt.Sprintf("%T", next)),
-			slog.String("trip_id", trip.ID))
-	}
-
-	stopTimes, err = ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-	if err != nil {
-		return nextTripID, previousTripID, nil, err
-	}
-
-	return nextTripID, previousTripID, stopTimes, nil
+	return neighborTripID(trip.ID, neighbors.NextTripID), neighborTripID(trip.ID, neighbors.PrevTripID), nil
 }
 
-// calculateBatchStopDistances builds a per-stop models.StopTime slice for the
-// trip response, filling DistanceAlongTrip via shapematch.StopDistances — the
-// same sequence-aware projection the block-level path uses. Sharing that
-// projection keeps distanceAlongTrip in trip-details stopTimes consistent
-// with distanceFromStop in arrivals responses (they used to drift because
-// each path had its own copy of the projection loop, and only one of the
-// copies had the loop-route cursor advance).
-func (ts *Trips) calculateBatchStopDistances(
-	timeStops []gtfsdb.StopTime,
-	shapePoints []gtfs.ShapePoint,
-	stopCoords map[string]struct{ lat, lon float64 },
-	agencyID string,
-) []models.StopTime {
-	stopTimesList := make([]models.StopTime, 0, len(timeStops))
-
-	// Pre-compute the shape's cumulative distances once so shapematch.StopDistances
-	// can operate on them without re-walking the polyline. When the shape is
-	// missing / too short, shapematch.StopDistances returns zeros — the response
-	// still emits every stop with distanceAlongTrip=0 (same as before).
-	var cumulativeDistances []float64
-	var distances []float64
-	if len(shapePoints) >= 2 {
-		cumulativeDistances = shapematch.CumulativeDistances(shapePoints)
+// neighborTripID reads a trip ID from LAG or LEAD, which sqlc types as any. It is
+// nil at either end of the block.
+func neighborTripID(tripID string, value any) string {
+	switch id := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return id
+	case []byte:
+		return string(id)
+	default:
+		slog.Warn("nextAndPreviousTripIDs: unexpected type for a trip ID",
+			slog.String("type", fmt.Sprintf("%T", value)),
+			slog.String("trip_id", tripID))
+		return ""
 	}
-	if len(cumulativeDistances) == len(shapePoints) {
-		stopByID := stopByIDFromCoords(timeStops, stopCoords)
-		distances = shapematch.StopDistances(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
-	} else {
-		distances = make([]float64, len(timeStops))
-	}
+}
 
-	for i, stopTime := range timeStops {
-		stopTimesList = append(stopTimesList, models.StopTime{
+func publishedStopTimes(agencyID string, stopTimes []gtfsdb.StopTime, distances []float64) []models.StopTime {
+	published := make([]models.StopTime, len(stopTimes))
+	for i, stopTime := range stopTimes {
+		published[i] = models.StopTime{
 			StopID:              utils.FormCombinedID(agencyID, stopTime.StopID),
 			ArrivalTime:         models.NewModelDuration(time.Duration(stopTime.ArrivalTime)),
 			DepartureTime:       models.NewModelDuration(time.Duration(stopTime.DepartureTime)),
 			StopHeadsign:        nulls.StringOrEmpty(stopTime.StopHeadsign),
 			DistanceAlongTrip:   distances[i],
 			HistoricalOccupancy: "",
-		})
-	}
-	return stopTimesList
-}
-
-// stopByIDFromCoords bridges calculateBatchStopDistances's stopCoords map
-// (its callers pass an untyped {lat, lon} pair) to the gtfsdb.Stop shape
-// shapematch.StopDistances expects. Only the stops referenced in timeStops
-// are added, and any stop whose coords are missing is left out — matching
-// shapematch.StopDistances's own "unknown stop → distance 0" branch.
-func stopByIDFromCoords(
-	timeStops []gtfsdb.StopTime,
-	stopCoords map[string]struct{ lat, lon float64 },
-) map[string]gtfsdb.Stop {
-	out := make(map[string]gtfsdb.Stop, len(stopCoords))
-	for _, st := range timeStops {
-		if _, done := out[st.StopID]; done {
-			continue
 		}
-		coords, ok := stopCoords[st.StopID]
-		if !ok {
-			continue
-		}
-		out[st.StopID] = gtfsdb.Stop{ID: st.StopID, Lat: coords.lat, Lon: coords.lon}
 	}
-	return out
+	return published
 }

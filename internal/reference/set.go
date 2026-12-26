@@ -9,6 +9,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -40,6 +41,7 @@ type Set struct {
 	agencies, routes, trips ordered
 	stops                   []stopKey
 	seenStops               map[string]struct{} // by published ID
+	situations              []situation.Ref
 }
 
 // NewSet returns an empty Set. Use one per request.
@@ -63,6 +65,9 @@ func (s *Set) AddStop(agencyID string, ids ...string) {
 		s.stops = append(s.stops, stopKey{agencyID, id})
 	}
 }
+
+// AddSituations records alerts under the IDs that the response gives them.
+func (s *Set) AddSituations(refs ...situation.Ref) { s.situations = append(s.situations, refs...) }
 
 // Build loads everything added plus what those records name in turn. When a
 // lookup fails it returns what it could build along with the error, so that a
@@ -107,6 +112,7 @@ func (s *Set) Build(ctx context.Context) (*models.ReferencesModel, error) {
 			logging.ForComponent(ctx, "http_server").Warn("leaving out trip reference", "tripID", id, "routeID", t.RouteID)
 		}
 	}
+	refs.Situations = situation.BuildReferences(ctx, s.manager, situation.DedupeRefs(s.situations))
 	return refs, errors.Join(errs...)
 }
 
@@ -157,7 +163,7 @@ func stopModel(agencyID string, stop gtfsdb.Stop, direction string, routeIDs []s
 		ID: utils.FormCombinedID(agencyID, stop.ID), Name: nulls.StringOrEmpty(stop.Name), Lat: stop.Lat, Lon: stop.Lon,
 		Code: nulls.StringOrNonEmpty(stop.Code, stop.ID), Direction: direction,
 		LocationType:       int(nulls.Int64OrDefault(stop.LocationType, 0)),
-		WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
+		WheelchairBoarding: models.WheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
 		RouteIDs:           routeIDs, StaticRouteIDs: routeIDs,
 		TTSStopName: nulls.StringOrEmpty(stop.TtsStopName), Parent: ParentStationID(agencyID, stop),
 	}
@@ -177,6 +183,6 @@ func tripModel(agencyID string, t gtfsdb.Trip) models.Trip {
 		DirectionID:          nulls.DirectionIDString(t.DirectionID),
 		BlockID:              utils.FormBlockID(agencyID, nulls.StringOrEmpty(t.BlockID), t.ID),
 		ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
-		WheelchairAccessible: utils.MapTripWheelchairAccessible(t.WheelchairAccessible),
+		WheelchairAccessible: models.WheelchairAccessible(t.WheelchairAccessible),
 	}
 }

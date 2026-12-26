@@ -24,6 +24,8 @@ import (
 var (
 	// ErrTripNotFound means the agency has no such trip.
 	ErrTripNotFound = errors.New("no such trip")
+	// ErrNotInService means the trip exists, but doesn't run on the day asked for.
+	ErrNotInService = errors.New("trip does not run on this day")
 	// ErrVehicleNotOnTrip means the vehicle asked for isn't running the trip.
 	ErrVehicleNotOnTrip = errors.New("vehicle is not on this trip")
 )
@@ -46,12 +48,13 @@ type Request struct {
 	AgencyID, TripID string // TripID has no agency prefix
 	Location         *time.Location
 	At               time.Time
-	Day              servicedate.Date // optional: found from At if not set
+	Day              servicedate.Date // optional: found from At if not set, or else the trip must run on it
 	VehicleID        string           // optional: the vehicle the client asked for
 }
 
-// Find returns one trip. The error is ErrTripNotFound or ErrVehicleNotOnTrip if
-// there is nothing to return. Any other error means a lookup failed.
+// Find returns one trip. The error is ErrTripNotFound, ErrNotInService or
+// ErrVehicleNotOnTrip if there is nothing to return. Any other error means a
+// lookup failed.
 func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 	queries := ts.manager.GtfsDB.Queries.Memo(ctx)
 	row, err := queries.GetTrip(ctx, r.TripID)
@@ -70,10 +73,14 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 	}
 
 	trip := &Trip{trips: ts, row: row, agencyID: r.AgencyID, location: r.Location, at: r.At, day: r.Day}
-	if trip.day == (servicedate.Date{}) {
+	if r.Day == (servicedate.Date{}) {
 		if trip.day, err = ts.runningDay(ctx, trip, r.VehicleID != ""); err != nil {
 			return nil, err
 		}
+	} else if runs, err := ts.serviceActiveOn(ctx, row.ServiceID, r.Day); err != nil {
+		return nil, err
+	} else if !runs {
+		return nil, ErrNotInService
 	}
 	if r.VehicleID != "" {
 		trip.vehicle = ts.requestedVehicleForTrip(ctx, r.VehicleID, r.AgencyID, row.ID, trip.midnight())

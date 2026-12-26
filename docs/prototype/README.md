@@ -41,7 +41,7 @@ flowchart TB
     trip["tripstatus.Trip"]
     refs["reference.Set"]
     alerts["situation.Set"]
-    shapes["shapematch"]
+    shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
 
     handler --> finder
@@ -51,6 +51,7 @@ flowchart TB
     trips --> trip
     trip --> refs
     trip --> alerts
+    refs --> alerts
     trip --> shapes
     trip --> data
     refs --> data
@@ -64,6 +65,7 @@ flowchart TB
 | [`tripstatus.Trip`](trip.md) | Answers questions about one trip: where is it, how late, what's its timetable | One request |
 | [`reference.Set`](reference-set.md) | Collects what the response names, then loads it | One request |
 | [`situation.Set`](situation-set.md) | Collects service alerts, and keeps their IDs and records in step | One request |
+| [`shapematch.Shape`](shape.md) | The line a trip follows on the map: what is where along it | One request |
 | [`utils.RequestTime`](request-time.md) | A time from the client whose time zone isn't known yet | One request |
 
 Go has no classes. The nearest thing is a struct with methods, which is what each
@@ -83,6 +85,8 @@ sequenceDiagram
     H->>F: ForTrip(query)
     F->>S: Find(request)
     S-->>F: Trip
+    F->>T: Situations
+    F->>R: AddSituations
     F->>T: Schedule
     F->>T: AddScheduleTo(refs)
     T->>R: AddStop, AddTrip
@@ -91,7 +95,6 @@ sequenceDiagram
     T->>R: AddStop, AddTrip
     F->>R: Build
     R-->>F: references
-    F->>T: Situations
     F-->>H: entry and references
 ```
 
@@ -99,7 +102,7 @@ sequenceDiagram
 2. The `Finder` looks up the agency's time zone, then asks `Trips` for the trip.
 3. It asks the `Trip` for each part the client wanted. After each part, the
    `Trip` tells the reference set which stops and trips that part named.
-4. The reference set loads all of those together.
+4. The reference set loads all of those together, with the alerts.
 5. The handler sends the result, or turns the error into a 404 or a 500.
 
 ## Where to find things
@@ -115,10 +118,11 @@ New code, written by hand. This is the part to read:
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
 | [`reference/set.go`](../../internal/reference/set.go) | `reference.Set` |
 | [`situation/set.go`](../../internal/situation/set.go) | `situation.Set` |
+| [`shapematch/shape.go`](../../internal/shapematch/shape.go) | `Shape` |
 | [`utils/request_time.go`](../../internal/utils/request_time.go) | `RequestTime` |
 
-Copied code, about 5,100 lines. Its logic is unchanged from `restapi`, and each
-file says `PROTOTYPE: copied from` at the top. You can skip it on a first read:
+Copied code, about 4,800 lines. Most of its logic is unchanged from `restapi`, and
+each file says `PROTOTYPE: copied from` at the top. You can skip it on a first read:
 
 | File | What it works out |
 | --- | --- |
@@ -129,16 +133,11 @@ file says `PROTOTYPE: copied from` at the top. You can skip it on a first read:
 | `tripstatus/status_stops.go` | The closest stop and the next stop |
 | `tripstatus/schedule.go` | The timetable, and the trips before and after this one |
 | `tripstatus/service_days.go` | Which service day a trip is running on |
-| `shapematch/*.go` | How far along the route's drawn line a stop or bus is |
+| `shapematch/{stops,stop_groups,distances}.go` | How far along the shape each stop is |
 
-`shapematch` has no main type, only four functions:
-
-| Function | In plain English |
-| --- | --- |
-| `StopDistances` | How far along the line is each stop, in metres? |
-| `CumulativeDistances` | How far along the line is each of the line's own points? |
-| `NearestOnSegment` | What is the closest spot to this point on one straight piece of the line? |
-| `WrapLongitude` | Bring a longitude back into the range -180 to 180 |
+Two things in the copied code did change. The geometry moved to
+[`Shape`](shape.md). And the status and schedule now keep the plain ID of each stop
+and trip they name, so nothing has to split a published ID to get it back.
 
 ## What didn't change
 
@@ -149,30 +148,39 @@ file says `PROTOTYPE: copied from` at the top. You can skip it on a first read:
   came from the branch below this one, `prototype-reference-set`. Six other
   endpoints use it, straight from their handlers.
 
+- **Agency IDs with an underscore still don't work in requests.** The handler
+  splits the ID in the URL at its first underscore, so such a request is a 404. The
+  packages behind it handle those IDs correctly.
+
 ## How it was checked
 
-- **Old against new:** 3,457 requests over four test feeds. Every status code
-  matched. 3,410 responses were identical, and the other 47 differed only in the
-  order of `references.stops`.
-- **`restapi` tests:** 1,158 pass and 7 fail. The same 7 fail on
-  `prototype-reference-set`, so this change adds no failures. Six come from
-  open questions about `reference.Set`. The seventh,
-  `TestTripDetailsQueryBudget/long_block`, fails only when run together with
-  other tests, and the cause isn't known.
-- **Not done:** there are no new tests for `tripdetails`, `Trips` or `Trip`, and
-  the race detector wasn't run.
+- **Old against new, first version:** 3,457 `trip-details` requests over four test
+  feeds. Every status code matched. 3,410 responses were identical, and the other
+  47 differed only in the order of `references.stops`.
+- **Before and after the boundary changes:** 3,609 requests to six endpoints, with
+  service alerts added to the feeds. Every response was identical.
+- **`restapi` tests:** six fail because of open questions about
+  [`reference.Set`](reference-set.md#still-to-decide). Two more,
+  `TestTripDetailsQueryBudget/long_block` and
+  `TestTripsForLocationHandler_ScheduledTripsHonorTimeParameter`, fail only when
+  run together with certain other tests. They did so before the boundary changes
+  too, and the cause isn't known.
+- **New tests:** `Shape`, and the underscore and service-day rules in `Finder`.
+  `Trips` and `Trip` have none of their own.
+- **Not done:** the race detector wasn't run.
 
 It isn't ready to merge.
 
 ## Differences from the target
 
-Building it showed four places where the target design is wrong:
+Building it showed five places where the target design is wrong:
 
 | The target says | The prototype needed |
 | --- | --- |
-| `Find` has one "nothing here" error | Two: no such trip, and the vehicle isn't on this trip |
-| Nothing about checking the calendar | `Trip.InService`, for the rule that a wrong service date is a 404 |
+| `Find` has one "nothing here" error | Three: no such trip, not running that day, and the vehicle isn't on this trip |
+| Nothing about checking the calendar | `Find` checks it, for the rule that a wrong service date is a 404 |
 | `Situations` can return an error | It can't fail, so it returns none |
+| Callers attach alerts to the references themselves | `reference.Set` does it, so that no caller can forget |
 | `VehicleID()` takes no context | It will need one, because it has to look things up (not built yet) |
 
 Not built yet:

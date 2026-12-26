@@ -73,7 +73,7 @@ func (api *RestAPI) tripHandler(w http.ResponseWriter, r *http.Request) {
 		// Java reference (BeanFactoryV2.getTrip reads trip.getRouteShortName()).
 		// Clients fall back to the route's shortName in the references block.
 		RouteShortName:       "",
-		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		WheelchairAccessible: models.WheelchairAccessible(trip.WheelchairAccessible),
 	}
 	tripResponse := models.NewTripResponse(
 		tripModel,

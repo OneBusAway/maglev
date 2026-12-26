@@ -17,6 +17,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/reference"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -303,7 +304,7 @@ func (api *RestAPI) queryTimeForStops(ctx context.Context, timeParam string, age
 	}
 
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	location, err := loadAgencyLocation(agencies[0].ID, agencies[0].Timezone)
+	location, err := servicedate.AgencyLocation(agencies[0].ID, agencies[0].Timezone)
 	if err != nil {
 		reqLogger.Warn("failed to load agency timezone for time parameter",
 			"agencyID", agencies[0].ID, "error", err)

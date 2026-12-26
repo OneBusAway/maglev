@@ -14,6 +14,7 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/situation"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -424,17 +425,11 @@ func (api *RestAPI) locationReferences(
 		return nil, err
 	}
 
-	references, err := api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
+	return api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
 		fallbackAgencyID: agencies.fallbackAgencyID,
 		stopAgencies:     agencies.byStopID,
 		stopRouteIDs:     routeIDsByStop,
 	}, acc)
-	if err != nil {
-		return nil, err
-	}
-
-	references.Situations = append(references.Situations, situation.BuildReferences(ctx, api.GtfsManager, acc.situations.Refs())...)
-	return references, nil
 }
 
 // locationReferenceRouteIDs filters routeIds for the searched and nearby stops
@@ -876,7 +871,7 @@ func (api *RestAPI) agenciesForStops(ctx context.Context, stops []gtfsdb.Stop) (
 // agencyLocationOrUTC resolves an agency's timezone, degrading to UTC rather
 // than failing the request over one unparseable timezone string.
 func agencyLocationOrUTC(ctx context.Context, agencyID, timezone string) *time.Location {
-	loc, err := loadAgencyLocation(agencyID, timezone)
+	loc, err := servicedate.AgencyLocation(agencyID, timezone)
 	if err != nil {
 		logging.ForComponent(ctx, "http_server").Warn("failed to load agency timezone, falling back to UTC",
 			"agencyID", agencyID, "error", err)

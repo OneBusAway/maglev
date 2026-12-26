@@ -277,7 +277,7 @@ func (api *RestAPI) resolveAgencyLocation(ctx context.Context, agencyID string) 
 		}
 		return nil, fmt.Errorf("fetch agency %s for timezone resolution: %w", agencyID, err)
 	}
-	agLoc, err := loadAgencyLocation(ag.ID, ag.Timezone)
+	agLoc, err := servicedate.AgencyLocation(ag.ID, ag.Timezone)
 	if err != nil {
 		return nil, fmt.Errorf("load timezone for agency %s: %w", ag.ID, err)
 	}
@@ -1408,7 +1408,7 @@ type arrivalsReferencesInput struct {
 
 // buildArrivalsReferences assembles the references block for a set of arrivals:
 // their trips, the stops those arrivals and trip statuses point at, the routes
-// serving them, and every route's agency.
+// serving them, every route's agency, and the situations in acc.
 func (api *RestAPI) buildArrivalsReferences(ctx context.Context, in arrivalsReferencesInput, acc *arrivalsAccumulator) (*models.ReferencesModel, error) {
 	refs := api.newReferences()
 	if in.primaryAgency != nil {
@@ -1422,6 +1422,7 @@ func (api *RestAPI) buildArrivalsReferences(ctx context.Context, in arrivalsRefe
 	for _, ref := range acc.statusStops {
 		refs.AddStop(ref.agencyID, ref.stopID)
 	}
+	refs.AddSituations(acc.situations.Refs()...)
 	references, err := refs.Build(ctx)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -1462,7 +1463,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
-		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+		tripRef.WheelchairAccessible = models.WheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 }
@@ -1521,7 +1522,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
 			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
-			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
+			WheelchairBoarding: models.WheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
 			StaticRouteIDs:     staticRouteIDs,
 		}
 		for _, agencyID := range agencyIDs {

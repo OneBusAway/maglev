@@ -269,7 +269,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 			BlockID:              utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 			TripHeadsign:         nulls.StringOrEmpty(trip.TripHeadsign),
-			WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+			WheelchairAccessible: models.WheelchairAccessible(trip.WheelchairAccessible),
 		})
 	}
 

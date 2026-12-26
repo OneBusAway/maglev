@@ -20,7 +20,7 @@ on each block, so that work happens once per request.
 | `AgencyID`, `TripID` | Which trip. The trip ID has no agency prefix |
 | `Location` | The agency's time zone |
 | `At` | The moment to see the trip at |
-| `Day` | Optional. The service day. If left out, `Find` works it out |
+| `Day` | Optional. The service day, which the trip must run on. If left out, `Find` works it out |
 | `VehicleID` | Optional. The vehicle the client asked for, with its agency prefix |
 
 ## Public methods
@@ -35,17 +35,15 @@ Finds one trip. In order, it:
 
 1. Loads the trip and its route.
 2. Checks that the route belongs to the agency asked for.
-3. Works out the service day, if the request didn't give one.
+3. Checks that the trip runs on the service day given, or works out the day if none was.
 4. If a vehicle was named, checks that it is running this trip.
 
 | Error | Meaning |
 | --- | --- |
 | `ErrTripNotFound` | The agency has no such trip |
+| `ErrNotInService` | The trip exists, but doesn't run on the day given |
 | `ErrVehicleNotOnTrip` | The trip exists, but the named vehicle isn't running it |
 | Anything else | A lookup failed |
-
-`Find` doesn't check that the trip runs on a day you give it. Ask
-[`Trip.InService`](trip.md#inservicectx) for that.
 
 ## Private methods
 

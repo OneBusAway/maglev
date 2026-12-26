@@ -144,12 +144,12 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 				addMentionedStops(refs, entry.Status, stopTimes)
 			}
 		}
+		refs.AddSituations(situations...)
 		built, buildErr := refs.Build(ctx)
 		if buildErr != nil {
 			api.serverErrorResponse(w, r, buildErr)
 			return
 		}
-		built.Situations = situation.BuildReferences(ctx, api.GtfsManager, situations)
 		references = *built
 	}
 
@@ -976,7 +976,7 @@ func serviceDateMidnight(currentTime time.Time, agencyLocation *time.Location) t
 func agencyLocationsByID(agencies []gtfsdb.Agency) (map[string]*time.Location, error) {
 	locations := make(map[string]*time.Location, len(agencies))
 	for _, agency := range agencies {
-		location, err := loadAgencyLocation(agency.ID, agency.Timezone)
+		location, err := servicedate.AgencyLocation(agency.ID, agency.Timezone)
 		if err != nil {
 			return nil, err
 		}
@@ -1232,7 +1232,7 @@ func (rb *referenceBuilder) createTrip(trip gtfsdb.Trip) models.Trip {
 		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
 		PeakOffPeak:          0,
 		TimeZone:             "",
-		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		WheelchairAccessible: models.WheelchairAccessible(trip.WheelchairAccessible),
 	}
 }
 
