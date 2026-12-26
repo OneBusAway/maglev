@@ -33,7 +33,11 @@ func (api *RestAPI) agenciesWithCoverageHandler(w http.ResponseWriter, r *http.R
 	offset, limit := utils.ParsePaginationParams(r)
 	agencies, limitExceeded := utils.PaginateSlice(agencies, offset, limit)
 
-	boundsMap := api.GtfsManager.GetRegionBounds()
+	boundsMap, err := api.GtfsManager.GetRegionBounds(ctx)
+	if err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	// Important to use an empty slice rather than nil so that empty json responses don't return nil.
 	agenciesWithCoverage := make([]models.AgencyCoverage, 0)
 	for _, a := range agencies {

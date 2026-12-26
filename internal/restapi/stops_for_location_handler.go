@@ -59,7 +59,11 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	if query != "" {
 		outOfRangeLoc = gtfs.CodeQueryLocation(loc)
 	}
-	outOfRange := api.GtfsManager.CheckIfOutOfBounds(outOfRangeLoc)
+	outOfRange, err := api.GtfsManager.CheckIfOutOfBounds(ctx, outOfRangeLoc)
+	if err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 
 	var stops []gtfsdb.Stop
 	var limitExceeded bool
