@@ -25,7 +25,7 @@ func TestFrequencyRowTheTableCannotStoreIsReported(t *testing.T) {
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,06:00:00,06:00:00,st1,1\nt1,06:20:00,06:20:00,st2,2\n",
 		"frequencies.txt": "trip_id,start_time,end_time,headway_secs\n" +
 			"t1,06:00:00,09:00:00,600\n" +
-			"t1,10:00:00,12:00:00,0\n",
+			"t1,10:00:00,09:00:00,600\n",
 	}
 
 	feed := zipFiles(t, files)
@@ -51,7 +51,7 @@ func TestFrequencyRowTheTableCannotStoreIsReported(t *testing.T) {
 	if !strings.Contains(out, "frequencies_skipped") {
 		t.Fatalf("the import did not log that a frequency row was skipped; logs:\n%s", out)
 	}
-	if !strings.Contains(out, "headway_secs must be positive") {
+	if !strings.Contains(out, "start_time must be before end_time") {
 		t.Fatalf("the skip was not explained; logs:\n%s", out)
 	}
 	if !strings.Contains(out, `"trip_id":"t1"`) {
@@ -76,7 +76,7 @@ func TestFrequencySkipSummaryIsVisibleAtDefaultLevel(t *testing.T) {
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,06:00:00,06:00:00,st1,1\nt1,06:20:00,06:20:00,st2,2\n",
 		"frequencies.txt": "trip_id,start_time,end_time,headway_secs\n" +
 			"t1,06:00:00,09:00:00,600\n" +
-			"t1,10:00:00,12:00:00,0\n",
+			"t1,10:00:00,09:00:00,600\n",
 	}
 
 	feed := zipFiles(t, files)

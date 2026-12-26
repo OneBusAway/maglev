@@ -39,13 +39,14 @@ func newVehiclePositionsFeed(positions internalgtfs.AgencyVehiclePositions) *gtf
 
 func exportVehiclePosition(vehicle gtfs.Vehicle) *gtfsrt.VehiclePosition {
 	position := &gtfsrt.VehiclePosition{
-		Vehicle:             exportVehicleDescriptor(*vehicle.ID),
-		Position:            exportPosition(vehicle.Position),
-		CurrentStopSequence: vehicle.CurrentStopSequence,
-		StopId:              vehicle.StopID,
-		CurrentStatus:       vehicle.CurrentStatus,
-		OccupancyStatus:     vehicle.OccupancyStatus,
-		OccupancyPercentage: vehicle.OccupancyPercentage,
+		Vehicle:              exportVehicleDescriptor(*vehicle.ID),
+		Position:             exportPosition(vehicle.Position),
+		CurrentStopSequence:  vehicle.CurrentStopSequence,
+		StopId:               vehicle.StopID,
+		CurrentStatus:        vehicle.CurrentStatus,
+		OccupancyStatus:      vehicle.OccupancyStatus,
+		OccupancyPercentage:  vehicle.OccupancyPercentage,
+		MultiCarriageDetails: vehicle.MultiCarriageDetails,
 	}
 	if vehicle.Trip != nil {
 		position.Trip = exportTripDescriptor(vehicle.Trip.ID)
