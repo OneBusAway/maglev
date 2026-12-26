@@ -279,7 +279,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 			api.dbErrorResponse(w, r, err)
 			return
 		}
-		if vehicle == nil {
+		if vehicle == nil || api.vehicleTripExpired(ctx, vehicle, serviceDate, currentTime) {
 			api.sendNotFound(w, r)
 			return
 		}

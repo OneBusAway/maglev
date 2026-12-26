@@ -147,7 +147,8 @@ func (api *RestAPI) BuildTripStatus(
 }
 
 // buildTripStatusForVehicle builds status from the caller's vehicle selection
-// after any record checks. A nil vehicle means the lookup found no vehicle.
+// after any record checks. A nil vehicle means the lookup found no vehicle. A
+// vehicle outside the trip window is treated the same way.
 func (api *RestAPI) buildTripStatusForVehicle(
 	ctx context.Context,
 	agencyID, tripID string,
@@ -156,6 +157,9 @@ func (api *RestAPI) buildTripStatusForVehicle(
 	currentTime time.Time,
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*models.TripStatus, *tripStatusExtras, error) {
+	if vehicle != nil && api.vehicleTripExpired(ctx, vehicle, serviceDate, currentTime) {
+		vehicle = nil
+	}
 	prepared := api.prepareTripStatus(ctx, tripStatusInput{
 		agencyID: agencyID, tripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
 	}, freqMap)
