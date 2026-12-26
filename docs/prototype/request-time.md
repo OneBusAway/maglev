@@ -13,7 +13,7 @@ A client can send a time in two ways:
 
 The handler has to reject bad input before any lookup. So it reads the time into a
 `RequestTime`, which holds what the client wrote, and the
-[`Finder`](finder.md) turns it into a real time once it knows the zone.
+[`Assembler`](assembler.md) turns it into a real time once it knows the zone.
 
 Before this, the handler read its parameters twice: once to check them, and again
 after it had looked up the zone.

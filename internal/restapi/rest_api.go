@@ -10,7 +10,7 @@ import (
 
 type RestAPI struct {
 	*app.Application
-	TripDetails *tripdetails.Finder
+	TripDetails *tripdetails.Assembler
 	rateLimiter *RateLimitMiddleware
 }
 
@@ -18,7 +18,7 @@ type RestAPI struct {
 func NewRestAPI(app *app.Application) *RestAPI {
 	return &RestAPI{
 		Application: app,
-		TripDetails: tripdetails.NewFinder(app.GtfsManager, app.DirectionCalculator, app.Clock),
+		TripDetails: tripdetails.NewAssembler(app.GtfsManager, app.DirectionCalculator, app.Clock),
 		rateLimiter: NewRateLimitMiddleware(app.Config.RateLimit, time.Second, app.Config.ExemptApiKeys, app.Clock),
 	}
 }

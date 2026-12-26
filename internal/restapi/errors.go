@@ -84,7 +84,7 @@ func (api *RestAPI) dbErrorResponse(w http.ResponseWriter, r *http.Request, err 
 	api.serverErrorResponse(w, r, err)
 }
 
-// lookupErrorResponse turns an error from a Finder into a response: a 404 if
+// lookupErrorResponse turns an error from tripdetails into a response: a 404 if
 // there is nothing to return, or else what serverErrorResponse sends.
 func (api *RestAPI) lookupErrorResponse(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, tripdetails.ErrNotFound) {

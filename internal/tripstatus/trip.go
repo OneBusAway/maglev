@@ -16,13 +16,12 @@ import (
 // Trip is one trip, on one service day, seen at one moment. Asking a question
 // again returns the same value, so don't modify what it returns.
 type Trip struct {
-	trips    *Trips
-	row      gtfsdb.Trip
-	agencyID string
-	location *time.Location
-	at       time.Time
-	day      servicedate.Date
-	vehicle  *gogtfs.Vehicle // the one the client asked for, or nil
+	trips   *Trips
+	row     gtfsdb.Trip
+	agency  Agency
+	at      time.Time
+	day     servicedate.Date
+	vehicle *gogtfs.Vehicle // the one the client asked for, or nil
 
 	status      answer[*namedStatus]
 	schedule    answer[*namedSchedule]
@@ -49,14 +48,14 @@ func (a *answer[T]) get(find func() (T, error)) (T, error) {
 func (t *Trip) ID() string { return t.row.ID }
 
 // PublishedID is the trip's ID as the API writes it.
-func (t *Trip) PublishedID() string { return utils.FormCombinedID(t.agencyID, t.row.ID) }
+func (t *Trip) PublishedID() string { return utils.FormCombinedID(t.agency.id, t.row.ID) }
 
 // ServiceStart is when the trip's service day starts: noon minus 12 hours,
 // which isn't midnight on days when the clocks change.
-func (t *Trip) ServiceStart() time.Time { return t.day.Start(t.location) }
+func (t *Trip) ServiceStart() time.Time { return t.day.Start(t.agency.location) }
 
 // midnight is what most of the copied code takes as a service date.
-func (t *Trip) midnight() time.Time { return t.day.Midnight(t.location) }
+func (t *Trip) midnight() time.Time { return t.day.Midnight(t.agency.location) }
 
 // ScheduledNow reports whether the timetable has the trip running at this
 // moment. It ignores live data.
@@ -89,7 +88,7 @@ func (t *Trip) namedStatus(ctx context.Context) (*namedStatus, error) {
 			vehicle = t.trips.vehicles.vehicleForTrip(ctx, t.row.ID, t.midnight())
 		}
 		byTrip := map[string][]gtfsdb.Frequency{t.row.ID: frequencies}
-		status, err := t.trips.statuses.buildTripStatusForVehicle(ctx, t.agencyID, t.row.ID, vehicle, t.midnight(), t.at, byTrip)
+		status, err := t.trips.statuses.buildTripStatusForVehicle(ctx, t.agency.id, t.row.ID, vehicle, t.midnight(), t.at, byTrip)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +109,7 @@ func (t *Trip) Schedule(ctx context.Context) (*models.Schedule, error) {
 
 func (t *Trip) namedSchedule(ctx context.Context) (*namedSchedule, error) {
 	return t.schedule.get(func() (*namedSchedule, error) {
-		return t.trips.timetable.buildTripSchedule(ctx, t.agencyID, t.midnight(), &t.row, t.location, t.at)
+		return t.trips.timetable.buildTripSchedule(ctx, t.agency.id, t.midnight(), &t.row, t.agency.location, t.at)
 	})
 }
 
@@ -135,7 +134,7 @@ func (t *Trip) frequencyRows(ctx context.Context) ([]gtfsdb.Frequency, error) {
 // loaded all it needs, and alerts are in memory.
 func (t *Trip) Situations(context.Context) situation.Alerts {
 	alerts, _ := t.situations.get(func() (situation.Alerts, error) {
-		return situation.ForTrip(t.trips.manager, t.row.ID, t.row.RouteID, t.agencyID), nil
+		return situation.ForTrip(t.trips.manager, t.row.ID, t.row.RouteID, t.agency.id), nil
 	})
 	return alerts
 }
@@ -147,7 +146,7 @@ func (t *Trip) AddStatusTo(ctx context.Context, refs *reference.Collector) error
 	if err != nil {
 		return err
 	}
-	refs.AddStop(t.agencyID, status.closestStopID, status.nextStopID)
+	refs.AddStop(t.agency.id, status.closestStopID, status.nextStopID)
 	refs.AddTrip(status.activeTripID)
 	return nil
 }
@@ -158,7 +157,7 @@ func (t *Trip) AddScheduleTo(ctx context.Context, refs *reference.Collector) err
 	if err != nil {
 		return err
 	}
-	refs.AddStop(t.agencyID, schedule.stopIDs...)
+	refs.AddStop(t.agency.id, schedule.stopIDs...)
 	refs.AddTrip(schedule.nextTripID, schedule.previousTripID)
 	return nil
 }

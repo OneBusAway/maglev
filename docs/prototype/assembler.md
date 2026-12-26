@@ -1,15 +1,16 @@
-# `tripdetails.Finder`
+# `tripdetails.Assembler`
 
 **Answers:** what does the API say about this trip?
 
 Code: [`internal/tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go)
 · [Back to overview](README.md)
 
-The `Finder` puts the answer together. It doesn't work out where a bus is; it asks
-a [`Trip`](trip.md) for that. It decides which parts to include, what counts as
-"not found", and which references go with the answer.
+The `Assembler` puts the answer together. It doesn't find the trip or work out where
+a bus is; it asks [`Trips`](trips.md) and [`Trip`](trip.md) for that. It decides
+which parts to include, what counts as "not found", and which references go with the
+answer.
 
-There is one `Finder` for the whole server, created in `NewRestAPI`. It remembers
+There is one `Assembler` for the whole server, created in `NewRestAPI`. It remembers
 nothing between calls, so many requests can use it at once.
 
 ## What you give it
@@ -28,9 +29,9 @@ nothing between calls, so many requests can use it at once.
 
 ## Public methods
 
-### `NewFinder(manager, directions, clock)`
+### `NewAssembler(manager, directions, clock)`
 
-Creates a `Finder`. It needs the transit data, the calculator that says which way
+Creates an `Assembler`. It needs the transit data, the calculator that says which way
 a stop faces, and a clock. Tests can pass a fake clock.
 
 ### `ForTrip(ctx, query)`
@@ -44,23 +45,17 @@ Returns the finished entry for one trip, and the references for what it names.
 
 ## Private methods
 
-### `find(ctx, query)`
+### `trip(ctx, query)`
 
-Finds the trip. It turns the client's times into real times, now that the
-agency's time zone is known, then calls [`Trips.Find`](trips.md#findctx-request).
+Gets the trip from `tripstatus`. It asks [`Trips.Agency`](trips.md#agencyctx-id) for
+the agency, turns the client's times into real times in its time zone, then calls
+[`Trips.Find`](trips.md#findctx-request).
 
-It returns `ErrNotFound` when:
+### `notFoundOr(err)`
 
-- the trip doesn't exist, or belongs to another agency
-- the client named a vehicle that isn't on the trip
-- the client named a service date the trip doesn't run on
-
-`Trips.Find` applies all three rules. This method only turns its errors into
-`ErrNotFound`.
-
-### `location(ctx, agencyID)`
-
-Looks up the agency's time zone. An unknown agency is `ErrNotFound`.
+Turns the four errors that mean "nothing here" into `ErrNotFound`: no such agency, no
+such trip, not running that day, and the vehicle isn't on the trip. `tripstatus`
+applies those rules. Any other error is passed on unchanged.
 
 ### `tripEntry(ctx, trip, include, refs)`
 

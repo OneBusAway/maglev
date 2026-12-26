@@ -1,7 +1,8 @@
 // Package tripstatus answers: where is this bus, and how late is it?
 //
-// Start with Trips.Find, which returns a Trip. Ask the Trip questions in any
-// order. It works out each answer when first asked, and remembers it.
+// Start with Trips.Agency, then Trips.Find, which returns a Trip. Ask the Trip
+// questions in any order. It works out each answer when first asked, and remembers
+// it.
 //
 // PROTOTYPE. This file and trip.go are the package's public side, and all that a
 // caller needs to read. The other files are copied from internal/restapi with
@@ -22,6 +23,8 @@ import (
 )
 
 var (
+	// ErrAgencyNotFound means there is no such agency.
+	ErrAgencyNotFound = errors.New("no such agency")
 	// ErrTripNotFound means the agency has no such trip.
 	ErrTripNotFound = errors.New("no such trip")
 	// ErrNotInService means the trip exists, but doesn't run on the day asked for.
@@ -61,13 +64,40 @@ func NewTrips(manager *gtfs.Manager, clock clock.Clock) *Trips {
 	}
 }
 
+// Agency is an agency's ID with its time zone. Only Trips.Agency makes one, so the
+// two always match.
+type Agency struct {
+	id       string
+	location *time.Location
+}
+
+// Location is the time zone that the agency's service days and stop times are in.
+func (a Agency) Location() *time.Location { return a.location }
+
+// Agency looks up an agency. The error is ErrAgencyNotFound if there is no such
+// agency. Any other error means the lookup failed.
+func (ts *Trips) Agency(ctx context.Context, id string) (Agency, error) {
+	row, err := ts.manager.GtfsDB.Queries.GetAgency(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Agency{}, ErrAgencyNotFound
+	}
+	if err != nil {
+		return Agency{}, err
+	}
+	location, err := servicedate.AgencyLocation(id, row.Timezone)
+	if err != nil {
+		return Agency{}, err
+	}
+	return Agency{id: id, location: location}, nil
+}
+
 // Request says which trip to find, and the moment to see it at.
 type Request struct {
-	AgencyID, TripID string // TripID has no agency prefix
-	Location         *time.Location
-	At               time.Time
-	Day              servicedate.Date // optional: found from At if not set, or else the trip must run on it
-	VehicleID        string           // optional: the vehicle the client asked for
+	Agency    Agency // from Trips.Agency
+	TripID    string // no agency prefix
+	At        time.Time
+	Day       servicedate.Date // optional: found from At if not set, or else the trip must run on it
+	VehicleID string           // optional: the vehicle the client asked for
 }
 
 // Find returns one trip. The error is ErrTripNotFound, ErrNotInService or
@@ -86,11 +116,11 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 	if err != nil {
 		return nil, fmt.Errorf("route %q of trip %q: %w", row.RouteID, row.ID, err)
 	}
-	if route.AgencyID != r.AgencyID {
+	if route.AgencyID != r.Agency.id {
 		return nil, ErrTripNotFound
 	}
 
-	trip := &Trip{trips: ts, row: row, agencyID: r.AgencyID, location: r.Location, at: r.At, day: r.Day}
+	trip := &Trip{trips: ts, row: row, agency: r.Agency, at: r.At, day: r.Day}
 	if r.Day == (servicedate.Date{}) {
 		if trip.day, err = ts.runningDay(ctx, trip, r.VehicleID != ""); err != nil {
 			return nil, err
@@ -101,7 +131,7 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 		return nil, ErrNotInService
 	}
 	if r.VehicleID != "" {
-		trip.vehicle = ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, r.AgencyID, row.ID, trip.midnight())
+		trip.vehicle = ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, r.Agency.id, row.ID, trip.midnight())
 		if trip.vehicle == nil {
 			return nil, ErrVehicleNotOnTrip
 		}
@@ -113,7 +143,7 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 // that can be yesterday. When the client named a vehicle, the vehicle decides.
 func (ts *Trips) runningDay(ctx context.Context, trip *Trip, vehicleNamed bool) (servicedate.Date, error) {
 	if vehicleNamed {
-		return ts.vehicles.tripUpdateVehicleServiceDate(ctx, trip.row.ID, trip.at, trip.location), nil
+		return ts.vehicles.tripUpdateVehicleServiceDate(ctx, trip.row.ID, trip.at, trip.agency.location), nil
 	}
-	return ts.days.runningServiceDateForTrip(ctx, trip.row, trip.at, trip.location)
+	return ts.days.runningServiceDateForTrip(ctx, trip.row, trip.at, trip.agency.location)
 }

@@ -10,7 +10,6 @@ package tripdetails
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 
@@ -28,16 +27,20 @@ import (
 // ErrNotFound means there is no such trip, or it isn't running as asked.
 var ErrNotFound = errors.New("no such trip")
 
-// Finder answers questions about trips. There is one for the whole server. It
-// keeps nothing between calls, so many requests can use it at once.
-type Finder struct {
+// Assembler puts together everything the API says about a trip: the entry, and the
+// references for what it names. It decides what to leave out. Package tripstatus
+// finds the trip and works out the answers.
+//
+// There is one for the whole server. It keeps nothing between calls, so many
+// requests can use it at once.
+type Assembler struct {
 	manager    *gtfs.Manager
 	directions *gtfs.AdvancedDirectionCalculator
 	clock      clock.Clock
 }
 
-func NewFinder(manager *gtfs.Manager, directions *gtfs.AdvancedDirectionCalculator, clock clock.Clock) *Finder {
-	return &Finder{manager: manager, directions: directions, clock: clock}
+func NewAssembler(manager *gtfs.Manager, directions *gtfs.AdvancedDirectionCalculator, clock clock.Clock) *Assembler {
+	return &Assembler{manager: manager, directions: directions, clock: clock}
 }
 
 // Include says which optional parts the client asked for.
@@ -55,14 +58,14 @@ type TripQuery struct {
 
 // ForTrip returns one trip, and the references for everything it names. The
 // references are never nil without an error.
-func (f *Finder) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails, *models.ReferencesModel, error) {
+func (a *Assembler) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails, *models.ReferencesModel, error) {
 	ctx = gtfsdb.WithReadMemo(ctx)
-	trip, err := f.find(ctx, q)
+	trip, err := a.trip(ctx, q)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	refs := reference.NewCollector(f.manager, f.directions)
+	refs := reference.NewCollector(a.manager, a.directions)
 	refs.AddAgency(q.AgencyID)
 	refs.AddSituations(trip.Situations(ctx)...)
 	if q.Include.Trip {
@@ -83,36 +86,35 @@ func (f *Finder) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails,
 	return entry, references, nil
 }
 
-func (f *Finder) find(ctx context.Context, q TripQuery) (*tripstatus.Trip, error) {
-	location, err := f.location(ctx, q.AgencyID)
+// trip gets the trip that q asks about.
+func (a *Assembler) trip(ctx context.Context, q TripQuery) (*tripstatus.Trip, error) {
+	trips := tripstatus.NewTrips(a.manager, a.clock)
+	agency, err := trips.Agency(ctx, q.AgencyID)
 	if err != nil {
-		return nil, err
+		return nil, notFoundOr(err)
 	}
+	location := agency.Location()
 	request := tripstatus.Request{
-		AgencyID: q.AgencyID, TripID: q.TripID, VehicleID: q.VehicleID,
-		Location: location, At: q.Time.In(location, f.clock.Now()),
+		Agency: agency, TripID: q.TripID, VehicleID: q.VehicleID, At: q.Time.In(location, a.clock.Now()),
 	}
 	if q.ServiceDate.IsSet() {
 		request.Day = servicedate.FromInstant(q.ServiceDate.In(location, time.Time{}), location)
 	}
-
-	trip, err := tripstatus.NewTrips(f.manager, f.clock).Find(ctx, request)
-	if errors.Is(err, tripstatus.ErrTripNotFound) || errors.Is(err, tripstatus.ErrNotInService) ||
-		errors.Is(err, tripstatus.ErrVehicleNotOnTrip) {
-		return nil, ErrNotFound
-	}
-	return trip, err
+	trip, err := trips.Find(ctx, request)
+	return trip, notFoundOr(err)
 }
 
-func (f *Finder) location(ctx context.Context, agencyID string) (*time.Location, error) {
-	agency, err := f.manager.GtfsDB.Queries.GetAgency(ctx, agencyID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+// notFoundOr returns ErrNotFound if err means there is nothing to return, or else
+// err itself, which means a lookup failed.
+func notFoundOr(err error) error {
+	for _, nothing := range []error{
+		tripstatus.ErrAgencyNotFound, tripstatus.ErrTripNotFound, tripstatus.ErrNotInService, tripstatus.ErrVehicleNotOnTrip,
+	} {
+		if errors.Is(err, nothing) {
+			return ErrNotFound
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return servicedate.AgencyLocation(agencyID, agency.Timezone)
+	return err
 }
 
 // tripEntry fills in one entry, and adds what it names to refs.

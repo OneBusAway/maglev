@@ -36,7 +36,7 @@ An arrow means "uses".
 ```mermaid
 flowchart TB
     handler["tripDetailsHandler"]
-    finder["tripdetails.Finder"]
+    assembler["tripdetails.Assembler"]
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
     refs["reference.Collector"]
@@ -44,10 +44,10 @@ flowchart TB
     shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
 
-    handler --> finder
-    finder --> trips
-    finder --> trip
-    finder --> refs
+    handler --> assembler
+    assembler --> trips
+    assembler --> trip
+    assembler --> refs
     trips --> trip
     trip --> refs
     trip --> alerts
@@ -60,7 +60,7 @@ flowchart TB
 
 | Type | Its job | Lives for |
 | --- | --- | --- |
-| [`tripdetails.Finder`](finder.md) | Puts together the whole answer about a trip | The whole server |
+| [`tripdetails.Assembler`](assembler.md) | Puts together the whole answer about a trip | The whole server |
 | [`tripstatus.Trips`](trips.md) | Finds a trip, and decides which service day it is on | One request |
 | [`tripstatus.Trip`](trip.md) | Answers questions about one trip: where is it, how late, what's its timetable | One request |
 | [`reference.Collector`](reference-collector.md) | Collects what the response names, then loads it | One request |
@@ -77,29 +77,31 @@ packages; a lowercase name is private to its package.
 ```mermaid
 sequenceDiagram
     participant H as Handler
-    participant F as Finder
+    participant A as Assembler
     participant S as Trips
     participant T as Trip
     participant R as reference.Collector
 
-    H->>F: ForTrip(query)
-    F->>S: Find(request)
-    S-->>F: Trip
-    F->>T: Situations
-    F->>R: AddSituations
-    F->>T: Schedule
-    F->>T: AddScheduleTo(refs)
+    H->>A: ForTrip(query)
+    A->>S: Agency(id)
+    S-->>A: Agency, with its time zone
+    A->>S: Find(request)
+    S-->>A: Trip
+    A->>T: Situations
+    A->>R: AddSituations
+    A->>T: Schedule
+    A->>T: AddScheduleTo(refs)
     T->>R: AddStop, AddTrip
-    F->>T: Status
-    F->>T: AddStatusTo(refs)
+    A->>T: Status
+    A->>T: AddStatusTo(refs)
     T->>R: AddStop, AddTrip
-    F->>R: Build
-    R-->>F: references
-    F-->>H: entry and references
+    A->>R: Build
+    R-->>A: references
+    A-->>H: entry and references
 ```
 
 1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
-2. The `Finder` looks up the agency's time zone, then asks `Trips` for the trip.
+2. The `Assembler` asks `Trips` for the agency and its time zone, then for the trip.
 3. It asks the `Trip` for each part the client wanted. After each part, the
    `Trip` tells the reference collector which stops and trips that part named.
 4. The reference collector loads all of those together, with the alerts.
@@ -113,7 +115,7 @@ New code, written by hand. This is the part to read:
 | --- | --- |
 | [`restapi/trip_details_handler.go`](../../internal/restapi/trip_details_handler.go) | `tripDetailsHandler` and `parseTripDetails` |
 | [`restapi/errors.go`](../../internal/restapi/errors.go) | `lookupErrorResponse`: "not found" becomes a 404, and anything else goes to the existing server-error response |
-| [`tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go) | `Finder` |
+| [`tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go) | `Assembler` |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
 | [`reference/collector.go`](../../internal/reference/collector.go) | `reference.Collector` |
@@ -167,7 +169,7 @@ flowchart TB
 - **The originals are still in `restapi`.** Other endpoints use them, so the
   logic exists twice for now. A fix to one copy has to be made in the other. The
   originals can go once every endpoint has moved.
-- **Only `trip-details` uses `Finder`, `Trips` and `Trip`.** `reference.Collector`
+- **Only `trip-details` uses `Assembler`, `Trips` and `Trip`.** `reference.Collector`
   came from the branch below this one, `prototype-reference-set`. Six other
   endpoints use it, straight from their handlers.
 
@@ -184,13 +186,14 @@ flowchart TB
   service alerts added to the feeds. Every response was identical.
 - **Before and after splitting up `Trips`:** 1,600 `trip-details` requests, half with
   live vehicles and trip updates added. Every response and query count was identical.
+  The same requests were identical again after `Finder` became `Assembler`.
 - **`restapi` tests:** six fail because of open questions about
   [`reference.Collector`](reference-collector.md#still-to-decide). Two more,
   `TestTripDetailsQueryBudget/long_block` and
   `TestTripsForLocationHandler_ScheduledTripsHonorTimeParameter`, fail only when
   run together with certain other tests. They did so before the boundary changes
   too, and the cause isn't known.
-- **New tests:** `Shape`, and the underscore and service-day rules in `Finder`.
+- **New tests:** `Shape`, and the underscore and service-day rules in `Assembler`.
   `Trips` and `Trip` have none of their own.
   The request tests in `restapi` cover them for now. Unit tests come once the
   structure settles.
@@ -201,12 +204,12 @@ It isn't ready to merge.
 
 ## Compared with the target
 
-The target design now matches what is built here. Its design review lists
+The target design matches what is built here. Its design review lists
 [what the prototype changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-the-prototype-changed).
 
 Not built yet:
 
-- On `Finder`: `ForVehicle`, `ForRoute`, `ForLocation`.
+- On `Assembler`: `ForVehicle`, `ForRoute`, `ForLocation`.
 - On `Trips` and `Trip`: `OnRoute`, `InBounds`, `LocateVehicle`, `AtStop`,
   `Canceled`, `VehicleID`.
 - Loading many trips at once, which the list endpoints need. This is the riskiest

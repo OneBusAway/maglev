@@ -17,8 +17,8 @@ on each block, so that work happens once per request.
 
 | Field | Meaning |
 | --- | --- |
-| `AgencyID`, `TripID` | Which trip. The trip ID has no agency prefix |
-| `Location` | The agency's time zone |
+| `Agency` | The agency, from [`Agency`](#agencyctx-id) |
+| `TripID` | Which trip, with no agency prefix |
 | `At` | The moment to see the trip at |
 | `Day` | Optional. The service day, which the trip must run on. If left out, `Find` works it out |
 | `VehicleID` | Optional. The vehicle the client asked for, with its agency prefix |
@@ -29,6 +29,14 @@ on each block, so that work happens once per request.
 
 Creates a `Trips` for one request, and connects the private objects
 that answer each part of the question.
+
+### `Agency(ctx, id)`
+
+Looks up an agency, and returns its ID and time zone as one `Agency` value. Nothing
+else makes one, so an agency can't be paired with another's time zone. Its
+`Location()` is the zone to read the client's times in.
+
+The error is `ErrAgencyNotFound` if there is no such agency.
 
 ### `Find(ctx, request)`
 
