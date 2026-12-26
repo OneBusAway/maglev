@@ -251,16 +251,15 @@ It isn't ready to merge.
 
 ## Compared with the target
 
-The target design still has the earlier shape, with an `Assembler` and no `Run`. It
-needs updating. Its design review lists
-[what the prototype changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-the-prototype-changed).
+The target design matches what is built here. Its design review lists
+[what the prototype changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-the-prototype-changed)
+and [what a closer look changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-a-closer-look-changed).
 
 Needed by later endpoints, and not part of this one:
 
-- `sendList`, which is `sendEntry` for a list. It merges the mentions of every entry.
-- On `Trips`: `OnRoute`, `InBounds`, `LocateVehicle`.
-- On `Run`: `AtStop` and `Canceled`, which arrivals need, and `ActiveTrip`, which
-  `trips-for-route` needs.
+- `sendList`, which is `sendEntry` for a list.
+- On `Trips`: `DescribeVehicle`, `DescribeRoute` and `DescribeLocation`.
+- On `Run`: `AtStop`, `Canceled` and `VehicleID`, which arrivals need.
 - Sharing one `Run` between the trips of a block, so a list works each bus out once.
 - Loading many trips at once, which the list endpoints need. This is the riskiest
   part of the design and nothing here tests it.
