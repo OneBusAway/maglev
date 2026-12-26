@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -557,6 +558,37 @@ func TestArrivalAndDepartureForStopHandlerWithMalformedTripID(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, model.Code)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestArrivalAndDepartureForStopHandlerValidatesTripID(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	agency := mustGetAgencies(t, api)[0]
+	stop := mustGetStop(t, api)
+	stopID := utils.FormCombinedID(agency.ID, stop.ID)
+	serviceDate := time.Now().UnixMilli()
+
+	tests := []struct {
+		name   string
+		tripID string
+	}{
+		{"control character", utils.FormCombinedID(agency.ID, "bad%09trip")},
+		{"exceeds max length", utils.FormCombinedID(agency.ID, strings.Repeat("a", 101))},
+		{"invalid UTF-8", utils.FormCombinedID(agency.ID, "%FF")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+				stopID, tt.tripID, serviceDate)
+			resp, model := callAPIHandler[strictValidationResponse](t, api, endpoint)
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.Equal(t, http.StatusBadRequest, model.Code)
+			assert.NotEmpty(t, model.Data.FieldErrors["tripId"])
+		})
+	}
 }
 
 func TestArrivalAndDepartureForStopHandlerWithMalformedStopID(t *testing.T) {
