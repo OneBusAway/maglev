@@ -239,7 +239,7 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 	{
 		linkedTripIDs := scheduleLinkedTripIDs(schedule)
 		if len(linkedTripIDs) > 0 {
-			linkedTrips, err := api.buildReferencedTrips(ctx, agencyID, linkedTripIDs)
+			linkedTrips, err := api.buildReferencedTrips(ctx, linkedTripIDs)
 			if err != nil {
 				return nil, err
 			}
