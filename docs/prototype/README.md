@@ -39,6 +39,7 @@ flowchart TB
     send["sendEntry"]
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
+    run["tripstatus.Run"]
     refs["reference.Builder"]
     mentions["reference.Mentions"]
     alerts["situation.Alerts"]
@@ -49,12 +50,16 @@ flowchart TB
     handler --> send
     send --> refs
     trips --> trip
-    trip --> mentions
+    trips --> run
+    trips --> mentions
+    run --> trip
     refs --> mentions
     trip --> alerts
     refs --> alerts
     trip --> shapes
+    run --> shapes
     trip --> data
+    run --> data
     refs --> data
     alerts --> data
 ```
@@ -62,7 +67,8 @@ flowchart TB
 | Type | Its job | Lives for |
 | --- | --- | --- |
 | [`tripstatus.Trips`](trips.md) | Answers the handler: finds the trip asked about, and returns its description | One request |
-| [`tripstatus.Trip`](trip.md) | Works out the description, inside `tripstatus`: where it is, how late, its timetable and its alerts | One request |
+| [`tripstatus.Trip`](trip.md) | What the timetable says about one trip on one day: its stops, times, frequency and alerts | One request |
+| [`tripstatus.Run`](run.md) | One bus working through its block: where it is, how late, and which trip it is on now | One request |
 | [`reference.Mentions`](references.md#mentions) | Records what a response mentions | One request |
 | [`reference.Builder`](references.md#builder) | Loads the details of everything mentioned | The whole server |
 | [`situation.Alerts`](situation-alerts.md) | A list of service alerts, each with the ID it is published under | One request |
@@ -92,8 +98,8 @@ sequenceDiagram
 
 1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
 2. It asks `Trips` to describe the trip. `Trips` looks up the agency's time zone, reads
-   the client's times in it, works out the service day, and finds the trip. The answer
-   is a finished entry, with a list of everything that the entry mentions.
+   the client's times in it, works out the service day, and finds the trip and its
+   bus. The answer is a finished entry, with a list of everything that the entry mentions.
 3. An error becomes a 404 or a 500.
 4. Otherwise the handler passes the answer to `sendEntry`. If the client wants
    references, that builds them from the mentions. Then it sends the response.
@@ -114,6 +120,7 @@ New code, written by hand. This is the part to read:
 | [`restapi/`](../../internal/restapi) | `sendEntry`: builds the references and sends the response |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
+| `tripstatus/run.go` | `Run` |
 | [`reference/`](../../internal/reference) | `reference.Mentions` and `reference.Builder.Build` |
 | [`situation/alerts.go`](../../internal/situation/alerts.go) | `situation.Alerts` |
 | [`shapematch/shape.go`](../../internal/shapematch/shape.go) | `Shape` |
@@ -144,10 +151,14 @@ connects them:
 
 ```mermaid
 flowchart TB
-    trips["Trips and Trip"] --> days["serviceDays"]
+    trips["Trips"] --> days["serviceDays"]
     trips --> vehicles
-    trips --> statuses["statusBuilder"]
-    trips --> timetable
+    trips --> trip["Trip"]
+    trips --> run["Run"]
+    trip --> days
+    trip --> timetable
+    run --> vehicles
+    run --> statuses["statusBuilder"]
     vehicles --> updates["tripUpdates"]
     vehicles --> deviations
     vehicles --> blocks
@@ -165,7 +176,7 @@ flowchart TB
 - **The originals are still in `restapi`.** Other endpoints use them, so the
   logic exists twice for now. A fix to one copy has to be made in the other. The
   originals can go once every endpoint has moved.
-- **Only `trip-details` uses `Trips` and `Trip`.** `reference.Mentions`
+- **Only `trip-details` uses `Trips`, `Trip` and `Run`.** `reference.Mentions`
   came from the branch below this one, `prototype-reference-set`. Six other
   endpoints use it, straight from their handlers.
 
@@ -206,7 +217,7 @@ The target design matches what is built here. Its design review lists
 Not built yet:
 
 - `sendList`, which is `sendEntry` for a list. It merges the mentions of every entry.
-- On `Trips` and `Trip`: `OnRoute`, `InBounds`, `LocateVehicle`, `AtStop`,
-  `Canceled`, `VehicleID`.
+- On `Trips`: `OnRoute`, `InBounds`, `LocateVehicle`.
+- On `Run`: `AtStop` and `Canceled`, which arrivals need.
 - Loading many trips at once, which the list endpoints need. This is the riskiest
   part of the design and nothing here tests it.

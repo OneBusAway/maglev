@@ -6,8 +6,9 @@ Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus
 · [Back to overview](README.md)
 
 `Trips` is the way into the `tripstatus` package. You ask it about a trip, and it
-gives you everything the API says about it. The work of describing a trip is done by a
-[`Trip`](trip.md), which callers don't see.
+gives you everything the API says about it. It gets the answer from two objects that
+handlers don't see: the [`Trip`](trip.md), for what the timetable says, and the
+[`Run`](run.md), for what its bus is doing.
 
 Make one `Trips` per request, and don't share it. It remembers the work done
 on each block, so that work happens once per request.
@@ -34,7 +35,7 @@ that answer each part of the question.
 
 ### `Describe(ctx, request)`
 
-Finds the trip, and returns two things:
+Finds the trip and its run, and returns two things:
 
 - **The entry:** the trip's ID, service date, alerts and frequency always, and its
   schedule and status if wanted.
@@ -44,10 +45,18 @@ Finds the trip, and returns two things:
 
 Two rules decide what is left out:
 
-- **No status unless the trip is running.** If nothing is tracking the trip, it has a
-  status only when the timetable has it running now.
+- **No status unless the trip is running.** If its `Run` isn't tracked, there is a status
+  only when the timetable has the `Trip` running now.
 - **A schedule that can't be built is left out,** with a warning in the log. A status
   that can't be built is an error.
+
+```mermaid
+flowchart LR
+    describe["Describe"] --> trip["Trip"]
+    describe --> run["Run"]
+    trip -->|"schedule, frequency, alerts"| entry["Entry and mentions"]
+    run -->|"status"| entry
+```
 
 If there is no trip to describe, the error says why:
 
@@ -66,13 +75,13 @@ nothing to return checks for that one with `errors.Is`.
 
 ### `find(ctx, request)`
 
-Finds the trip to describe. In order, it:
+Finds the `Trip` to describe, and the `Run` of the bus that serves it. In order, it:
 
 1. Looks up the agency and its time zone, and reads the client's times in that zone.
 2. Loads the trip and its route.
 3. Checks that the route belongs to the agency asked for.
 4. Checks that the trip runs on the service day given, or works out the day if none was.
-5. If a vehicle was named, checks that it is running this trip.
+5. Finds the bus. If a vehicle was named, it must be the one running this trip.
 
 ### `agency(ctx, id)`
 
