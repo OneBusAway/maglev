@@ -15,13 +15,19 @@ func wrapLongitude(degrees float64) float64 {
 	return degrees
 }
 
-// shapeRowsToPoints converts a trip's shape rows to a gtfs.ShapePoint slice.
-// The rows carry no shape_dist_traveled; cumulative distances are recomputed
-// from scratch via preCalculateCumulativeDistances to ensure consistency.
+// shapeRowsToPoints prepares a trip's geometry for projection. Cumulative
+// distances are computed from these points after removing repeated vertices.
 func shapeRowsToPoints(rows []gtfsdb.GetShapePointsByTripIDRow) []gtfs.ShapePoint {
-	pts := make([]gtfs.ShapePoint, len(rows))
-	for i, sp := range rows {
-		pts[i] = gtfs.ShapePoint{Latitude: sp.Lat, Longitude: sp.Lon}
+	points := make([]gtfs.ShapePoint, 0, len(rows))
+	for _, row := range rows {
+		points = appendDistinctShapePoint(points, row.Lat, row.Lon)
 	}
-	return pts
+	return points
+}
+
+func appendDistinctShapePoint(points []gtfs.ShapePoint, lat, lon float64) []gtfs.ShapePoint {
+	if n := len(points); n > 0 && points[n-1].Latitude == lat && points[n-1].Longitude == lon {
+		return points
+	}
+	return append(points, gtfs.ShapePoint{Latitude: lat, Longitude: lon})
 }

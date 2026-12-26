@@ -212,6 +212,12 @@ func (manager *Manager) MarkReady() {
 // The source can be either a URL or a local file path
 func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
+	if config.StaticRefreshInterval < 0 {
+		return nil, fmt.Errorf("gtfs-static-refresh-interval must be positive")
+	}
+	if config.StaticRefreshInterval == 0 {
+		config.StaticRefreshInterval = appconf.DefaultStaticRefreshInterval
+	}
 
 	// Use configurable backoffs or default to production values
 	backoffs := config.StartupRetries
@@ -756,37 +762,37 @@ func (manager *Manager) GetDuplicatedVehiclesForRoute(routeID string) []gtfs.Veh
 // GetVehicleForTrip retrieves a vehicle for a specific trip ID or finds the first vehicle that is part of the block
 // for that trip. Note we depend on getting the vehicle that may not match the trip ID exactly,
 // but is part of the same block.
-func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) *gtfs.Vehicle {
+//
+// It returns (nil, nil) when no vehicle serves the trip or its block, including
+// for an unknown trip, and an error only when the block lookup itself fails.
+func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*gtfs.Vehicle, error) {
 	merged := manager.mergedRealtime()
 	if index, exists := merged.vehicleLookupByTrip[tripID]; exists {
 		vehicle := merged.vehicles[index]
-		return &vehicle
+		return &vehicle, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	reqLogger := logging.ForComponent(ctx, "gtfs_manager")
-
 	requestedTrip, err := manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		logging.LogError(reqLogger, "could not get trip", err,
-			slog.String("trip_id", tripID))
-		return nil
+		return nil, fmt.Errorf("get trip %q for vehicle lookup: %w", tripID, err)
 	}
 
 	// Java treats a blockless trip as its own block, and the direct lookup
 	// above already checked that trip.
 	requestedBlockID := nulls.StringOrEmpty(requestedTrip.BlockID)
 	if requestedBlockID == "" {
-		return nil
+		return nil, nil
 	}
 
 	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, requestedTrip.BlockID)
 	if err != nil {
-		logging.LogError(reqLogger, "could not get trips for block", err,
-			slog.String("block_id", requestedBlockID))
-		return nil
+		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", requestedBlockID, err)
 	}
 
 	blockTripIDs := make(map[string]bool, len(blockTrips))
@@ -800,10 +806,10 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) *g
 	for _, v := range manager.mergedRealtime().vehicles {
 		if v.Trip != nil && v.Trip.ID.ID != "" && blockTripIDs[v.Trip.ID.ID] {
 			vehicle := v
-			return &vehicle
+			return &vehicle, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // GetVehicleByID returns the vehicle matching the exact agency and vehicle ID.

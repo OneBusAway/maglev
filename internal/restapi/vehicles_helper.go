@@ -159,17 +159,16 @@ func (api *RestAPI) BuildVehicleStatus(
 
 // resolveActiveTripID returns the trip actually being executed at referenceTime
 // within nominalTripID's block (interlining, spec Extension 5b), and the service
-// date (local midnight) it runs on. That date is the previous day's when the
+// calendar date it runs on. That date is the previous day's when the
 // match is a trip from the previous service day running past 24:00. When no block
 // trip's window contains referenceTime, or the trip has no block, it falls back
 // to nominalTripID on the date trip-details reports for it, which also allows for
 // a trip running late.
-func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) (string, time.Time) {
+func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) (string, servicedate.Date) {
 	serviceDay := servicedate.Of(referenceTime)
-	today := utils.CalculateServiceDate(referenceTime)
 	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, nominalTripID)
 	if err != nil {
-		return nominalTripID, today
+		return nominalTripID, serviceDay
 	}
 
 	loc := referenceTime.Location()
@@ -181,28 +180,27 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 	// run past 24:00 (GTFS allows e.g. 25:30:00). Each day's offset is measured from
 	// its own Start, because two Starts are 23h or 25h apart when the clocks change.
 	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, int64(referenceTime.Sub(serviceDay.Start(loc)))); ok {
-		return tripID, today
+		return tripID, serviceDay
 	}
 	// Step back by calendar date: subtracting a day from referenceTime can land in
 	// a skipped midnight hour, which Go moves to the day before.
 	prevDay := serviceDay.AddDays(-1)
 	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, prevDay, int64(referenceTime.Sub(prevDay.Start(loc)))); ok {
-		return tripID, prevDay.Midnight(loc)
+		return tripID, prevDay
 	}
 
 	return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
 }
 
-// nominalTripServiceDate returns the service date (local midnight) of the
+// nominalTripServiceDate returns the calendar date of the
 // instance of trip running at referenceTime, or referenceTime's date when the
 // calendar can't be read.
-func (api *RestAPI) nominalTripServiceDate(ctx context.Context, trip gtfsdb.Trip, referenceTime time.Time) time.Time {
-	loc := referenceTime.Location()
-	date, err := api.runningServiceDateForTrip(ctx, trip, referenceTime, loc)
+func (api *RestAPI) nominalTripServiceDate(ctx context.Context, trip gtfsdb.Trip, referenceTime time.Time) servicedate.Date {
+	date, err := api.runningServiceDateForTrip(ctx, trip, referenceTime, referenceTime.Location())
 	if err != nil {
-		return utils.CalculateServiceDate(referenceTime)
+		return servicedate.Of(referenceTime)
 	}
-	return date.Midnight(loc)
+	return date
 }
 
 // activeTripInBlockAt returns the block trip whose scheduled window contains

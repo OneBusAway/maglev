@@ -21,6 +21,7 @@ type AgencyVehiclePositions struct {
 	// Timestamp is the newest data time of the feeds that contributed a
 	// vehicle, or the snapshot's build time when none did.
 	Timestamp time.Time
+	encoded   *encodedRealtimeFeed
 }
 
 // VehiclePositionsForAgency returns the current snapshot's vehicle positions
@@ -37,6 +38,14 @@ func (manager *Manager) VehiclePositionsForAgency(agencyID string) AgencyVehicle
 		builtAt = time.Now()
 	}
 	return AgencyVehiclePositions{Timestamp: builtAt}
+}
+
+// Encoded returns the protobuf bytes shared by readers of this agency and
+// snapshot. Callers must treat the returned bytes as read-only.
+func (positions AgencyVehiclePositions) Encoded(encode func(AgencyVehiclePositions) ([]byte, error)) ([]byte, error) {
+	return positions.encoded.get(func() ([]byte, error) {
+		return encode(positions)
+	})
 }
 
 // exportCandidate is a vehicle with what the export needs to choose between
@@ -150,7 +159,10 @@ func keepNewestCandidate(newestByAgency map[string]map[string]exportCandidate, a
 }
 
 func assembleAgencyVehiclePositions(candidates map[string]exportCandidate, builtAt time.Time) AgencyVehiclePositions {
-	positions := AgencyVehiclePositions{Vehicles: make([]gtfs.Vehicle, 0, len(candidates))}
+	positions := AgencyVehiclePositions{
+		Vehicles: make([]gtfs.Vehicle, 0, len(candidates)),
+		encoded:  &encodedRealtimeFeed{},
+	}
 	for _, candidate := range candidates {
 		positions.Vehicles = append(positions.Vehicles, candidate.vehicle)
 		if candidate.dataTime.After(positions.Timestamp) {
