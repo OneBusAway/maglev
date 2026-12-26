@@ -5,35 +5,18 @@
 Code: [`internal/tripstatus/trip.go`](../../internal/tripstatus/trip.go)
 · [Back to overview](README.md)
 
-A `Trip` is one trip, on one service day, seen at one moment. You get one from
-[`Trips.Find`](trips.md#findctx-request).
+A `Trip` is one trip, on one service day, seen at one moment. Only `tripstatus` uses
+it: [`Trips.Describe`](trips.md#describectx-request) finds one and asks it for each
+part of the entry.
 
-## Public methods
-
-### `Describe(ctx, parts)`
-
-Returns everything the API says about the trip, as two things:
-
-- **The entry:** the trip's ID, service date, alerts and frequency always, and its
-  schedule and status if wanted.
-- **What the entry mentions:** a [`reference.Mentions`](references.md#mentions) holding
-  its stops, trips, agency and alerts. It covers only the parts that are in the entry,
-  so the references can't disagree with it.
-
-`parts` says what is wanted: `Status`, `Schedule`, and `Trip`, which adds the trip
-itself to the mentions.
-
-Two rules decide what is left out:
-
-- **No status unless the trip is running.** If nothing is tracking the trip, it has a
-  status only when the timetable has it running now.
-- **A schedule that can't be built is left out,** with a warning in the log. A status
-  that can't be built is an error.
+It is a type of its own because arrivals will need part of its work without the rest.
+Every arrival needs a quick prediction, but only the ones that are kept need a full
+status.
 
 ## What it works out
 
-These are private. `Describe` uses them, and each answer is remembered, because one
-part can need another's.
+Each answer is worked out when first needed and then remembered, because one part can
+need another's.
 
 | Name | The question it answers |
 | --- | --- |

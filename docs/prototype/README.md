@@ -19,11 +19,11 @@ Now the handler only deals with HTTP. It reads the request, asks one question,
 and sends the answer:
 
 ```go
-query, ok := api.parseTripDetails(w, r)
+request, ok := api.parseTripDetails(w, r)
 // ...
-trip, references, err := api.TripDetails.ForTrip(r.Context(), query)
+entry, mentions, err := tripstatus.NewTrips(api.GtfsManager, api.Clock).Describe(r.Context(), request)
 // ...
-api.sendResponse(w, r, models.NewEntryResponse(trip, *references, api.Clock))
+api.sendEntry(w, r, entry, mentions)
 ```
 
 The rest moved into packages that know nothing about HTTP. Clients should see no
@@ -36,7 +36,7 @@ An arrow means "uses".
 ```mermaid
 flowchart TB
     handler["tripDetailsHandler"]
-    assembler["tripdetails.Assembler"]
+    send["sendEntry"]
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
     refs["reference.Builder"]
@@ -45,10 +45,9 @@ flowchart TB
     shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
 
-    handler --> assembler
-    assembler --> trips
-    assembler --> trip
-    assembler --> refs
+    handler --> trips
+    handler --> send
+    send --> refs
     trips --> trip
     trip --> mentions
     refs --> mentions
@@ -62,9 +61,8 @@ flowchart TB
 
 | Type | Its job | Lives for |
 | --- | --- | --- |
-| [`tripdetails.Assembler`](assembler.md) | Pairs a trip's description with its references | The whole server |
-| [`tripstatus.Trips`](trips.md) | Finds a trip, and decides which service day it is on | One request |
-| [`tripstatus.Trip`](trip.md) | Describes one trip: where it is, how late, its timetable and its alerts | One request |
+| [`tripstatus.Trips`](trips.md) | Answers the handler: finds the trip asked about, and returns its description | One request |
+| [`tripstatus.Trip`](trip.md) | Works out the description, inside `tripstatus`: where it is, how late, its timetable and its alerts | One request |
 | [`reference.Mentions`](references.md#mentions) | Records what a response mentions | One request |
 | [`reference.Builder`](references.md#builder) | Loads the details of everything mentioned | The whole server |
 | [`situation.Alerts`](situation-alerts.md) | A list of service alerts, each with the ID it is published under | One request |
@@ -80,29 +78,30 @@ packages; a lowercase name is private to its package.
 ```mermaid
 sequenceDiagram
     participant H as Handler
-    participant A as Assembler
     participant S as Trips
-    participant T as Trip
+    participant E as sendEntry
     participant R as reference.Builder
 
-    H->>A: ForTrip(query)
-    A->>S: Find(request)
-    S-->>A: Trip
-    A->>T: Describe(parts)
-    T-->>A: entry and mentions
-    A->>R: Build(mentions)
-    R-->>A: references
-    A-->>H: entry and references
+    H->>S: Describe(request)
+    S-->>H: entry and mentions
+    H->>E: entry and mentions
+    E->>R: Build(mentions)
+    R-->>E: references
+    E-->>H: response sent
 ```
 
 1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
-2. The `Assembler` asks `Trips` for the trip. `Trips` looks up the agency's time zone,
-   reads the client's times in it, and works out the service day.
-3. It asks the `Trip` to describe itself, with the parts the client wanted. The `Trip`
-   works out its own status, schedule and alerts, and returns a finished entry with a
-   list of everything that the entry mentions.
-4. The `reference.Builder` takes that list, and loads all of it together.
-5. The handler sends the result, or turns the error into a 404 or a 500.
+2. It asks `Trips` to describe the trip. `Trips` looks up the agency's time zone, reads
+   the client's times in it, works out the service day, and finds the trip. The answer
+   is a finished entry, with a list of everything that the entry mentions.
+3. An error becomes a 404 or a 500.
+4. Otherwise the handler passes the answer to `sendEntry`. If the client wants
+   references, that builds them from the mentions. Then it sends the response.
+
+**Why references are built last, and not by the trip.** They belong to the whole
+response. A list of trips has one `references` section, and its trips share stops and
+routes, so each trip only says what it mentions. `sendEntry` isn't specific to trips:
+any endpoint that returns an entry and its mentions can use it.
 
 ## Where to find things
 
@@ -112,7 +111,7 @@ New code, written by hand. This is the part to read:
 | --- | --- |
 | [`restapi/trip_details_handler.go`](../../internal/restapi/trip_details_handler.go) | `tripDetailsHandler` and `parseTripDetails` |
 | [`restapi/errors.go`](../../internal/restapi/errors.go) | `lookupErrorResponse`: "not found" becomes a 404, and anything else goes to the existing server-error response |
-| [`tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go) | `Assembler` |
+| [`restapi/`](../../internal/restapi) | `sendEntry`: builds the references and sends the response |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
 | [`reference/`](../../internal/reference) | `reference.Mentions` and `reference.Builder.Build` |
@@ -166,7 +165,7 @@ flowchart TB
 - **The originals are still in `restapi`.** Other endpoints use them, so the
   logic exists twice for now. A fix to one copy has to be made in the other. The
   originals can go once every endpoint has moved.
-- **Only `trip-details` uses `Assembler`, `Trips` and `Trip`.** `reference.Mentions`
+- **Only `trip-details` uses `Trips` and `Trip`.** `reference.Mentions`
   came from the branch below this one, `prototype-reference-set`. Six other
   endpoints use it, straight from their handlers.
 
@@ -190,7 +189,7 @@ flowchart TB
   `TestTripsForLocationHandler_ScheduledTripsHonorTimeParameter`, fail only when
   run together with certain other tests. They did so before the boundary changes
   too, and the cause isn't known.
-- **New tests:** `Shape`, and the underscore and service-day rules in `Assembler`.
+- **New tests:** `Shape`, and the underscore and service-day rules of `trip-details`.
   `Trips` and `Trip` have none of their own.
   The request tests in `restapi` cover them for now. Unit tests come once the
   structure settles.
@@ -206,7 +205,7 @@ The target design matches what is built here. Its design review lists
 
 Not built yet:
 
-- On `Assembler`: `ForVehicle`, `ForRoute`, `ForLocation`.
+- `sendList`, which is `sendEntry` for a list. It merges the mentions of every entry.
 - On `Trips` and `Trip`: `OnRoute`, `InBounds`, `LocateVehicle`, `AtStop`,
   `Canceled`, `VehicleID`.
 - Loading many trips at once, which the list endpoints need. This is the riskiest

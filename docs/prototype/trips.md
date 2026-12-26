@@ -1,12 +1,13 @@
 # `tripstatus.Trips`
 
-**Answers:** which trip does this request mean, and on which day?
+**Answers:** what does the API say about the trip this request means?
 
 Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go)
 · [Back to overview](README.md)
 
-`Trips` is the way into the `tripstatus` package. You ask it for a trip, and it
-gives you a [`Trip`](trip.md) that can describe itself.
+`Trips` is the way into the `tripstatus` package. You ask it about a trip, and it
+gives you everything the API says about it. The work of describing a trip is done by a
+[`Trip`](trip.md), which callers don't see.
 
 Make one `Trips` per request, and don't share it. It remembers the work done
 on each block, so that work happens once per request.
@@ -20,8 +21,9 @@ them, in a [`RequestTime`](request-time.md):
 | --- | --- |
 | `AgencyID`, `TripID` | Which trip. The trip ID has no agency prefix |
 | `Time` | Optional. The moment to see the trip at; otherwise now |
-| `ServiceDate` | Optional. The service day, which the trip must run on. If left out, `Find` works it out |
+| `ServiceDate` | Optional. The service day, which the trip must run on. If left out, `find` works it out |
 | `VehicleID` | Optional. The vehicle the client asked for, with its agency prefix |
+| `Parts` | Which optional parts the client wants: `Status`, `Schedule`, and `Trip`, which adds the trip itself to the mentions |
 
 ## Public methods
 
@@ -30,15 +32,24 @@ them, in a [`RequestTime`](request-time.md):
 Creates a `Trips` for one request, and connects the private objects
 that answer each part of the question.
 
-### `Find(ctx, request)`
+### `Describe(ctx, request)`
 
-Finds one trip. In order, it:
+Finds the trip, and returns two things:
 
-1. Looks up the agency and its time zone, and reads the client's times in that zone.
-2. Loads the trip and its route.
-3. Checks that the route belongs to the agency asked for.
-4. Checks that the trip runs on the service day given, or works out the day if none was.
-5. If a vehicle was named, checks that it is running this trip.
+- **The entry:** the trip's ID, service date, alerts and frequency always, and its
+  schedule and status if wanted.
+- **What the entry mentions:** a [`reference.Mentions`](references.md#mentions) holding
+  its stops, trips, agency and alerts. It covers only the parts that are in the entry,
+  so the references can't disagree with it.
+
+Two rules decide what is left out:
+
+- **No status unless the trip is running.** If nothing is tracking the trip, it has a
+  status only when the timetable has it running now.
+- **A schedule that can't be built is left out,** with a warning in the log. A status
+  that can't be built is an error.
+
+If there is no trip to describe, the error says why:
 
 | Error | Meaning |
 | --- | --- |
@@ -52,6 +63,16 @@ The first four all count as `ErrNotFound`. A caller that doesn't care why there 
 nothing to return checks for that one with `errors.Is`.
 
 ## Private methods
+
+### `find(ctx, request)`
+
+Finds the trip to describe. In order, it:
+
+1. Looks up the agency and its time zone, and reads the client's times in that zone.
+2. Loads the trip and its route.
+3. Checks that the route belongs to the agency asked for.
+4. Checks that the trip runs on the service day given, or works out the day if none was.
+5. If a vehicle was named, checks that it is running this trip.
 
 ### `agency(ctx, id)`
 

@@ -41,8 +41,8 @@ from [`situation.Alerts`](situation-alerts.md).
 
 ### `Merge(other)`
 
-Adds everything in another `Mentions`. A list of trips uses this, since each trip
-returns its own from [`Trip.Describe`](trip.md#describectx-parts).
+Adds everything in another `Mentions`. A list needs this, because each entry
+has mentions of its own but the response has one `references` section.
 
 ## `Builder`
 

@@ -13,7 +13,7 @@ A client can send a time in two ways:
 
 The handler has to reject bad input before any lookup. So it reads the time into a
 `RequestTime`, which holds what the client wrote, and
-[`Trips.Find`](trips.md#findctx-request) turns it into a real time once it knows the
+[`Trips`](trips.md) turns it into a real time once it knows the
 zone.
 
 Before this, the handler read its parameters twice: once to check them, and again
