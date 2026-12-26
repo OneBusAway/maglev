@@ -19,16 +19,17 @@ import (
 // tripUpdates answers: which live trip updates belong to which bus, and are they
 // too old to use? Together, one bus's updates are its record.
 type tripUpdates struct {
-	manager *internalgtfs.Manager
-	clock   clock.Clock
-	blocks  *blocks
+	manager   *internalgtfs.Manager
+	clock     clock.Clock
+	timetable *timetable
+	blocks    *blocks
 	// positionVehicles assigns anonymous updates to one live vehicle per
 	// service-date shift, including cached nil assignments.
 	positionVehicles map[blockShiftKey]*gtfs.Vehicle
 }
 
-func newTripUpdates(manager *internalgtfs.Manager, clock clock.Clock, blocks *blocks) *tripUpdates {
-	return &tripUpdates{manager: manager, clock: clock, blocks: blocks, positionVehicles: make(map[blockShiftKey]*gtfs.Vehicle)}
+func newTripUpdates(manager *internalgtfs.Manager, clock clock.Clock, timetable *timetable, blocks *blocks) *tripUpdates {
+	return &tripUpdates{manager: manager, clock: clock, timetable: timetable, blocks: blocks, positionVehicles: make(map[blockShiftKey]*gtfs.Vehicle)}
 }
 
 // stopDelayInfo represents the arrival and departure delays (in seconds,
@@ -187,7 +188,7 @@ func sequenceIdentifiesVisit(stu gtfs.StopTimeUpdate, staticStops map[int64]stri
 // same service-date shift used by record and snapshot placement. A reused static
 // block_id must not connect overlapping shifts or different service dates.
 func (us *tripUpdates) preferredPositionVehicle(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
-	if _, err := us.manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID); err != nil {
+	if _, err := us.timetable.trip(ctx, tripID); err != nil {
 		logging.WarnIfRealDBError(err, "preferredPositionVehicle: GetTrip failed")
 		return nil
 	}

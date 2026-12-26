@@ -31,13 +31,13 @@ type namedSchedule struct {
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
 func (tt *timetable) buildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*namedSchedule, error) {
-	stopTimes, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
+	stopTimes, err := tt.stopTimes(ctx, trip.ID)
 	if err != nil {
 		return nil, err
 	}
 
 	var shape *shapematch.Shape
-	shapeRows, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
+	shapeRows, err := tt.shapePoints(ctx, trip.ID)
 	if err != nil {
 		slog.Warn(
 			"buildTripSchedule: failed to get shape points",
@@ -66,7 +66,7 @@ func (tt *timetable) buildTripSchedule(ctx context.Context, agencyID string, ser
 
 	// Populate frequency data for the schedule sub-object.
 	var scheduleFrequency *models.Frequency
-	freqRows, freqErr := tt.manager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, trip.ID)
+	freqRows, freqErr := tt.frequencies(ctx, trip.ID)
 	if freqErr != nil {
 		return nil, freqErr
 	}

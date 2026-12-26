@@ -87,7 +87,7 @@ func (t *Trip) Frequency(ctx context.Context) (*models.Frequency, error) {
 
 func (t *Trip) frequencyRows(ctx context.Context) ([]gtfsdb.Frequency, error) {
 	return t.frequencies.get(func() ([]gtfsdb.Frequency, error) {
-		return t.trips.manager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, t.row.ID)
+		return t.trips.timetable.frequencies(ctx, t.row.ID)
 	})
 }
 

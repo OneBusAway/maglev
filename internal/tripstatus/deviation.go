@@ -16,7 +16,8 @@ import (
 
 // deviations answers: how early or late is a bus, given its trip updates?
 type deviations struct {
-	manager *internalgtfs.Manager
+	manager   *internalgtfs.Manager // for live data
+	timetable *timetable
 }
 
 // recordDeviation resolves a deviation from one record's already scoped, fresh updates.
@@ -175,7 +176,7 @@ func (ds *deviations) loadScheduledForTrips(ctx context.Context, tripIDs []strin
 	if len(tripIDs) == 0 {
 		return out
 	}
-	stopTimes, err := ds.manager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, tripIDs)
+	stopTimes, err := ds.timetable.stopTimesForTrips(ctx, tripIDs)
 	if err != nil {
 		return out
 	}

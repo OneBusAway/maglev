@@ -341,7 +341,7 @@ func (vs *vehicles) tripUpdateVehicleID(ctx context.Context, tripUpdate gtfs.Tri
 	if namesVehicle(tripUpdate) {
 		return tripUpdate.Vehicle.ID
 	}
-	trip, err := vs.manager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	trip, err := vs.timetable.trip(ctx, tripID)
 	if err != nil {
 		return nil
 	}

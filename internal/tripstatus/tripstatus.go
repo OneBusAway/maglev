@@ -49,12 +49,12 @@ type Trips struct {
 func NewTrips(manager *gtfs.Manager, clock clock.Clock) *Trips {
 	// Each object uses only those created before it.
 	timetable := newTimetable(manager)
-	blocks := newBlocks(manager, timetable)
-	updates := newTripUpdates(manager, clock, blocks)
-	deviations := &deviations{manager: manager}
+	blocks := newBlocks(timetable)
+	updates := newTripUpdates(manager, clock, timetable, blocks)
+	deviations := &deviations{manager: manager, timetable: timetable}
 	return &Trips{
 		manager:   manager,
-		days:      &serviceDays{manager: manager},
+		days:      &serviceDays{timetable: timetable},
 		timetable: timetable,
 		vehicles: &vehicles{
 			manager: manager, clock: clock, timetable: timetable, blocks: blocks, updates: updates, deviations: deviations,
@@ -78,7 +78,7 @@ func (a Agency) Location() *time.Location { return a.location }
 // Agency looks up an agency. The error is ErrAgencyNotFound if there is no such
 // agency. Any other error means the lookup failed.
 func (ts *Trips) Agency(ctx context.Context, id string) (Agency, error) {
-	row, err := ts.manager.GtfsDB.Queries.GetAgency(ctx, id)
+	row, err := ts.timetable.agency(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Agency{}, ErrAgencyNotFound
 	}
@@ -105,15 +105,14 @@ type Request struct {
 // ErrTripNotFound, ErrNotInService or ErrVehicleNotOnTrip if there is nothing to
 // return. Any other error means a lookup failed.
 func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, *Run, error) {
-	queries := ts.manager.GtfsDB.Queries.Memo(ctx)
-	row, err := queries.GetTrip(ctx, r.TripID)
+	row, err := ts.timetable.trip(ctx, r.TripID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrTripNotFound
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	route, err := queries.GetRoute(ctx, row.RouteID)
+	route, err := ts.timetable.route(ctx, row.RouteID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("route %q of trip %q: %w", row.RouteID, row.ID, err)
 	}

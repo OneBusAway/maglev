@@ -22,7 +22,7 @@ import (
 )
 
 // timetable reads the static feed: a trip's stops, shape, frequencies, agency and
-// neighbors in its block.
+// neighbors in its block. It is the only type here that does.
 type timetable struct {
 	manager *internalgtfs.Manager
 	// tripAgencies memoizes tripAgencyID, which building a trip-update vehicle
@@ -121,15 +121,14 @@ func (tt *timetable) shapePointsByShapeIDs(ctx context.Context, shapeIDs []strin
 // (BeanFactoryV2.getTripStatus). Falls back to fallbackAgency when the trip
 // or its route is unknown.
 func (tt *timetable) activeTripAgencyID(ctx context.Context, bareTripID, fallbackAgency string) string {
-	memo := tt.manager.GtfsDB.Queries.Memo(ctx)
-	trip, err := memo.GetTrip(ctx, bareTripID)
+	trip, err := tt.trip(ctx, bareTripID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.Debug("failed to query trip for active trip agency", "trip_id", bareTripID, "error", err)
 		}
 		return fallbackAgency
 	}
-	route, err := memo.GetRoute(ctx, trip.RouteID)
+	route, err := tt.route(ctx, trip.RouteID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.Debug("failed to query route for active trip agency", "route_id", trip.RouteID, "error", err)
@@ -147,7 +146,7 @@ func (tt *timetable) statusLookupTripID(ctx context.Context, activeTripRawID, tr
 	if activeTripRawID == tripID {
 		return activeTripRawID
 	}
-	_, lookupErr := tt.manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, activeTripRawID)
+	_, lookupErr := tt.trip(ctx, activeTripRawID)
 	if lookupErr == nil {
 		return activeTripRawID
 	}
@@ -163,7 +162,7 @@ func (tt *timetable) statusLookupTripID(ctx context.Context, activeTripRawID, tr
 // statusStopTimes returns the trip's stop times. A failed query logs and returns
 // none, so the status falls back to what it can report without them.
 func (tt *timetable) statusStopTimes(ctx context.Context, dbTripID string) []gtfsdb.StopTime {
-	stopTimes, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, dbTripID)
+	stopTimes, err := tt.stopTimes(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get stop times",
 			slog.String("trip_id", dbTripID),
@@ -175,7 +174,7 @@ func (tt *timetable) statusStopTimes(ctx context.Context, dbTripID string) []gtf
 // statusShape returns the trip's shape. A failed query logs and returns one with
 // no points, so the status falls back to what it can report without them.
 func (tt *timetable) statusShape(ctx context.Context, dbTripID string) *shapematch.Shape {
-	shapeRows, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, dbTripID)
+	shapeRows, err := tt.shapePoints(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get shape points",
 			slog.String("trip_id", dbTripID),
@@ -190,7 +189,7 @@ func (tt *timetable) statusShape(ctx context.Context, dbTripID string) *shapemat
 func (tt *timetable) frequencyForEntry(ctx context.Context, freqMap map[string][]gtfsdb.Frequency, tripID string, serviceDate, currentTime time.Time) (*models.Frequency, error) {
 	freqs, ok := freqMap[tripID]
 	if !ok {
-		rows, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+		rows, err := tt.frequencies(ctx, tripID)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +226,7 @@ func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveT
 // getFirstStopOfNextTripInBlock uses LEAD() window function to find the next trip
 // in the block and directly fetches its first stop in a single SQL query.
 func (tt *timetable) getFirstStopOfNextTripInBlock(ctx context.Context, currentTripID string) *gtfsdb.StopTime {
-	trip, err := tt.manager.GtfsDB.Queries.GetTrip(ctx, currentTripID)
+	trip, err := tt.trip(ctx, currentTripID)
 	if err != nil {
 		slog.Warn("getFirstStopOfNextTripInBlock: failed to get trip",
 			slog.String("trip_id", currentTripID),
@@ -269,11 +268,11 @@ func (tt *timetable) tripAgencyID(ctx context.Context, tripID string) (string, b
 }
 
 func (tt *timetable) loadTripAgencyID(ctx context.Context, tripID string) (string, bool) {
-	trip, err := tt.manager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	trip, err := tt.trip(ctx, tripID)
 	if err != nil {
 		return "", false
 	}
-	route, err := tt.manager.GtfsDB.Queries.GetRoute(ctx, trip.RouteID)
+	route, err := tt.route(ctx, trip.RouteID)
 	if err != nil {
 		return "", false
 	}

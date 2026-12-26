@@ -9,13 +9,12 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
-	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/servicedate"
 )
 
 // serviceDays answers: which service day is a trip on, and does it run then?
 type serviceDays struct {
-	manager *internalgtfs.Manager
+	timetable *timetable
 }
 
 // runningServiceDateForTrip returns the service date of the trip instance
@@ -47,7 +46,7 @@ func (sd *serviceDays) runningServiceDateForTrip(ctx context.Context, trip gtfsd
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.
 func (sd *serviceDays) serviceActiveOn(ctx context.Context, serviceID string, serviceDate servicedate.Date) (bool, error) {
-	activeServiceIDs, err := sd.manager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.String())
+	activeServiceIDs, err := sd.timetable.activeServiceIDs(ctx, serviceDate)
 	if err != nil {
 		return false, err
 	}
@@ -159,11 +158,11 @@ func serviceIDSet(serviceIDs []string) map[string]struct{} {
 // trips-for-location does. A lookup failure is not fatal — that day comes back
 // empty.
 func (sd *serviceDays) serviceIDsForDays(ctx context.Context, queryDay servicedate.Date) (serviceIDsByDay, error) {
-	queryIDs, err := sd.activeServiceIDsForServiceDate(ctx, queryDay)
+	queryIDs, err := sd.timetable.activeServiceIDs(ctx, queryDay)
 	if err != nil {
 		return serviceIDsByDay{}, err
 	}
-	prevIDs, err := sd.activeServiceIDsForServiceDate(ctx, queryDay.AddDays(-1))
+	prevIDs, err := sd.timetable.activeServiceIDs(ctx, queryDay.AddDays(-1))
 	if err != nil {
 		return serviceIDsByDay{}, err
 	}
@@ -171,14 +170,6 @@ func (sd *serviceDays) serviceIDsForDays(ctx context.Context, queryDay serviceda
 		QueryDay:    queryIDs,
 		PreviousDay: prevIDs,
 	}, nil
-}
-
-func (sd *serviceDays) activeServiceIDsForServiceDate(ctx context.Context, day servicedate.Date) ([]string, error) {
-	serviceIDs, err := sd.manager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, day.String())
-	if err != nil {
-		return nil, err
-	}
-	return serviceIDs, nil
 }
 
 // Resolve returns midnight of the service date trip belongs to.

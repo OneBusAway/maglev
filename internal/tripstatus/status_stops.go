@@ -97,7 +97,7 @@ func (sb *statusBuilder) fillStopsFromSchedule(ctx context.Context, status *name
 		stopTimes = preloaded
 	} else {
 		var err error
-		stopTimes, err = sb.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
+		stopTimes, err = sb.timetable.stopTimes(ctx, tripID)
 		if err != nil {
 			slog.Warn("fillStopsFromSchedule: failed to get stop times",
 				slog.String("trip_id", tripID),

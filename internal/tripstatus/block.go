@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
-	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -29,7 +28,6 @@ import (
 // It remembers its answers for the request, since every trip in a block needs the
 // same ones.
 type blocks struct {
-	manager   *internalgtfs.Manager
 	timetable *timetable
 
 	// snapshots is keyed by time and service date as well as trip, because a
@@ -44,9 +42,8 @@ type blocks struct {
 	shiftTripIDs map[blockShiftKey][]string
 }
 
-func newBlocks(manager *internalgtfs.Manager, timetable *timetable) *blocks {
+func newBlocks(timetable *timetable) *blocks {
 	return &blocks{
-		manager:             manager,
 		timetable:           timetable,
 		snapshots:           make(map[snapshotCacheEntryKey]*scheduledBlockSnapshot),
 		activeTripSequences: make(map[activeTripSequenceKey]int),
@@ -641,9 +638,7 @@ func (bs *blocks) blockTripsForServiceDate(
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
 	// the right behaviour for the not-found cases — it just shouldn't be
 	// reached on real DB errors without a warning.
-	q := bs.manager.GtfsDB.Queries.Memo(ctx)
-
-	trip, err := q.GetTrip(ctx, targetTripID)
+	trip, err := bs.timetable.trip(ctx, targetTripID)
 	if err != nil {
 		logging.WarnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
@@ -654,7 +649,7 @@ func (bs *blocks) blockTripsForServiceDate(
 	if blockIDStr == "" {
 		return fallback
 	}
-	blockTrips, err := q.GetTripsByBlockID(ctx, trip.BlockID)
+	blockTrips, err := bs.timetable.blockTrips(ctx, trip.BlockID)
 	if err != nil {
 		logging.WarnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
@@ -663,7 +658,7 @@ func (bs *blocks) blockTripsForServiceDate(
 	if len(blockTrips) == 0 {
 		return fallback
 	}
-	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
+	activeServiceIDs, err := bs.timetable.activeServiceIDs(ctx, servicedate.Of(serviceDate))
 	if err != nil {
 		logging.WarnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("date", serviceDate.Format("20060102")))
@@ -700,13 +695,12 @@ func (bs *blocks) loadBlockTripData(ctx context.Context, blockTrips []blockTripR
 	if len(blockTrips) == 0 {
 		return nil
 	}
-	q := bs.manager.GtfsDB.Queries
 	tripIDs := make([]string, len(blockTrips))
 	for i, blockTrip := range blockTrips {
 		tripIDs[i] = blockTrip.id
 	}
 
-	stopTimeRows, err := q.GetBlockStopTimesForTripIDs(ctx, tripIDs)
+	stopTimeRows, err := bs.timetable.blockStopTimes(ctx, tripIDs)
 	if err != nil {
 		return nil
 	}
@@ -899,7 +893,7 @@ func (bs *blocks) blockTripIDsSortedByStartTime(ctx context.Context, tripIDs []s
 	if len(tripIDs) <= 1 {
 		return tripIDs
 	}
-	rows, err := bs.manager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, tripIDs)
+	rows, err := bs.timetable.tripTimeBounds(ctx, tripIDs)
 	if err != nil {
 		// A real DB error on a partial sort would silently scramble
 		// block-trip order — pickTripLevelDeviation depends on that order
@@ -973,7 +967,7 @@ func (bs *blocks) loadBlockShiftTripIDs(ctx context.Context, targetTripID string
 	if len(rawTripIDs) <= 1 {
 		return rawTripIDs, true
 	}
-	rows, err := bs.manager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, rawTripIDs)
+	rows, err := bs.timetable.tripTimeBounds(ctx, rawTripIDs)
 	if err != nil {
 		logging.WarnIfRealDBError(err, "blockShiftTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, falling back to unfiltered sort",
 			slog.Int("trip_count", len(rawTripIDs)))
@@ -1052,7 +1046,7 @@ func (bs *blocks) activeTripBlockSequence(ctx context.Context, tripID string, se
 // ordered sequence for the given service date, and whether it was resolved.
 // Uses GetBlockTripSequence with ROW_NUMBER() window function instead of fetching all trips and looping.
 func (bs *blocks) blockTripSequence(ctx context.Context, tripID string, serviceDate time.Time) (int, bool) {
-	trip, err := bs.manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	trip, err := bs.timetable.trip(ctx, tripID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.Warn("blockTripSequence: failed to get trip",
@@ -1069,12 +1063,12 @@ func (bs *blocks) blockTripSequence(ctx context.Context, tripID string, serviceD
 	// Map local-midnight/Start instants back to the intended service date on
 	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
 	// of the previous calendar day).
-	formattedDate := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
-	activeServiceIDs, err := bs.manager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, formattedDate)
+	day := servicedate.FromInstant(serviceDate, serviceDate.Location())
+	activeServiceIDs, err := bs.timetable.activeServiceIDs(ctx, day)
 	if err != nil {
 		slog.Warn("blockTripSequence: failed to get active service IDs",
 			slog.String("trip_id", tripID),
-			slog.String("date", formattedDate),
+			slog.String("date", day.String()),
 			slog.String("error", err.Error()))
 		return 0, false
 	}
@@ -1083,11 +1077,7 @@ func (bs *blocks) blockTripSequence(ctx context.Context, tripID string, serviceD
 	}
 
 	// Use optimized query with ROW_NUMBER() window function
-	seq, err := bs.manager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
-		TripID:     tripID,
-		BlockID:    trip.BlockID,
-		ServiceIds: activeServiceIDs,
-	})
+	seq, err := bs.timetable.blockTripIndex(ctx, trip, activeServiceIDs)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			slog.Warn("blockTripSequence: failed to get block trip sequence",
