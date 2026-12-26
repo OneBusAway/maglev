@@ -18,6 +18,13 @@ alerts in the order they were added, with no repeats.
 
 Creates an empty set.
 
+### `ForTrip(manager, tripID, routeID, agencyID)`
+
+Creates a set holding the alerts for a trip, its route and its agency. This is
+where the rule for which alerts belong to a trip lives. Alerts that are only about
+one of its stops aren't included. [`Trip.Situations`](trip.md#situationsctx) calls
+it.
+
 ### `Add(alerts)`
 
 Adds alerts from the live feed. It returns the IDs of the alerts you passed,

@@ -21,6 +21,14 @@ func NewSet(manager *gtfs.Manager) *Set {
 	return &Set{manager: manager, seen: map[string]struct{}{}}
 }
 
+// ForTrip returns the alerts for a trip as a whole, its route and its agency.
+// They aren't alerts for one of its stops. The IDs have no agency prefix.
+func ForTrip(manager *gtfs.Manager, tripID, routeID, agencyID string) *Set {
+	set := NewSet(manager)
+	set.Add(manager.GetAlertsByIDs(tripID, routeID, agencyID))
+	return set
+}
+
 // Add records alerts and returns their IDs, including any already in the set.
 func (s *Set) Add(alerts []gtfs.FeedAlert) []string {
 	return s.add(RefsFromAlerts(alerts, s.manager.FirstStaticAgencyID()))

@@ -124,9 +124,7 @@ func (t *Trip) frequencyRows(ctx context.Context) ([]gtfsdb.Frequency, error) {
 // loaded all it needs, and alerts are in memory.
 func (t *Trip) Situations(context.Context) *situation.Set {
 	set, _ := t.situations.get(func() (*situation.Set, error) {
-		alerts := situation.NewSet(t.trips.manager)
-		alerts.Add(t.trips.manager.GetAlertsByIDs(t.row.ID, t.row.RouteID, t.agencyID))
-		return alerts, nil
+		return situation.ForTrip(t.trips.manager, t.row.ID, t.row.RouteID, t.agencyID), nil
 	})
 	return set
 }
