@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	gogtfs "github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/reference"
@@ -13,19 +12,16 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
-// Trip is one trip, on one service day, seen at one moment. Asking a question
-// again returns the same value, so don't modify what it returns.
+// Trip is one trip in the timetable, on one service day, seen at one moment. It
+// knows nothing about buses: see Run.
 type Trip struct {
-	trips   *Trips
-	row     gtfsdb.Trip
-	agency  Agency
-	at      time.Time
-	day     servicedate.Date
-	vehicle *gogtfs.Vehicle // the one the client asked for, or nil
+	trips  *Trips
+	row    gtfsdb.Trip
+	agency Agency
+	at     time.Time
+	day    servicedate.Date
 
-	status      answer[*namedStatus]
-	schedule    answer[*namedSchedule]
-	situations  answer[situation.Alerts]
+	alerts      answer[situation.Alerts]
 	frequencies answer[[]gtfsdb.Frequency]
 }
 
@@ -67,50 +63,16 @@ func (t *Trip) ScheduledNow(ctx context.Context) (bool, error) {
 	return t.trips.days.tripScheduledToRunAt(ctx, t.row, frequencies, t.day, t.at.Sub(t.ServiceStart()), false)
 }
 
-// Status is where the trip's bus is and how late it is. It is never nil without
-// an error. A trip with no live data has a status whose IsUntracked is true.
-func (t *Trip) Status(ctx context.Context) (*models.TripStatus, error) {
-	status, err := t.namedStatus(ctx)
+// Schedule is the trip's timetable, and what it mentions.
+func (t *Trip) Schedule(ctx context.Context) (*models.Schedule, *reference.Mentions, error) {
+	schedule, err := t.trips.timetable.buildTripSchedule(ctx, t.agency.id, t.midnight(), &t.row, t.agency.location, t.at)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return status.TripStatus, nil
-}
-
-func (t *Trip) namedStatus(ctx context.Context) (*namedStatus, error) {
-	return t.status.get(func() (*namedStatus, error) {
-		frequencies, err := t.frequencyRows(ctx)
-		if err != nil {
-			return nil, err
-		}
-		vehicle := t.vehicle
-		if vehicle == nil {
-			vehicle = t.trips.vehicles.vehicleForTrip(ctx, t.row.ID, t.midnight())
-		}
-		byTrip := map[string][]gtfsdb.Frequency{t.row.ID: frequencies}
-		status, err := t.trips.statuses.buildTripStatusForVehicle(ctx, t.agency.id, t.row.ID, vehicle, t.midnight(), t.at, byTrip)
-		if err != nil {
-			return nil, err
-		}
-		status.SituationIDs = t.Situations(ctx).IDs()
-		startTripStatusAtServiceStart(status, byTrip, t.row.ID, t.ServiceStart(), t.at)
-		return status, nil
-	})
-}
-
-// Schedule is the trip's timetable.
-func (t *Trip) Schedule(ctx context.Context) (*models.Schedule, error) {
-	schedule, err := t.namedSchedule(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return schedule.Schedule, nil
-}
-
-func (t *Trip) namedSchedule(ctx context.Context) (*namedSchedule, error) {
-	return t.schedule.get(func() (*namedSchedule, error) {
-		return t.trips.timetable.buildTripSchedule(ctx, t.agency.id, t.midnight(), &t.row, t.agency.location, t.at)
-	})
+	var mentions reference.Mentions
+	mentions.AddStop(t.agency.id, schedule.stopIDs...)
+	mentions.AddTrip(schedule.nextTripID, schedule.previousTripID)
+	return schedule.Schedule, &mentions, nil
 }
 
 // Frequency is the frequency window that applies, or nil for an ordinary trip.
@@ -129,35 +91,12 @@ func (t *Trip) frequencyRows(ctx context.Context) ([]gtfsdb.Frequency, error) {
 	})
 }
 
-// Situations are the alerts for the trip as a whole, its route and its agency.
-// They aren't alerts for one of its stops. This can't fail: Find has already
-// loaded all it needs, and alerts are in memory.
-func (t *Trip) Situations(context.Context) situation.Alerts {
-	alerts, _ := t.situations.get(func() (situation.Alerts, error) {
+// Alerts are the alerts for the trip as a whole, its route and its agency. They
+// aren't alerts for one of its stops. This can't fail: Find has already loaded all
+// it needs, and alerts are in memory.
+func (t *Trip) Alerts() situation.Alerts {
+	alerts, _ := t.alerts.get(func() (situation.Alerts, error) {
 		return situation.ForTrip(t.trips.manager, t.row.ID, t.row.RouteID, t.agency.id), nil
 	})
 	return alerts
-}
-
-// AddStatusTo adds the stops and the trip that Status names to mentions. Call it
-// only if the status is published.
-func (t *Trip) AddStatusTo(ctx context.Context, mentions *reference.Mentions) error {
-	status, err := t.namedStatus(ctx)
-	if err != nil {
-		return err
-	}
-	mentions.AddStop(t.agency.id, status.closestStopID, status.nextStopID)
-	mentions.AddTrip(status.activeTripID)
-	return nil
-}
-
-// AddScheduleTo does the same for Schedule.
-func (t *Trip) AddScheduleTo(ctx context.Context, mentions *reference.Mentions) error {
-	schedule, err := t.namedSchedule(ctx)
-	if err != nil {
-		return err
-	}
-	mentions.AddStop(t.agency.id, schedule.stopIDs...)
-	mentions.AddTrip(schedule.nextTripID, schedule.previousTripID)
-	return nil
 }

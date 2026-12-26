@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"time"
 
+	gogtfs "github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/servicedate"
@@ -100,43 +101,45 @@ type Request struct {
 	VehicleID string           // optional: the vehicle the client asked for
 }
 
-// Find returns one trip. The error is ErrTripNotFound, ErrNotInService or
-// ErrVehicleNotOnTrip if there is nothing to return. Any other error means a
-// lookup failed.
-func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
+// Find returns one trip, and the run of the bus that serves it. The error is
+// ErrTripNotFound, ErrNotInService or ErrVehicleNotOnTrip if there is nothing to
+// return. Any other error means a lookup failed.
+func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, *Run, error) {
 	queries := ts.manager.GtfsDB.Queries.Memo(ctx)
 	row, err := queries.GetTrip(ctx, r.TripID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrTripNotFound
+		return nil, nil, ErrTripNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	route, err := queries.GetRoute(ctx, row.RouteID)
 	if err != nil {
-		return nil, fmt.Errorf("route %q of trip %q: %w", row.RouteID, row.ID, err)
+		return nil, nil, fmt.Errorf("route %q of trip %q: %w", row.RouteID, row.ID, err)
 	}
 	if route.AgencyID != r.Agency.id {
-		return nil, ErrTripNotFound
+		return nil, nil, ErrTripNotFound
 	}
 
 	trip := &Trip{trips: ts, row: row, agency: r.Agency, at: r.At, day: r.Day}
 	if r.Day == (servicedate.Date{}) {
 		if trip.day, err = ts.runningDay(ctx, trip, r.VehicleID != ""); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else if runs, err := ts.days.serviceActiveOn(ctx, row.ServiceID, r.Day); err != nil {
-		return nil, err
+		return nil, nil, err
 	} else if !runs {
-		return nil, ErrNotInService
+		return nil, nil, ErrNotInService
 	}
+	run := &Run{trips: ts, serves: trip}
 	if r.VehicleID != "" {
-		trip.vehicle = ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, r.Agency.id, row.ID, trip.midnight())
-		if trip.vehicle == nil {
-			return nil, ErrVehicleNotOnTrip
+		vehicle := ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, r.Agency.id, row.ID, trip.midnight())
+		if vehicle == nil {
+			return nil, nil, ErrVehicleNotOnTrip
 		}
+		run.vehicle = answer[*gogtfs.Vehicle]{asked: true, value: vehicle}
 	}
-	return trip, nil
+	return trip, run, nil
 }
 
 // runningDay returns the service day the trip is running on. After midnight,

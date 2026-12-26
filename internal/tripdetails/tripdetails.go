@@ -60,18 +60,18 @@ type TripQuery struct {
 // references are never nil without an error.
 func (a *Assembler) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetails, *models.ReferencesModel, error) {
 	ctx = gtfsdb.WithReadMemo(ctx)
-	trip, err := a.trip(ctx, q)
+	trip, run, err := a.find(ctx, q)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var mentions reference.Mentions
 	mentions.AddAgency(q.AgencyID)
-	mentions.AddSituations(trip.Situations(ctx)...)
+	mentions.AddSituations(trip.Alerts()...)
 	if q.Include.Trip {
 		mentions.AddTrip(trip.ID())
 	}
-	entry, err := tripEntry(ctx, trip, q.Include, &mentions)
+	entry, err := tripEntry(ctx, trip, run, q.Include, &mentions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -86,12 +86,12 @@ func (a *Assembler) ForTrip(ctx context.Context, q TripQuery) (*models.TripDetai
 	return entry, references, nil
 }
 
-// trip gets the trip that q asks about.
-func (a *Assembler) trip(ctx context.Context, q TripQuery) (*tripstatus.Trip, error) {
+// find gets the trip that q asks about, and the run of its bus.
+func (a *Assembler) find(ctx context.Context, q TripQuery) (*tripstatus.Trip, *tripstatus.Run, error) {
 	trips := tripstatus.NewTrips(a.manager, a.clock)
 	agency, err := trips.Agency(ctx, q.AgencyID)
 	if err != nil {
-		return nil, notFoundOr(err)
+		return nil, nil, notFoundOr(err)
 	}
 	location := agency.Location()
 	request := tripstatus.Request{
@@ -100,8 +100,8 @@ func (a *Assembler) trip(ctx context.Context, q TripQuery) (*tripstatus.Trip, er
 	if q.ServiceDate.IsSet() {
 		request.Day = servicedate.FromInstant(q.ServiceDate.In(location, time.Time{}), location)
 	}
-	trip, err := trips.Find(ctx, request)
-	return trip, notFoundOr(err)
+	trip, run, err := trips.Find(ctx, request)
+	return trip, run, notFoundOr(err)
 }
 
 // notFoundOr returns ErrNotFound if err means there is nothing to return, or else
@@ -117,12 +117,12 @@ func notFoundOr(err error) error {
 	return err
 }
 
-// tripEntry fills in one entry, and adds what it names to mentions.
-func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, mentions *reference.Mentions) (*models.TripDetails, error) {
+// tripEntry fills in one entry, and adds what it mentions to mentions.
+func tripEntry(ctx context.Context, trip *tripstatus.Trip, run *tripstatus.Run, include Include, mentions *reference.Mentions) (*models.TripDetails, error) {
 	entry := &models.TripDetails{
 		TripID:       trip.PublishedID(),
 		ServiceDate:  models.NewModelTime(trip.ServiceStart()),
-		SituationIDs: trip.Situations(ctx).IDs(),
+		SituationIDs: trip.Alerts().IDs(),
 	}
 	var err error
 	if entry.Frequency, err = trip.Frequency(ctx); err != nil {
@@ -132,36 +132,32 @@ func tripEntry(ctx context.Context, trip *tripstatus.Trip, include Include, ment
 	if include.Schedule {
 		// A schedule that can't be built is left out, but a status is a 500.
 		// That is how the endpoint behaves today.
-		if entry.Schedule, err = trip.Schedule(ctx); err != nil {
+		schedule, named, err := trip.Schedule(ctx)
+		if err != nil {
 			logging.ForComponent(ctx, "tripdetails").Warn("leaving out schedule", "tripID", trip.ID(), "error", err)
-		} else if err = trip.AddScheduleTo(ctx, mentions); err != nil {
-			return nil, err
+		} else {
+			entry.Schedule = schedule
+			mentions.Merge(named)
 		}
 	}
 
 	if include.Status {
-		if entry.Status, err = publishedStatus(ctx, trip); err != nil {
+		status, named, err := run.StatusFor(ctx, trip)
+		if err != nil {
 			return nil, err
 		}
-		if entry.Status != nil {
-			if err = trip.AddStatusTo(ctx, mentions); err != nil {
+		publish := !status.IsUntracked()
+		if !publish {
+			// Nothing is tracking it, so it has a status only if the timetable
+			// has it running now.
+			if publish, err = trip.ScheduledNow(ctx); err != nil {
 				return nil, err
 			}
 		}
+		if publish {
+			entry.Status = status
+			mentions.Merge(named)
+		}
 	}
 	return entry, nil
-}
-
-// publishedStatus returns the trip's status, or nil if it has none to publish:
-// nothing is tracking it, and the timetable doesn't have it running now.
-func publishedStatus(ctx context.Context, trip *tripstatus.Trip) (*models.TripStatus, error) {
-	status, err := trip.Status(ctx)
-	if err != nil || !status.IsUntracked() {
-		return status, err
-	}
-	scheduled, err := trip.ScheduledNow(ctx)
-	if err != nil || !scheduled {
-		return nil, err
-	}
-	return status, nil
 }
