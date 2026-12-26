@@ -33,9 +33,9 @@ needs to list them. An alert with no ID is ignored.
 
 ### `Merge(other)`
 
-Adds everything from another set, and returns that set's IDs. This is for list
-endpoints, where each trip has its own set and the response needs one combined set.
-Nothing calls it yet.
+Adds everything from another set, and returns that set's IDs. This is for an entry
+whose alerts come from two places, such as an arrival, which has its trip's alerts
+and its stop's. Nothing calls it yet.
 
 ### `IDs()`
 

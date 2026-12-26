@@ -5,8 +5,8 @@ changed, how it fits together, and what each method does.
 
 They describe what is **built**. The
 [target design](https://github.com/chughes87/maglev/tree/architecture-docs/docs/target)
-describes what the finished work would look like. [Differences from the
-target](#differences-from-the-target) lists where the two disagree.
+describes what the finished work would look like. [Compared with the
+target](#compared-with-the-target) lists what isn't built yet.
 
 ## The change in short
 
@@ -171,17 +171,10 @@ and trip they name, so nothing has to split a published ID to get it back.
 
 It isn't ready to merge.
 
-## Differences from the target
+## Compared with the target
 
-Building it showed five places where the target design is wrong:
-
-| The target says | The prototype needed |
-| --- | --- |
-| `Find` has one "nothing here" error | Three: no such trip, not running that day, and the vehicle isn't on this trip |
-| Nothing about checking the calendar | `Find` checks it, for the rule that a wrong service date is a 404 |
-| `Situations` can return an error | It can't fail, so it returns none |
-| Callers attach alerts to the references themselves | `reference.Set` does it, so that no caller can forget |
-| `VehicleID()` takes no context | It will need one, because it has to look things up (not built yet) |
+The target design now matches what is built here. Its design review lists
+[what the prototype changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-the-prototype-changed).
 
 Not built yet:
 
