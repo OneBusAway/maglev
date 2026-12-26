@@ -13,13 +13,12 @@ If those two disagree, the client has an ID that leads nowhere.
 same list for both places, and they can't disagree:
 
 ```go
-alerts := trip.Situations(ctx)
 entry.SituationIDs = alerts.IDs()
-refs.AddSituations(alerts...)
+names.Situations = alerts
 ```
 
-Here `refs` is the response's [`reference.Collector`](reference-collector.md), which
-publishes the full text.
+Here `names` is the entry's [`reference.Names`](reference-collector.md#referencenames).
+The response's `reference.Collector` takes it, and publishes the full text.
 
 It is a plain Go list (a "slice"), so you can loop over it or take its length. It
 holds nothing but the alerts.
@@ -30,8 +29,7 @@ holds nothing but the alerts.
 
 Returns the alerts for a trip, its route and its agency, with no repeats. This is
 where the rule for which alerts belong to a trip lives. Alerts that are only about
-one of its stops aren't included. [`Trip.Situations`](trip.md#situationsctx) calls
-it.
+one of its stops aren't included. [`Trip`](trip.md) calls it.
 
 ## Method
 

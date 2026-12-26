@@ -6,7 +6,7 @@ Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus
 · [Back to overview](README.md)
 
 `Trips` is the way into the `tripstatus` package. You ask it for a trip, and it
-gives you a [`Trip`](trip.md) that you can ask questions.
+gives you a [`Trip`](trip.md) that can describe itself.
 
 Make one `Trips` per request, and don't share it. It remembers the work done
 on each block, so that work happens once per request.

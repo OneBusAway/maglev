@@ -23,8 +23,8 @@ which way a stop faces.
 
 ### `Add(names)`
 
-Adds everything in a [`reference.Names`](#referencenames). `tripstatus` returns one
-with each status and schedule.
+Adds everything in a [`reference.Names`](#referencenames).
+[`Trip.Describe`](trip.md#describectx-parts) returns one with each entry.
 
 ### `AddAgency(ids...)`, `AddRoute(ids...)`, `AddTrip(ids...)`
 
@@ -65,8 +65,8 @@ The section includes the alerts, so no caller has to attach them.
 
 ## `reference.Names`
 
-A list of the stops and trips that part of a response names. It holds plain IDs, and
-the agency that each stop is published under. It does nothing by itself, so a package
+A list of the stops, trips, agencies and alerts that an entry names. It holds plain
+IDs, and the agency that each stop is published under. It does nothing by itself, so a package
 such as `tripstatus` can return one without knowing how references are built.
 
 ## Private helpers
