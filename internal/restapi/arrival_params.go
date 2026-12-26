@@ -2,14 +2,15 @@ package restapi
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"time"
 )
 
-// maxArrivalWindow caps minute-valued arrival-window parameters at one service
-// day to bound the per-request stop_time scan.
-const maxArrivalWindow = 24 * time.Hour
+// maxArrivalWindowMinutes caps minute-valued arrival-window parameters. Java
+// computes minutes*60000 in a 32-bit int, which overflows above this value.
+const maxArrivalWindowMinutes = math.MaxInt32 / 60000
 
 const (
 	defaultFrequencyBefore = 2 * time.Minute
@@ -17,9 +18,9 @@ const (
 )
 
 // parseMinutesValue reads a minute-valued window parameter, bounding it at
-// maxWindow. The bound is applied before the time.Duration conversion so huge
-// values cannot overflow into a negative duration.
-func parseMinutesValue(queryParams url.Values, key string, fallback, maxWindow time.Duration, addError func(string, string)) time.Duration {
+// maxArrivalWindowMinutes. The bound is applied before the time.Duration
+// conversion so huge values cannot overflow into a negative duration.
+func parseMinutesValue(queryParams url.Values, key string, fallback time.Duration, addError func(string, string)) time.Duration {
 	values, ok := queryParams[key]
 	if !ok || len(values) == 0 || values[0] == "" {
 		return fallback
@@ -34,8 +35,8 @@ func parseMinutesValue(queryParams url.Values, key string, fallback, maxWindow t
 		addError(key, "must be a non-negative integer")
 		return fallback
 	}
-	if minutes > int64(maxWindow/time.Minute) {
-		return maxWindow
+	if minutes > maxArrivalWindowMinutes {
+		return maxArrivalWindowMinutes * time.Minute
 	}
 	return time.Duration(minutes) * time.Minute
 }
