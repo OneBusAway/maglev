@@ -227,3 +227,45 @@ func TestTripUpdatesForAgencyHandler_RabaFeed(t *testing.T) {
 	}
 	assert.Equal(t, wantIDs, gotIDs)
 }
+
+func TestTripUpdatesForAgencyHandler_AssignedStopID(t *testing.T) {
+	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0")},
+		Entity: []*gtfsrt.FeedEntity{{
+			Id: proto.String("1"),
+			TripUpdate: &gtfsrt.TripUpdate{
+				Trip: &gtfsrt.TripDescriptor{TripId: proto.String("T1"), RouteId: proto.String("151")},
+				StopTimeUpdate: []*gtfsrt.TripUpdate_StopTimeUpdate{
+					{
+						StopSequence: proto.Uint32(1),
+						Arrival:      &gtfsrt.TripUpdate_StopTimeEvent{Time: proto.Int64(1797427800)},
+						StopTimeProperties: &gtfsrt.TripUpdate_StopTimeUpdate_StopTimeProperties{
+							AssignedStopId: proto.String("platform-2"),
+						},
+					},
+					{
+						StopSequence: proto.Uint32(2),
+						StopId:       proto.String("S2"),
+						Arrival:      &gtfsrt.TripUpdate_StopTimeEvent{Time: proto.Int64(1797427860)},
+					},
+				},
+			},
+		}},
+	})
+	require.NoError(t, err)
+	api, cleanup := createTestApiWithTripUpdates(t, clock.RealClock{}, payload)
+	defer cleanup()
+
+	resp, body := getRaw(t, api, tripUpdatesURL(testdata.Raba.ID, "TEST"), nil)
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	feed := decodeFeed(t, body)
+	require.Len(t, feed.GetEntity(), 1)
+	updates := feed.GetEntity()[0].GetTripUpdate().GetStopTimeUpdate()
+	require.Len(t, updates, 2)
+	assert.Nil(t, updates[0].StopId)
+	require.NotNil(t, updates[0].StopTimeProperties)
+	assert.Equal(t, "platform-2", updates[0].GetStopTimeProperties().GetAssignedStopId())
+	assert.Equal(t, "S2", updates[1].GetStopId())
+	assert.Nil(t, updates[1].StopTimeProperties)
+}
