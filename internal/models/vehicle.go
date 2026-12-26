@@ -5,8 +5,8 @@ type VehicleStatus struct {
 	LastLocationUpdateTime ModelTime   `json:"lastLocationUpdateTime"`
 	LastUpdateTime         ModelTime   `json:"lastUpdateTime"`
 	Location               *Location   `json:"location"`
-	TripID                 string      `json:"tripId"`
-	TripStatus             *TripStatus `json:"tripStatus"`
+	TripID                 string      `json:"tripId,omitempty"`
+	TripStatus             *TripStatus `json:"tripStatus,omitempty"`
 	OccupancyCapacity      int         `json:"occupancyCapacity"`
 	OccupancyCount         int         `json:"occupancyCount"`
 	OccupancyStatus        string      `json:"occupancyStatus,omitempty"`
@@ -17,4 +17,14 @@ type VehicleStatus struct {
 type Location struct {
 	Lat float64 `json:"lat"`
 	Lon float64 `json:"lon"`
+}
+
+// NewVehicleStatus returns a VehicleStatus with its defaults set.
+// OccupancyCapacity and OccupancyCount are -1, matching Java's
+// BeanFactoryV2 when no occupancy data is available.
+func NewVehicleStatus() VehicleStatus {
+	return VehicleStatus{
+		OccupancyCapacity: -1,
+		OccupancyCount:    -1,
+	}
 }

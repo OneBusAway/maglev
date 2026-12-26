@@ -44,7 +44,7 @@ type alertIndex struct {
 	byRouteStop map[routeStopKey][]FeedAlert
 	byTripStop  map[tripStopKey][]FeedAlert
 	// all keeps every indexed alert, including two feeds that publish the same
-	// raw alert id. The by* maps collapse those by id on lookup.
+	// raw alert id. Lookups deduplicate by the combined situation ID.
 	all []FeedAlert
 }
 
@@ -407,15 +407,17 @@ func (manager *Manager) Alerts() []FeedAlert {
 // feed's first configured agency and the creation time of its current content.
 func (manager *Manager) GetAlertsByIDs(tripID, routeID, agencyID string) []FeedAlert {
 	idx := manager.mergedRealtime().alerts
+	firstStaticAgencyID := manager.FirstStaticAgencyID()
 
 	seen := make(map[string]struct{})
 	var alerts []FeedAlert
 	// Invariant: alertIdx only contains alerts with non-empty IDs (rebuildMergedRealtimeLocked
-	// skips any alert where alert.ID == ""), so seen[a.ID] is sufficient for deduplication.
+	// skips any alert where alert.ID == ""), so the combined situation ID is safe to use.
 	addUnique := func(candidates []FeedAlert) {
 		for _, a := range candidates {
-			if _, ok := seen[a.ID]; !ok {
-				seen[a.ID] = struct{}{}
+			situationID := SituationID(a.ID, AgencyIDForAlert(a, firstStaticAgencyID))
+			if _, ok := seen[situationID]; !ok {
+				seen[situationID] = struct{}{}
 				alerts = append(alerts, a)
 			}
 		}
@@ -468,15 +470,15 @@ func (manager *Manager) GetAlertsForTrip(ctx context.Context, tripID string) []F
 // alerts followed by the agency-wide alerts of agencyID, the stop's agency.
 // Java's getServiceAlertsForStopId merges the same two sets, so an agency-wide
 // alert reaches a stop even when no arrival there carries it.
-// Deduplication by alert ID is done internally so callers never receive
-// duplicate entries even when the same alert ID appears in multiple feeds.
+// Deduplication by combined situation ID lets different agencies publish the
+// same raw alert ID without hiding one another.
 func (manager *Manager) GetAlertsForStop(stopID, agencyID string) []FeedAlert {
 	idx := manager.mergedRealtime().alerts
 	src := idx.byStop[stopID]
 	if agencyID != "" {
 		src = slices.Concat(src, idx.byAgency[agencyID])
 	}
-	return dedupeFeedAlerts(src)
+	return dedupeFeedAlerts(src, manager.FirstStaticAgencyID())
 }
 
 // GetAlertsForRouteStop returns alerts whose informed entity names both the
@@ -485,7 +487,7 @@ func (manager *Manager) GetAlertsForRouteStop(routeID, stopID string) []FeedAler
 	if routeID == "" || stopID == "" {
 		return nil
 	}
-	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byRouteStop[routeStopKey{routeID: routeID, stopID: stopID}])
+	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byRouteStop[routeStopKey{routeID: routeID, stopID: stopID}], manager.FirstStaticAgencyID())
 }
 
 // GetAlertsForTripStop returns alerts whose informed entity names both the
@@ -494,20 +496,22 @@ func (manager *Manager) GetAlertsForTripStop(tripID, stopID string) []FeedAlert 
 	if tripID == "" || stopID == "" {
 		return nil
 	}
-	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byTripStop[tripStopKey{tripID: tripID, stopID: stopID}])
+	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byTripStop[tripStopKey{tripID: tripID, stopID: stopID}], manager.FirstStaticAgencyID())
 }
 
-// dedupeFeedAlerts returns src with each alert ID kept once, in first-seen
-// order. An empty input yields nil so callers can treat "no alerts" uniformly.
-func dedupeFeedAlerts(src []FeedAlert) []FeedAlert {
+// dedupeFeedAlerts returns src with each combined situation ID kept once, in
+// first-seen order. An empty input yields nil so callers can treat "no alerts"
+// uniformly.
+func dedupeFeedAlerts(src []FeedAlert, firstStaticAgencyID string) []FeedAlert {
 	if len(src) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, len(src))
 	out := make([]FeedAlert, 0, len(src))
 	for _, a := range src {
-		if _, ok := seen[a.ID]; !ok {
-			seen[a.ID] = struct{}{}
+		situationID := SituationID(a.ID, AgencyIDForAlert(a, firstStaticAgencyID))
+		if _, ok := seen[situationID]; !ok {
+			seen[situationID] = struct{}{}
 			out = append(out, a)
 		}
 	}
@@ -636,7 +640,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		var ok bool
 		trips, ok = manager.attributeFeedTrips(ctx, logger, feedCfg, tripData.Trips)
 		if !ok {
-			return false
+			tripErr = errors.New("trip attribution failed")
 		}
 	}
 	if len(agencyFilter) > 0 && alertData != nil && alertErr == nil {
@@ -648,9 +652,10 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 				logging.LogError(logger, "Error resolving route agencies for realtime filter", err,
 					slog.String("feed", feedID))
 			}
-			return false
+			alertErr = err
+		} else {
+			alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap)
 		}
-		alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap)
 	}
 
 	var vehicleAgencies map[vehicleKey]string
@@ -658,12 +663,16 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		for i := range vehicleData.Vehicles {
 			vehicleData.Vehicles[i].Position = sanitizeVehiclePosition(vehicleData.Vehicles[i].Position)
 		}
-		normalizeVehicleTimestamps(vehicleData.Vehicles, time.Now())
+		normalizeVehicleTimestamps(vehicleData, time.Now())
 		var ok bool
 		vehicleData.Vehicles, vehicleAgencies, ok = manager.attributeFeedVehicles(ctx, logger, feedCfg, vehicleData.Vehicles)
 		if !ok {
-			return false
+			vehicleErr = errors.New("vehicle attribution failed")
 		}
+	}
+
+	if ctx.Err() != nil {
+		return false
 	}
 
 	manager.realTimeMutex.Lock()
@@ -944,10 +953,7 @@ const maxPlausibleTimestampAge = 100 * 365 * 24 * time.Hour
 // the feed freezes. With no header it takes the fetch time. It returns that feed
 // time.
 func normalizeTripUpdateTimestamps(tripData *gtfs.Realtime, fetchedAt time.Time) time.Time {
-	feedTime := fetchedAt
-	if tripData.CreatedAt.Unix() > 0 {
-		feedTime = timestampInSeconds(tripData.CreatedAt, fetchedAt)
-	}
+	feedTime := feedDataTime(tripData.CreatedAt, fetchedAt)
 	for i := range tripData.Trips {
 		timestamp := tripData.Trips[i].Timestamp
 		normalized := feedTime
@@ -960,17 +966,33 @@ func normalizeTripUpdateTimestamps(tripData *gtfs.Realtime, fetchedAt time.Time)
 }
 
 // normalizeVehicleTimestamps corrects vehicle timestamps that a feed sent in
-// milliseconds, as Java's ensureMillis does for vehicle positions too. Each
-// vehicle gets a new pointer because the parsed feed may share the old one.
-func normalizeVehicleTimestamps(vehicles []gtfs.Vehicle, fetchedAt time.Time) {
-	for i := range vehicles {
-		timestamp := vehicles[i].Timestamp
+// milliseconds, as Java's ensureMillis does for vehicle positions too. A zero
+// timestamp takes the feed's time, as a trip update's does: go-gtfs reads it
+// as 1970, which would put the vehicle outside every age window, while Java
+// dates the vehicle's record by the feed (GtfsRealtimeTripLibrary.java:532).
+// Each vehicle gets a new pointer because the parsed feed may share the old one.
+func normalizeVehicleTimestamps(vehicleData *gtfs.Realtime, fetchedAt time.Time) {
+	feedTime := feedDataTime(vehicleData.CreatedAt, fetchedAt)
+	for i := range vehicleData.Vehicles {
+		timestamp := vehicleData.Vehicles[i].Timestamp
 		if timestamp == nil {
 			continue
 		}
-		normalized := timestampInSeconds(*timestamp, fetchedAt)
-		vehicles[i].Timestamp = &normalized
+		normalized := feedTime
+		if timestamp.Unix() != 0 {
+			normalized = timestampInSeconds(*timestamp, fetchedAt)
+		}
+		vehicleData.Vehicles[i].Timestamp = &normalized
 	}
+}
+
+// feedDataTime is when a feed's data was produced: its header time, corrected
+// from milliseconds, or the fetch time when the header is missing or zero.
+func feedDataTime(headerTime, fetchedAt time.Time) time.Time {
+	if headerTime.Unix() > 0 {
+		return timestampInSeconds(headerTime, fetchedAt)
+	}
+	return fetchedAt
 }
 
 // timestampInSeconds corrects a time parsed from a millisecond value as seconds.

@@ -37,6 +37,8 @@ func TestTripsForLocationQueryBudget(t *testing.T) {
 		query      string
 		maxQueries int64
 	}{
+		{name: "default options", query: "", maxQueries: 39},
+		{name: "status only", query: "&includeStatus=true", maxQueries: 49},
 		{name: "schedule only", query: "&includeSchedule=true", maxQueries: 46},
 		{name: "status and schedule", query: "&includeStatus=true&includeSchedule=true", maxQueries: 54},
 	}

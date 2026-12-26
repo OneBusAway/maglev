@@ -3,12 +3,12 @@ package gtfsdb
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/nulls"
 )
 
@@ -113,58 +113,55 @@ func TestStoreGtfsData_FeedInfoMakesTableCountsWork(t *testing.T) {
 	assert.Equal(t, 1, counts["feed_info"])
 }
 
-// TestDatabaseMigration_FeedInfoInvalidatesImportSource checks that an
-// existing database gaining the feed_info table re-imports its feed on the
-// next startup, so the table is filled without waiting for the feed to change.
-func TestDatabaseMigration_FeedInfoInvalidatesImportSource(t *testing.T) {
-	const source = "https://example.com/gtfs.zip"
-	tests := []struct {
-		name           string
-		hasFeedInfo    bool
-		wantFileSource string
-	}{
-		{name: "new feed_info table forces a re-import", wantFileSource: ""},
-		{name: "existing feed_info table keeps the import", hasFeedInfo: true, wantFileSource: source},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			db, err := sql.Open(DriverName, filepath.Join(t.TempDir(), "v2.db"))
-			require.NoError(t, err)
-			defer func() { _ = db.Close() }()
+// TestDatabaseMigration_FeedInfoTable checks that upgrading a version 6
+// database creates feed_info. The upgrade clears file_hash, so the next
+// startup re-imports the feed and fills the table.
+func TestDatabaseMigration_FeedInfoTable(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewClient(Config{DBPath: filepath.Join(t.TempDir(), "v6.db"), Env: appconf.Development})
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
 
-			_, err = db.ExecContext(ctx, `
-				CREATE TABLE import_metadata (
-					id INTEGER PRIMARY KEY CHECK (id = 1),
-					file_hash TEXT NOT NULL,
-					import_time INTEGER NOT NULL,
-					file_source TEXT NOT NULL,
-					feed_expires_at INTEGER
-				) STRICT;
-				INSERT INTO import_metadata (id, file_hash, import_time, file_source)
-				VALUES (1, 'abc12345', 1000, '`+source+`');
-				PRAGMA user_version = 2;
-			`)
-			require.NoError(t, err)
-			if tt.hasFeedInfo {
-				_, err = db.ExecContext(ctx, `CREATE TABLE feed_info (feed_id TEXT NOT NULL PRIMARY KEY)`)
-				require.NoError(t, err)
-			}
+	// A version 6 database has the current schema without feed_info.
+	_, err = client.DB.ExecContext(ctx, `
+		DROP TABLE feed_info;
+		INSERT INTO import_metadata (id, file_hash, import_time, file_source)
+		VALUES (1, 'abc12345', 1000, 'https://example.com/gtfs.zip');
+		PRAGMA user_version = 6;
+	`)
+	require.NoError(t, err)
 
-			require.NoError(t, performDatabaseMigration(ctx, db))
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
 
-			var fileHash, fileSource string
-			require.NoError(t, db.QueryRowContext(ctx,
-				`SELECT file_hash, file_source FROM import_metadata WHERE id = 1`,
-			).Scan(&fileHash, &fileSource))
-			assert.Equal(t, "abc12345", fileHash, "migration should preserve file_hash")
-			assert.Equal(t, tt.wantFileSource, fileSource)
+	var feedInfoTables int
+	require.NoError(t, client.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'feed_info'`,
+	).Scan(&feedInfoTables))
+	assert.Equal(t, 1, feedInfoTables)
 
-			var feedInfoTables int
-			require.NoError(t, db.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'feed_info'`,
-			).Scan(&feedInfoTables))
-			assert.Equal(t, 1, feedInfoTables)
-		})
-	}
+	var fileHash string
+	require.NoError(t, client.DB.QueryRowContext(ctx,
+		`SELECT file_hash FROM import_metadata WHERE id = 1`,
+	).Scan(&fileHash))
+	assert.Empty(t, fileHash, "a schema upgrade re-imports the feed")
+}
+
+func TestSkipIfImported_FeedIDChangeReimports(t *testing.T) {
+	client := newTestClient(t)
+	feed := feedWithFeedInfo(t, fullFeedInfo)
+	storeFeed(t, client, feed, FeedIdentity{Hash: smallFeedHash, Source: "source", FeedID: "metro"})
+
+	skipped, err := client.SkipIfImported(t.Context(), FeedIdentity{Hash: smallFeedHash, Source: "source", FeedID: "metro"})
+	require.NoError(t, err)
+	assert.True(t, skipped, "the same feed ID is already imported")
+
+	skipped, err = client.SkipIfImported(t.Context(), FeedIdentity{Hash: smallFeedHash, Source: "source", FeedID: "other"})
+	require.NoError(t, err)
+	assert.False(t, skipped, "a changed feed ID must not keep the old feed_info row")
+
+	storeFeed(t, client, feed, FeedIdentity{Hash: smallFeedHash, Source: "source", FeedID: "other"})
+	rows, err := client.Queries.ListFeedInfo(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "other", rows[0].FeedID)
 }

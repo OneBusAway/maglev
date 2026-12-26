@@ -681,3 +681,79 @@ func TestBulkInsertCalendarDates(t *testing.T) {
 		assert.Equal(t, int64(2), exceptionType, "Should have replaced with second exception_type")
 	})
 }
+
+func TestBulkInsertTranslations(t *testing.T) {
+	config := Config{
+		DBPath: ":memory:",
+		Env:    appconf.Test,
+	}
+
+	client, err := NewClient(config)
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	ctx := context.Background()
+
+	batchSize := client.config.SafeBatchSize(len(translationInsert.columns))
+
+	testCases := []struct {
+		name  string
+		count int
+	}{
+		{"Empty batch", 0},
+		{"Single record", 1},
+		{"Small batch", 50},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.DB.ExecContext(ctx, "DELETE FROM translations")
+			require.NoError(t, err)
+
+			translations := make([]CreateTranslationParams, tc.count)
+			for i := 0; i < tc.count; i++ {
+				recordID := sql.NullString{String: fmt.Sprintf("stop_%d", i), Valid: true}
+				var fieldValue sql.NullString
+				if i%2 == 1 {
+					recordID = sql.NullString{}
+					fieldValue = sql.NullString{String: fmt.Sprintf("Stop Name %d", i), Valid: true}
+				}
+
+				translations[i] = CreateTranslationParams{
+					TableName:   "stops",
+					FieldName:   "stop_name",
+					Language:    "nl",
+					Translation: fmt.Sprintf("Vertaling %d", i),
+					RecordID:    recordID,
+					RecordSubID: sql.NullString{},
+					FieldValue:  fieldValue,
+				}
+			}
+
+			err = client.bulkInsertTranslations(ctx, slices.Values(translations), nil)
+			require.NoError(t, err, "Bulk insert should succeed")
+
+			var count int
+			err = client.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM translations").Scan(&count)
+			require.NoError(t, err)
+			assert.Equal(t, tc.count, count, "Should insert exactly %d records", tc.count)
+
+			if tc.count > 0 {
+				var firstTranslation string
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT translation FROM translations ORDER BY id ASC LIMIT 1").Scan(&firstTranslation)
+				require.NoError(t, err)
+				assert.Equal(t, "Vertaling 0", firstTranslation, "First record should match index 0")
+
+				var lastTranslation string
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT translation FROM translations ORDER BY id DESC LIMIT 1").Scan(&lastTranslation)
+				require.NoError(t, err)
+				assert.Equal(t, fmt.Sprintf("Vertaling %d", tc.count-1), lastTranslation, "Last record should match last index")
+			}
+		})
+	}
+}

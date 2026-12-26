@@ -2251,3 +2251,40 @@ func TestRepeatedVisitsUseEarlierEquivalentPass(t *testing.T) {
 	distances := projectStopsInSequence([]string{"A", "A"}, map[string]gtfsdb.Stop{"A": {}}, shape, cumulative)
 	require.Equal(t, []float64{0, cumulative[2]}, distances)
 }
+
+func TestPositionAndOrientationAtDistance_DuplicatePoints(t *testing.T) {
+	tests := []struct {
+		name     string
+		dis      float64
+		shape    []gtfsdb.GetShapePointsByTripIDRow
+		expected float64
+	}{
+		{
+			name: "Duplicates and non duplicates",
+			dis:  0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 41.0, Lon: -122.0},
+			},
+			expected: 90.0,
+		},
+		{
+			name: "Duplicates only",
+			dis:  0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+			},
+			expected: -1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			shape := shapeRowsToPoints(tc.shape)
+			_, got := positionAndOrientationAtDistance(shape, preCalculateCumulativeDistances(shape), tc.dis)
+			assert.InDelta(t, tc.expected, got, 1e-6)
+		})
+	}
+}

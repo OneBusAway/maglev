@@ -404,11 +404,25 @@ func PaginateSlice[T any](items []T, offset, limit int) ([]T, bool) {
 // MaxCommentLength defines the maximum allowed characters for a user comment
 const MaxCommentLength = 500
 
+// MaxReportFieldLength defines the maximum allowed characters for a problem
+// report's ID, code, date and vehicle number fields.
+const MaxReportFieldLength = 255
+
 // TruncateComment safely truncates a comment to MaxCommentLength runes.
 func TruncateComment(s string) string {
+	return truncateRunes(s, MaxCommentLength)
+}
+
+// TruncateReportField safely truncates a problem report field to
+// MaxReportFieldLength runes.
+func TruncateReportField(s string) string {
+	return truncateRunes(s, MaxReportFieldLength)
+}
+
+func truncateRunes(s string, maxRunes int) string {
 	runes := []rune(s)
-	if len(runes) > MaxCommentLength {
-		return string(runes[:MaxCommentLength])
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
 	}
 	return s
 }
@@ -504,4 +518,61 @@ func ClampRadius(radius float64) float64 {
 		return models.MaxSearchRadiusInMeters
 	}
 	return radius
+}
+
+// MaxRouteTypeTokens bounds how many routeType values one request may supply.
+const MaxRouteTypeTokens = 100
+
+// splitRouteTypeTokens splits raw "routeType" query values on commas and reports
+// whether the total token count exceeds MaxRouteTypeTokens.
+func splitRouteTypeTokens(values []string) ([]string, bool) {
+	var tokens []string
+	tokenCount := 0
+	for _, raw := range values {
+		if raw == "" {
+			continue
+		}
+		for _, token := range strings.Split(raw, ",") {
+			tokenCount++
+			if tokenCount > MaxRouteTypeTokens {
+				return nil, true
+			}
+			if trimmed := strings.TrimSpace(token); trimmed != "" {
+				tokens = append(tokens, trimmed)
+			}
+		}
+	}
+	return tokens, false
+}
+
+func setRouteTypeError(fieldErrors map[string][]string, msg string) map[string][]string {
+	if fieldErrors == nil {
+		fieldErrors = make(map[string][]string)
+	}
+	fieldErrors["routeType"] = []string{msg}
+	return fieldErrors
+}
+
+// ParseRouteTypesParam parses all "routeType" query parameters, accepting both
+// repeated parameters (e.g. routeType=0&routeType=3) and comma-separated lists
+// (e.g. routeType=0,3). Returns nil if no routeType values are present.
+func ParseRouteTypesParam(params url.Values, fieldErrors map[string][]string) ([]int, map[string][]string) {
+	tokens, tooMany := splitRouteTypeTokens(params["routeType"])
+	if tooMany {
+		msg := fmt.Sprintf("too many route types (maximum %d allowed)", MaxRouteTypeTokens)
+		return nil, setRouteTypeError(fieldErrors, msg)
+	}
+	if len(tokens) == 0 {
+		return nil, fieldErrors
+	}
+
+	routeTypes := make([]int, 0, len(tokens))
+	for _, token := range tokens {
+		rt, err := strconv.ParseInt(token, 10, 32)
+		if err != nil {
+			return nil, setRouteTypeError(fieldErrors, `Invalid field value for field "routeType".`)
+		}
+		routeTypes = append(routeTypes, int(rt))
+	}
+	return routeTypes, fieldErrors
 }

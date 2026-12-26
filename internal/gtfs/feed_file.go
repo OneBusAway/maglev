@@ -114,11 +114,7 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating GTFS request: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
-	var originScopedHeaders []string
-	if config.StaticAuthHeaderKey != "" && config.StaticAuthHeaderValue != "" {
-		req.Header.Set(config.StaticAuthHeaderKey, config.StaticAuthHeaderValue)
-		originScopedHeaders = append(originScopedHeaders, config.StaticAuthHeaderKey)
-	}
+	originScopedHeaders := applyStaticFeedHeaders(req, config)
 
 	client := clientWithOriginScopedHeaders(staticHTTPClient, originScopedHeaders)
 	resp, err := client.Do(req)
@@ -141,6 +137,22 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 		return nil, fmt.Errorf("static GTFS response exceeds size limit of %d bytes", maxStaticFeedBytes)
 	}
 	return feed, nil
+}
+
+// applyStaticFeedHeaders sets legacy auth headers and the headers map on req,
+// returning the header names that must be stripped on cross-origin redirects.
+// When a key appears in both, StaticHeaders wins to match RT feed precedence.
+func applyStaticFeedHeaders(req *http.Request, config Config) []string {
+	originScopedHeaders := make([]string, 0, len(config.StaticHeaders)+1)
+	if config.StaticAuthHeaderKey != "" && config.StaticAuthHeaderValue != "" {
+		req.Header.Set(config.StaticAuthHeaderKey, config.StaticAuthHeaderValue)
+		originScopedHeaders = append(originScopedHeaders, config.StaticAuthHeaderKey)
+	}
+	for key, value := range config.StaticHeaders {
+		req.Header.Set(key, value)
+		originScopedHeaders = append(originScopedHeaders, key)
+	}
+	return originScopedHeaders
 }
 
 // copyToFeedFile writes r to a new feed file and hashes it on the way. The

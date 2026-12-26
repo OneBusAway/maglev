@@ -141,10 +141,11 @@ func (api *RestAPI) loadSituationTripAgencies(ctx context.Context, ids []string,
 	}
 }
 
-// situationConsequences preserves an empty array for absent or unknown effects.
-func situationConsequences(effect gtfs.AlertEffect) []models.SituationConsequence {
+// situationConsequences emits one consequence when the alert has an effect
+// (including explicit UNKNOWN_EFFECT) and an empty array otherwise.
+func situationConsequences(alert gtfs.Alert) []models.SituationConsequence {
 	consequences := make([]models.SituationConsequence, 0)
-	if alertHasEffect(effect) {
+	if alertHasEffect(alert) {
 		consequences = append(consequences, models.SituationConsequence{
 			Condition: "",
 			ConditionDetails: &models.SituationConditionDetails{
@@ -169,7 +170,7 @@ func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAge
 		ActiveWindows:      situationActiveWindows(alert.Alert),
 		AllAffects:         situationAffectedEntities(alert, agencies),
 		ConsequenceMessage: "",
-		Consequences:       situationConsequences(alert.Effect),
+		Consequences:       situationConsequences(alert.Alert),
 		PublicationWindows: []any{},
 		Reason:             mapAlertCauseToReason(alert.Cause),
 		Severity:           situationSeverityNoImpact,

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/utils"
 )
@@ -23,12 +24,16 @@ func (api *RestAPI) vehiclePositionsForAgencyHandler(w http.ResponseWriter, r *h
 	}
 
 	positions := api.GtfsManager.VehiclePositionsForAgency(agencyID)
-	body, err := encodeGtfsRealtimeFeed(newVehiclePositionsFeed(positions))
+	body, err := positions.Encoded(encodeVehiclePositionsFeed)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
 	}
 	writeGtfsRealtimeFeed(w, r, body)
+}
+
+func encodeVehiclePositionsFeed(positions internalgtfs.AgencyVehiclePositions) ([]byte, error) {
+	return encodeGtfsRealtimeFeed(newVehiclePositionsFeed(positions))
 }
 
 // gtfsRealtimeAgencyID reads the agency ID of a GTFS-RT export request and

@@ -364,6 +364,14 @@ func TestToGtfsConfigData_WarnsAboutIgnoredStaticFeeds(t *testing.T) {
 			},
 		},
 		{
+			name: "headers on the loaded feed do not warn",
+			feeds: []GtfsStaticFeed{{
+				ID:      "metro",
+				URL:     "https://example.com/a.zip",
+				Headers: map[string]string{"Authorization": "Bearer x"},
+			}},
+		},
+		{
 			name: "unused fields on the loaded feed are named",
 			feeds: []GtfsStaticFeed{{
 				ID:               "metro",
@@ -375,7 +383,7 @@ func TestToGtfsConfigData_WarnsAboutIgnoredStaticFeeds(t *testing.T) {
 			wantInLog: []string{
 				"accepted but not applied",
 				"feed=metro",
-				"unused_fields=\"[agency-id-mappings headers]\"",
+				"unused_fields=[agency-id-mappings]",
 			},
 		},
 	}
@@ -408,7 +416,12 @@ func TestIsHTTPURL(t *testing.T) {
 		{source: "./a.zip", want: false},
 		{source: "/data/a.zip", want: false},
 		{source: "file:///data/a.zip", want: false},
-		{source: "HTTPS://example.com/a.zip", want: false},
+		{source: "HTTPS://example.com/a.zip", want: true},
+		{source: "HTTP://example.com/a.zip", want: true},
+		{source: "Https://example.com/a.zip", want: true},
+		{source: "hTtP://example.com/a.zip", want: true},
+		{source: "example.com/a.zip", want: false},
+		{source: "", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.source, func(t *testing.T) {

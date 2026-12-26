@@ -107,7 +107,9 @@ func (api *RestAPI) activeTripAgencyID(ctx context.Context, bareTripID, fallback
 // the caller has already looked up the vehicle). A supplied position-reporting
 // vehicle remains usable after its trip-update record expires; a trip-update-only
 // vehicle still requires a live record. Pass nil to apply automatic record-based
-// retention via vehicleForTrip.
+// retention via vehicleForTrip. A failed lookup is logged and the status is
+// built without a vehicle, so one list entry degrades instead of losing its
+// whole status. Single-item endpoints look the vehicle up themselves and fail.
 //
 // tripID is used for DB lookups (stop times, shapes, block sequence). For DUPLICATED
 // trips whose synthetic ActiveTripID has no DB entry, set tripID to the base/static
@@ -129,7 +131,12 @@ func (api *RestAPI) BuildTripStatus(
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	if vehicle == nil {
-		vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
+		var err error
+		vehicle, err = api.vehicleForTrip(ctx, tripID, serviceDate)
+		if err != nil {
+			logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
+				"vehicle lookup failed for trip status", err)
+		}
 	} else {
 		checked := api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
 		if checked != nil || isTripUpdateVehicle(vehicle) {
@@ -1589,6 +1596,7 @@ func interpolateDistance(cumulativeDistances []float64, segmentLength float64, i
 
 // inferOrientationFromShape computes the OBA orientation (degrees, 0=East, 90=North)
 // for a vehicle at (lat, lon) by finding the closest shape segment and returning its heading.
+// The geometry loader skips consecutive duplicate points.
 // Returns -1 if the shape has fewer than 2 points.
 func inferOrientationFromShape(lat, lon float64, shape []gtfs.ShapePoint) float64 {
 	if len(shape) < 2 {

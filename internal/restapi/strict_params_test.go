@@ -24,6 +24,7 @@ func TestStrictIncludeReferencesAcrossHandlers(t *testing.T) {
 	defer api.Shutdown()
 	api.rateLimiter = NewRateLimitMiddleware(10000, time.Second, nil, api.Clock)
 	endpoints := []string{
+		"arrivals-and-departures-for-stop/1_any",
 		"route/1_any", "trips-for-location", "schedule-for-stop/1_any", "vehicles-for-agency/unknown",
 		"stops-for-location", "routes-for-agency/unknown", "search/route", "agencies-with-coverage",
 		"search/stop", "trip-details/1_any", "trip/1_any", "stops-for-route/1_any", "stop/1_any",
@@ -76,6 +77,8 @@ func TestStrictProblemReportsWithStop(t *testing.T) {
 		wantLat      sql.NullFloat64
 		wantLon      sql.NullFloat64
 		wantAccuracy sql.NullFloat64
+		wantCode     sql.NullString
+		wantComment  sql.NullString
 	}{
 		{name: "omitted optional fields"},
 		{name: "empty optional fields", params: "&userLat=&userLon=&userLocationAccuracy="},
@@ -86,6 +89,12 @@ func TestStrictProblemReportsWithStop(t *testing.T) {
 			wantLon:      sql.NullFloat64{Float64: 0, Valid: true},
 			wantAccuracy: sql.NullFloat64{Float64: 0, Valid: true},
 		},
+		{
+			name:        "negative accuracy clears location fields",
+			params:      "&code=other&userComment=bad+gps&userLat=47.6&userLon=-122.3&userLocationAccuracy=-10",
+			wantCode:    sql.NullString{String: "other", Valid: true},
+			wantComment: sql.NullString{String: "bad gps", Valid: true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -93,11 +102,14 @@ func TestStrictProblemReportsWithStop(t *testing.T) {
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 
 			var lat, lon, accuracy sql.NullFloat64
-			err := api.GtfsManager.GtfsDB.DB.QueryRow("SELECT user_lat, user_lon, user_location_accuracy FROM problem_reports_stop"+filter+" ORDER BY id DESC LIMIT 1").Scan(&lat, &lon, &accuracy)
+			var code, comment sql.NullString
+			err := api.GtfsManager.GtfsDB.DB.QueryRow("SELECT user_lat, user_lon, user_location_accuracy, code, user_comment FROM problem_reports_stop"+filter+" ORDER BY id DESC LIMIT 1").Scan(&lat, &lon, &accuracy, &code, &comment)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantLat, lat)
 			assert.Equal(t, tt.wantLon, lon)
 			assert.Equal(t, tt.wantAccuracy, accuracy)
+			assert.Equal(t, tt.wantCode, code)
+			assert.Equal(t, tt.wantComment, comment)
 		})
 	}
 	require.NoError(t, api.GtfsManager.GtfsDB.DB.QueryRow("SELECT count(*) FROM problem_reports_stop"+filter).Scan(&count))
@@ -145,6 +157,8 @@ func TestStrictProblemReportsWithTrip(t *testing.T) {
 		wantLon       sql.NullFloat64
 		wantAccuracy  sql.NullFloat64
 		wantOnVehicle sql.NullInt64
+		wantCode      sql.NullString
+		wantComment   sql.NullString
 	}{
 		{name: "omitted optional fields"},
 		{name: "empty optional fields", params: "&userLat=&userLon=&userLocationAccuracy=&userOnVehicle="},
@@ -156,6 +170,13 @@ func TestStrictProblemReportsWithTrip(t *testing.T) {
 			wantAccuracy:  sql.NullFloat64{Float64: 0, Valid: true},
 			wantOnVehicle: sql.NullInt64{Int64: 0, Valid: true},
 		},
+		{
+			name:          "negative accuracy clears location fields",
+			params:        "&code=other&userComment=bad+gps&userLat=47.6&userLon=-122.3&userLocationAccuracy=-10&userOnVehicle=true",
+			wantOnVehicle: sql.NullInt64{Int64: 1, Valid: true},
+			wantCode:      sql.NullString{String: "other", Valid: true},
+			wantComment:   sql.NullString{String: "bad gps", Valid: true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,12 +185,15 @@ func TestStrictProblemReportsWithTrip(t *testing.T) {
 
 			var lat, lon, accuracy sql.NullFloat64
 			var onVehicle sql.NullInt64
-			err := api.GtfsManager.GtfsDB.DB.QueryRow("SELECT user_lat, user_lon, user_location_accuracy, user_on_vehicle FROM problem_reports_trip"+filter+" ORDER BY id DESC LIMIT 1").Scan(&lat, &lon, &accuracy, &onVehicle)
+			var code, comment sql.NullString
+			err := api.GtfsManager.GtfsDB.DB.QueryRow("SELECT user_lat, user_lon, user_location_accuracy, user_on_vehicle, code, user_comment FROM problem_reports_trip"+filter+" ORDER BY id DESC LIMIT 1").Scan(&lat, &lon, &accuracy, &onVehicle, &code, &comment)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantLat, lat)
 			assert.Equal(t, tt.wantLon, lon)
 			assert.Equal(t, tt.wantAccuracy, accuracy)
 			assert.Equal(t, tt.wantOnVehicle, onVehicle)
+			assert.Equal(t, tt.wantCode, code)
+			assert.Equal(t, tt.wantComment, comment)
 		})
 	}
 	require.NoError(t, api.GtfsManager.GtfsDB.DB.QueryRow("SELECT count(*) FROM problem_reports_trip"+filter).Scan(&count))

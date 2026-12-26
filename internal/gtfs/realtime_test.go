@@ -1358,7 +1358,7 @@ func TestVehicleMerge_RetainedVehicleReleasesTakenTrip(t *testing.T) {
 					positionOnTrip("V2", "trip-x", 47.4+float32(i)/10, tc.liveTimestamp),
 				}))
 
-				vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+				vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "trip-x")
 				require.NotNil(t, vehicle)
 				assert.Equal(t, "V2", vehicle.ID.ID)
 
@@ -1392,7 +1392,7 @@ func TestVehicleMerge_RetainedVehicleKeepsUntakenTrip(t *testing.T) {
 		positionOnTrip("V2", "trip-y", 47.4, nil),
 	}))
 
-	vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+	vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "trip-x")
 	require.NotNil(t, vehicle)
 	assert.Equal(t, "V1", vehicle.ID.ID)
 	require.Len(t, manager.GetRealTimeVehicles(), 2, "retention must remain unchanged")
@@ -1440,7 +1440,7 @@ func TestVehicleMerge_RetainedVehicleReleasesTripTakenInAnotherFeed(t *testing.T
 				updateFeed(tc.liveFeed, now.Add(30*time.Second))
 			}
 
-			vehicle := manager.GetVehicleForTrip(context.Background(), "trip-x")
+			vehicle := mustGetVehicleForTrip(t, manager, context.Background(), "trip-x")
 			require.NotNil(t, vehicle)
 			assert.Equal(t, tc.wantTripOwner, vehicle.ID.ID)
 
@@ -2127,9 +2127,8 @@ func TestAlertIndex_NilInformedEntitiesExcludedFromAllBuckets(t *testing.T) {
 
 func TestAlertIndex_CrossFeedDeduplication(t *testing.T) {
 	stopID := "stop1"
-	// The same alert ID appears in two feeds. GetAlertsForStop deduplicates
-	// by alert ID internally, so the caller always receives exactly one entry
-	// regardless of how many feeds contributed the same alert.
+	// With no agency metadata, the same raw alert ID has the same situation ID
+	// in both feeds, so GetAlertsForStop returns one entry.
 	manager := &Manager{
 		realTimeMutex: sync.RWMutex{},
 		feedAlerts: map[string][]gtfs.Alert{
@@ -2147,8 +2146,8 @@ func TestAlertIndex_CrossFeedDeduplication(t *testing.T) {
 func TestAlertIndex_CrossFeedDeduplicationByIDs(t *testing.T) {
 	routeID := "route1"
 	tripID := gtfs.TripID{ID: "trip1"}
-	// The same alert ID appears in two feeds and is reachable through different
-	// buckets. GetAlertsByIDs must still deduplicate by alert ID before returning.
+	// With no agency metadata, the same raw alert ID has the same situation ID
+	// in both feeds and is reachable through different buckets.
 	manager := &Manager{
 		realTimeMutex: sync.RWMutex{},
 		feedAlerts: map[string][]gtfs.Alert{
@@ -2159,8 +2158,90 @@ func TestAlertIndex_CrossFeedDeduplicationByIDs(t *testing.T) {
 	manager.rebuildMergedRealtimeLocked()
 
 	alerts := manager.GetAlertsByIDs(tripID.ID, routeID, "")
-	assert.Len(t, alerts, 1, "GetAlertsByIDs deduplicates by alert ID across feeds")
+	assert.Len(t, alerts, 1, "GetAlertsByIDs deduplicates identical situation IDs across feeds")
 	assert.Equal(t, "alert1", alerts[0].ID)
+}
+
+func TestAlertIndex_DeduplicatesByCombinedSituationID(t *testing.T) {
+	const alertID = "shared-alert"
+
+	routeID := "shared-route"
+	stopID := "shared-stop"
+	tripID := gtfs.TripID{ID: "shared-trip"}
+
+	tests := []struct {
+		name                string
+		firstFeedAgencyID   string
+		secondFeedAgencyID  string
+		firstStaticAgencyID string
+		want                int
+	}{
+		{
+			name:                "different feed agencies retain both alerts",
+			firstFeedAgencyID:   "agency-a",
+			secondFeedAgencyID:  "agency-b",
+			firstStaticAgencyID: "static-agency",
+			want:                2,
+		},
+		{
+			name:                "same feed agency deduplicates the alert",
+			firstFeedAgencyID:   "agency-a",
+			secondFeedAgencyID:  "agency-a",
+			firstStaticAgencyID: "static-agency",
+			want:                1,
+		},
+		{
+			name:                "feeds without agency IDs use the first static agency",
+			firstStaticAgencyID: "static-agency",
+			want:                1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			feeds := []RTFeedConfig{{ID: "feed-0"}, {ID: "feed-1"}}
+			if tt.firstFeedAgencyID != "" {
+				feeds[0].AgencyIDs = []string{tt.firstFeedAgencyID}
+			}
+			if tt.secondFeedAgencyID != "" {
+				feeds[1].AgencyIDs = []string{tt.secondFeedAgencyID}
+			}
+
+			informedEntities := []gtfs.AlertInformedEntity{
+				{StopID: &stopID},
+				{RouteID: &routeID},
+				{TripID: &tripID},
+				{RouteID: &routeID, StopID: &stopID},
+				{TripID: &tripID, StopID: &stopID},
+			}
+
+			manager := &Manager{
+				realTimeMutex: sync.RWMutex{},
+				config:        Config{RTFeeds: feeds},
+				firstAgencyID: tt.firstStaticAgencyID,
+				feedAlerts: map[string][]gtfs.Alert{
+					"feed-0": {{
+						ID:               alertID,
+						InformedEntities: informedEntities,
+					}},
+					"feed-1": {{
+						ID:               alertID,
+						InformedEntities: informedEntities,
+					}},
+				},
+			}
+			manager.rebuildMergedRealtimeLocked()
+
+			assert.Len(t, manager.GetAlertsByIDs(tripID.ID, routeID, ""), tt.want,
+				"GetAlertsByIDs should deduplicate by combined situation ID")
+			assert.Len(t, manager.GetAlertsForStop(stopID, ""), tt.want,
+				"GetAlertsForStop should deduplicate by combined situation ID")
+			assert.Len(t, manager.GetAlertsForRouteStop(routeID, stopID), tt.want,
+				"GetAlertsForRouteStop should deduplicate by combined situation ID")
+			assert.Len(t, manager.GetAlertsForTripStop(tripID.ID, stopID), tt.want,
+				"GetAlertsForTripStop should deduplicate by combined situation ID")
+		})
+	}
 }
 
 // encodeVehicleFeed constructs a GTFS-RT protobuf payload containing
@@ -2644,6 +2725,7 @@ func TestUpdateFeedRealtime_NormalizesVehicleTimestamps(t *testing.T) {
 	}{
 		{name: "seconds are kept", timestamp: uint64(reportTime.Unix())},
 		{name: "milliseconds are converted", timestamp: uint64(reportTime.UnixMilli())},
+		{name: "zero takes the header time", timestamp: 0},
 	}
 
 	for _, tt := range tests {
@@ -2781,4 +2863,39 @@ func TestPollFeedLogRedactsConfiguredURLs(t *testing.T) {
 	assert.NotContains(t, output, "TRIP_SECRET")
 	assert.NotContains(t, output, "VEHICLE_SECRET")
 	assert.NotContains(t, output, "ALERT_SECRET")
+}
+
+func TestUpdateFeedRealtime_AttributionFailurePreservesOtherSubFeed(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+
+	newManager := func(t *testing.T, trips []gtfs.TripID, vehicle *gtfsrt.VehiclePosition) *Manager {
+		t.Helper()
+		manager := newAttributionTestManager(t)
+		manager.feedAgencyFilter["feed"] = map[string]bool{"agency-A": true}
+		_, err := manager.GtfsDB.DB.Exec("ALTER TABLE trips RENAME TO broken")
+		require.NoError(t, err)
+
+		feed := serveTripFeed(t, RTFeedConfig{ID: "feed"}, now, trips...)
+		feed.VehiclePositionsURL = serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{vehicle}).VehiclePositionsURL
+		feed.AgencyIDs = []string{"agency-A"}
+
+		require.True(t, manager.updateFeedRealtime(context.Background(), feed))
+		return manager
+	}
+
+	t.Run("vehicle attribution failure keeps the trip", func(t *testing.T) {
+		manager := newManager(t, []gtfs.TripID{{ID: "T9", RouteID: "R1"}}, positionOnRoute("V1", "T1", "", now))
+		assert.Empty(t, manager.GetRealTimeVehicles())
+		trips := manager.GetRealTimeTrips()
+		require.Len(t, trips, 1)
+		assert.Equal(t, "T9", trips[0].ID.ID)
+	})
+
+	t.Run("trip attribution failure keeps the vehicle", func(t *testing.T) {
+		manager := newManager(t, []gtfs.TripID{{ID: "T1"}}, positionOnRoute("V2", "T9", "R1", now))
+		assert.Empty(t, manager.GetRealTimeTrips())
+		vehicles := manager.GetRealTimeVehicles()
+		require.Len(t, vehicles, 1)
+		assert.Equal(t, "V2", vehicles[0].ID.ID)
+	})
 }

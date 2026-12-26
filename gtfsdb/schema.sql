@@ -50,6 +50,8 @@ CREATE TABLE
 -- FTS5 external content table for full-text route search.
 -- Data lives in 'routes' table; only the search index is stored here.
 -- The triggers below keep the index synchronized with the content table.
+-- The M* category keeps combining marks, such as Hindi vowel signs, inside words;
+-- unicode61 splits words at them by default.
 CREATE VIRTUAL TABLE IF NOT EXISTS routes_fts USING fts5 (
     id UNINDEXED,
     agency_id UNINDEXED,
@@ -57,7 +59,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS routes_fts USING fts5 (
     long_name,
     desc,
     content = 'routes',
-    content_rowid = 'rowid'
+    content_rowid = 'rowid',
+    tokenize = 'unicode61 categories ''L* M* N* Co'''
 );
 
 -- migrate
@@ -271,8 +274,9 @@ END;
 
 -- FTS5 external content table for full-text stop search.
 -- Data lives in 'stops' table; only the search index is stored here.
+-- See routes_fts for the tokenizer categories.
 -- migrate
-CREATE VIRTUAL TABLE IF NOT EXISTS stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61 categories ''L* M* N* Co''');
 
 -- The triggers below keep the index synchronized with the content table.
 -- migrate
@@ -637,3 +641,16 @@ CREATE INDEX IF NOT EXISTS idx_trips_time_window ON trips (max_departure_time, m
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stop_times_stop_revenue ON stop_times (stop_id, pickup_type, drop_off_type);
+
+-- migrate
+CREATE TABLE
+    IF NOT EXISTS translations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_name TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        translation TEXT NOT NULL,
+        record_id TEXT,
+        record_sub_id TEXT,
+        field_value TEXT
+    ) STRICT;

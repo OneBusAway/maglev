@@ -542,6 +542,7 @@ ORDER BY
 -- name: GetScheduleForStopOnDate :many
 SELECT
     st.trip_id,
+    st.stop_sequence,
     st.arrival_time,
     st.departure_time,
     st.stop_headsign,
@@ -552,7 +553,9 @@ SELECT
     t.max_departure_time,
     t.direction_id,
     r.id as route_id,
-    r.agency_id
+    r.agency_id,
+    CAST((SELECT MIN(first_st.stop_sequence) FROM stop_times first_st WHERE first_st.trip_id = st.trip_id) AS INTEGER) AS min_stop_sequence,
+    CAST((SELECT MAX(last_st.stop_sequence) FROM stop_times last_st WHERE last_st.trip_id = st.trip_id) AS INTEGER) AS max_stop_sequence
 FROM
     stop_times st
     JOIN trips t ON st.trip_id = t.id
@@ -1160,6 +1163,18 @@ WHERE st.stop_id = @stop_id
   AND st.arrival_time <= @window_end_nanos
 ORDER BY st.arrival_time;
 
+-- name: GetLatestTripDeparture :one
+SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips;
+
+-- name: GetLatestDepartureForStops :one
+-- The latest departure offset served at any of the stops. Trips that run for
+-- several days stop past 48:00:00, so arrivals use this to decide how many
+-- service days back a trip can still reach the stops.
+SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM stop_times
+WHERE stop_id IN (sqlc.slice('stop_ids'));
+
 -- name: GetStopTimesForStopsInWindow :many
 SELECT
     st.trip_id,
@@ -1463,12 +1478,18 @@ WHERE stop_id = ?
 ORDER BY created_at DESC;
 
 
+-- Only services referenced by trips can extend expiry. Rows with no weekday
+-- flags provide no regular service, and type-1 exceptions add service dates.
 -- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) FILTER (WHERE calendar.id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar
+    WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
+    SELECT MAX(date) FILTER (WHERE calendar_dates.service_id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar_dates
+    WHERE exception_type = 1
 );
 
 -- name: GetRouteServiceSpan :one
@@ -1559,3 +1580,29 @@ UPDATE trips SET block_id = NULL WHERE block_id = '';
 
 -- name: BackfillBlockTripEntryBlockID :exec
 UPDATE block_trip_entry SET block_id = NULL WHERE block_id = '';
+
+-- name: CreateTranslation :exec
+INSERT INTO translations (
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetAllTranslations :many
+SELECT
+    id,
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+FROM translations;
+
+-- name: ClearTranslations :exec
+DELETE FROM translations;

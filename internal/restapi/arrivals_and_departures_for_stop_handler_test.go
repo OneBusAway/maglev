@@ -212,8 +212,25 @@ func TestArrivalsAndDeparturesForStopHandlerExcludesReferences(t *testing.T) {
 	api := createTestApi(t)
 	api.Clock = clock.NewMockClock(arrivalsTestClock)
 	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
-	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+	_, stopCode, err := utils.ExtractAgencyIDAndCodeID(arrivalsTestStopID)
+	require.NoError(t, err)
+	const alertID = "plural-arrivals-reference-contract-alert"
+	api.GtfsManager.MockAddAlert("feed-0", gtfs.Alert{
+		ID:               alertID,
+		InformedEntities: []gtfs.AlertInformedEntity{{StopID: &stopCode}},
+		Header:           []gtfs.AlertText{{Text: "Reference contract alert", Language: "en"}},
+	})
+
+	_, withReferences := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
+			"minutesBefore":     {"60"},
+			"minutesAfter":      {"240"},
+			"includeReferences": {"true"},
+		}))
+
+	resp, withoutReferences := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
 		arrivalsAndDeparturesURL(arrivalsTestStopID, url.Values{
 			"minutesBefore":     {"60"},
 			"minutesAfter":      {"240"},
@@ -221,16 +238,31 @@ func TestArrivalsAndDeparturesForStopHandlerExcludesReferences(t *testing.T) {
 		}))
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures,
+	require.NotEmpty(t, withoutReferences.Data.Entry.ArrivalsAndDepartures,
 		"the entry must still be populated when references are suppressed")
-	assert.NotNil(t, model.Data.Entry.NearbyStopIDs)
-	assert.NotNil(t, model.Data.Entry.SituationIDs)
 
-	assert.Empty(t, model.Data.References.Agencies)
-	assert.Empty(t, model.Data.References.Routes)
-	assert.Empty(t, model.Data.References.Trips)
-	assert.Empty(t, model.Data.References.Stops)
-	assert.Empty(t, model.Data.References.Situations)
+	wantSituationID := internalgtfs.SituationID(alertID, api.GtfsManager.FirstStaticAgencyID())
+	require.Contains(t, withReferences.Data.Entry.SituationIDs, wantSituationID,
+		"the stop alert must give the entry a situation ID to compare")
+	require.NotEmpty(t, withReferences.Data.References.Situations,
+		"the comparison request must have references enabled")
+	assert.Equal(t, withReferences.Data.Entry, withoutReferences.Data.Entry,
+		"suppressing references must not change the entry")
+	assert.NotNil(t, withoutReferences.Data.Entry.NearbyStopIDs)
+
+	references := withoutReferences.Data.References
+	assert.NotNil(t, references.Agencies)
+	assert.Empty(t, references.Agencies)
+	assert.NotNil(t, references.Routes)
+	assert.Empty(t, references.Routes)
+	assert.NotNil(t, references.Trips)
+	assert.Empty(t, references.Trips)
+	assert.NotNil(t, references.Stops)
+	assert.Empty(t, references.Stops)
+	assert.NotNil(t, references.Situations)
+	assert.Empty(t, references.Situations)
+	assert.NotNil(t, references.StopTimes)
+	assert.Empty(t, references.StopTimes)
 }
 
 func TestArrivalsAndDeparturesForStopHandlerRejectsInvalidIncludeReferences(t *testing.T) {

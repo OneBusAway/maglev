@@ -1336,6 +1336,13 @@ func TestTruncateComment(t *testing.T) {
 	}
 }
 
+func TestTruncateReportField(t *testing.T) {
+	assert.Equal(t, "1_3521", TruncateReportField("1_3521"))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength)))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength+1)))
+	assert.Equal(t, strings.Repeat("🦁", MaxReportFieldLength), TruncateReportField(strings.Repeat("🦁", MaxReportFieldLength+1)))
+}
+
 func TestParseRequiredFloatParam(t *testing.T) {
 	t.Run("missing key returns error", func(t *testing.T) {
 		params := url.Values{}
@@ -1615,4 +1622,36 @@ func TestParseBoolParamStrictGrammar(t *testing.T) {
 		assert.True(t, value)
 		assert.NotEmpty(t, errors["flag"])
 	}
+}
+
+func TestParseRouteTypesParam(t *testing.T) {
+	t.Run("repeated parameters", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 3}, got)
+	})
+
+	t.Run("mixed repeated and comma-separated", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0,1", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 1, 3}, got)
+	})
+
+	t.Run("invalid second parameter", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"3", "garbage"}}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Len(t, errs["routeType"], 1)
+	})
+
+	t.Run("token limit across repeated parameters", func(t *testing.T) {
+		values := make([]string, MaxRouteTypeTokens+1)
+		for i := range values {
+			values[i] = "3"
+		}
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": values}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Contains(t, errs["routeType"][0], "too many route types")
+	})
 }

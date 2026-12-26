@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/utils"
 )
 
 func reportProblemWithStopURL(stopID string, params ...url.Values) string {
@@ -167,6 +168,23 @@ func TestReportProblemWithStopNullStorage(t *testing.T) {
 	latest := reports[0]
 	assert.False(t, latest.Code.Valid, "omitted code should be stored as SQL NULL, not empty string")
 	assert.False(t, latest.UserComment.Valid, "omitted userComment should be stored as SQL NULL, not empty string")
+}
+
+func TestReportProblemWithStopTruncatesLongCode(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	tooLong := strings.Repeat("x", utils.MaxReportFieldLength+1)
+	resp, model := callAPIHandler[EmptyResponse](t, api, reportProblemWithStopURL("1_long-code-stop", url.Values{
+		"code": {tooLong},
+	}))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, http.StatusOK, model.Code)
+
+	reports, err := api.GtfsManager.GtfsDB.Queries.GetProblemReportsByStop(t.Context(), "long-code-stop")
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+	assert.Equal(t, tooLong[:utils.MaxReportFieldLength], reports[0].Code.String)
 }
 
 // TestReportProblemAcceptsQueryID covers the path form and the Android form

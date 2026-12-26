@@ -507,10 +507,12 @@ func extractRawEntityIDs(entity gtfs.AlertInformedEntity) (routeID, stopID, trip
 }
 
 // alertHasEffect reports whether an alert has an effect that warrants a consequence entry.
-// go-gtfs decodes an absent protobuf effect as UNKNOWN_EFFECT (8), not 0.
+// go-gtfs sets HasEffect when the protobuf effect field is present, including
+// UNKNOWN_EFFECT (8), and leaves it false when absent. Hand-built alerts that
+// omit HasEffect still emit a consequence for non-zero, non-unknown effects.
 // Java GtfsRealtimeAlertLibrary.java:72 adds a consequence whenever an effect is present (including NO_EFFECT).
-func alertHasEffect(effect gtfs.AlertEffect) bool {
-	return effect > 0 && effect != gtfs.UnknownEffect
+func alertHasEffect(alert gtfs.Alert) bool {
+	return alert.HasEffect || (alert.Effect > 0 && alert.Effect != gtfs.UnknownEffect)
 }
 
 func getStringValue(ptr *string) string {
@@ -891,13 +893,7 @@ func dedupeSituationRefs(refs []situationRef) []situationRef {
 // The result depends only on the alert and the feed, never on the request, so
 // one alert is published under one ID whichever path reaches it.
 func agencyIDForAlert(alert internalgtfs.FeedAlert, firstStaticAgencyID string) string {
-	if agencyID := internalgtfs.AlertAgencyID(alert.Alert); agencyID != "" {
-		return agencyID
-	}
-	if alert.FeedAgencyID != "" {
-		return alert.FeedAgencyID
-	}
-	return firstStaticAgencyID
+	return internalgtfs.AgencyIDForAlert(alert, firstStaticAgencyID)
 }
 
 // situationCollector deduplicates the alerts referenced by list entries so the

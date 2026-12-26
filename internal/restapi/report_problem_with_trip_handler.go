@@ -32,18 +32,15 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 
 	query := r.URL.Query()
 
-	serviceDate := query.Get("serviceDate")
-	vehicleID := query.Get("vehicleId")
-	stopID := query.Get("stopId")
-	code := query.Get("code")
+	serviceDate := utils.TruncateReportField(query.Get("serviceDate"))
+	vehicleID := utils.TruncateReportField(query.Get("vehicleId"))
+	stopID := utils.TruncateReportField(query.Get("stopId"))
+	code := utils.TruncateReportField(query.Get("code"))
 	userComment := utils.TruncateComment(query.Get("userComment"))
-	userVehicleNumber := query.Get("userVehicleNumber")
+	userVehicleNumber := utils.TruncateReportField(query.Get("userVehicleNumber"))
 	var fieldErrors map[string][]string
-	userLat, fieldErrors := utils.ParseFloatParam(query, "userLat", fieldErrors)
-	userLon, fieldErrors := utils.ParseFloatParam(query, "userLon", fieldErrors)
-	userLocationAccuracy, fieldErrors := utils.ParseFloatParam(query, "userLocationAccuracy", fieldErrors)
+	locParams, fieldErrors := parseReportLocationParams(query, fieldErrors)
 	userOnVehicle, fieldErrors := utils.ParseBoolParam(query, "userOnVehicle", false, fieldErrors)
-	fieldErrors = validateUserCoordinates(query, userLat, userLon, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
@@ -72,9 +69,9 @@ func (api *RestAPI) reportProblemWithTripHandler(w http.ResponseWriter, r *http.
 		StopID:               nulls.NonEmptyString(stopID),
 		Code:                 nulls.NonEmptyString(code),
 		UserComment:          nulls.NonEmptyString(userComment),
-		UserLat:              nullableReportFloat(userLat, query.Get("userLat")),
-		UserLon:              nullableReportFloat(userLon, query.Get("userLon")),
-		UserLocationAccuracy: nullableReportFloat(userLocationAccuracy, query.Get("userLocationAccuracy")),
+		UserLat:              locParams.UserLat,
+		UserLon:              locParams.UserLon,
+		UserLocationAccuracy: locParams.UserLocationAccuracy,
 		UserOnVehicle:        sql.NullInt64{Int64: onVehicleValue, Valid: query.Get("userOnVehicle") != ""},
 		UserVehicleNumber:    nulls.NonEmptyString(userVehicleNumber),
 		CreatedAt:            now,

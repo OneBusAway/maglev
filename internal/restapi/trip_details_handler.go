@@ -84,30 +84,36 @@ func localizeTripTimes(params *TripParams, loc *time.Location) {
 }
 
 // runningServiceDateForTrip returns the service date of the trip instance
-// running at currentTime when the request names no serviceDate: the previous
-// day's instance for a trip still running past midnight, otherwise the query
-// day. It uses the same resolver as trips-for-route and trips-for-location.
+// running at currentTime when the request names no serviceDate: the query day's
+// instance if it is running, otherwise the newest earlier one still running,
+// otherwise the query day. An earlier instance can be days old, because GTFS
+// stop times may run past 48:00:00 on long-distance rail. An instance counts as
+// running within the same window as in trips-for-route and trips-for-location.
 func (api *RestAPI) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip, currentTime time.Time, loc *time.Location) (servicedate.Date, error) {
 	queryDay := servicedate.FromInstant(currentTime, loc)
 	// The previous day's instance can only be running if the trip's span
-	// reaches this far past that day's start (the same bound runsOn applies),
+	// reaches this far past that day's start (the same bound the loop applies),
 	// so other trips resolve to the query day without reading the calendar.
 	sincePreviousDayStart := currentTime.Sub(queryDay.AddDays(-1).Start(loc))
 	if !trip.MaxDepartureTime.Valid || time.Duration(trip.MaxDepartureTime.Int64) < sincePreviousDayStart-runningLate {
 		return queryDay, nil
 	}
-	days, err := api.serviceIDsForDays(ctx, queryDay)
-	if err != nil {
-		return servicedate.Date{}, err
+	for day := queryDay; ; day = day.AddDays(-1) {
+		sinceDayStart := currentTime.Sub(day.Start(loc))
+		if time.Duration(trip.MaxDepartureTime.Int64) < sinceDayStart-runningLate {
+			return queryDay, nil
+		}
+		if !tripWindowOverlapsRange(trip, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
+			continue
+		}
+		active, err := api.serviceActiveOn(ctx, trip.ServiceID, day)
+		if err != nil {
+			return servicedate.Date{}, err
+		}
+		if active {
+			return day, nil
+		}
 	}
-	resolver := newServiceDateResolverFor(queryDay, loc, currentTime.In(loc), days)
-	// Compare the resolved midnight rather than reading a date from it: on a
-	// day with no local midnight, Midnight normalizes into the previous day.
-	previousDay := queryDay.AddDays(-1)
-	if resolver.Resolve(trip).Equal(previousDay.Midnight(loc)) {
-		return previousDay, nil
-	}
-	return queryDay, nil
 }
 
 func (api *RestAPI) resolveTripQueryTime(queryTime *time.Time, loc *time.Location) time.Time {
@@ -240,13 +246,13 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	case params.ServiceDate != nil:
 		date = servicedate.FromInstant(*params.ServiceDate, loc)
 	case params.VehicleID != "":
-		date = api.tripUpdateVehicleServiceDate(ctx, trip.ID, currentTime, loc)
+		date, err = api.vehicleServiceDate(ctx, api.positionVehicleByID(params.VehicleID, agencyID), trip.ID, currentTime, loc)
 	default:
 		date, err = api.runningServiceDateForTrip(ctx, trip, currentTime, loc)
-		if err != nil {
-			api.serverErrorResponse(w, r, err)
-			return
-		}
+	}
+	if err != nil {
+		api.serverErrorResponse(w, r, err)
+		return
 	}
 	serviceDate := date.Midnight(loc)
 	serviceStart := date.Start(loc)
@@ -268,7 +274,11 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var vehicle *gtfs.Vehicle
 	if params.VehicleID != "" {
-		vehicle = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
+		vehicle, err = api.requestedVehicleForTrip(ctx, params.VehicleID, agencyID, trip.ID, serviceDate)
+		if err != nil {
+			api.dbErrorResponse(w, r, err)
+			return
+		}
 		if vehicle == nil {
 			api.sendNotFound(w, r)
 			return
@@ -289,7 +299,11 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	if params.IncludeStatus {
 		if vehicle == nil {
-			vehicle = api.vehicleForTrip(ctx, trip.ID, serviceDate)
+			vehicle, err = api.vehicleForTrip(ctx, trip.ID, serviceDate)
+			if err != nil {
+				api.dbErrorResponse(w, r, err)
+				return
+			}
 		}
 		var statusErr error
 		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, trip.ID, vehicle, serviceDate, currentTime, statusFreqMap)

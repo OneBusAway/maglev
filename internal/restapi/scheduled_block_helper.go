@@ -1166,7 +1166,8 @@ func interpolateBlockDistance(stops []blockStopMetric, currentSeconds int64, mon
 }
 
 // positionAndOrientationAtDistance projects a distance-along-shape back to a
-// lat/lon and infers the shape segment's heading at that point. Returns
+// lat/lon and infers the shape segment's heading at that point. The
+// geometry loader skips consecutive duplicate points. Returns
 // (nil, -1) when the shape is unusable.
 func positionAndOrientationAtDistance(
 	shapePoints []gtfs.ShapePoint,

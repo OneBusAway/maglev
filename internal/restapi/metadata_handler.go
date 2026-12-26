@@ -48,11 +48,12 @@ func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Clients also read staticGtfsHash from this response, so a feed_info
+	// read failure must not hide the freshness fields.
 	feedInfo, err := api.feedInfoMetadata(r.Context())
 	if err != nil {
 		logging.LogError(logging.ForComponent(r.Context(), "http_server"), "reading feed info failed", err)
-		writeMetadataUnavailable(w, "reading feed info failed")
-		return
+		feedInfo = []FeedInfoMetadata{}
 	}
 
 	// Ensure the map isn't nil for JSON serialization
