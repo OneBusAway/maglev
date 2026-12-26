@@ -84,6 +84,11 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	vehicle := resolved.positionVehicle
 	if vehicle != nil {
+		// A vehicle outside the trip window has no trip, as on vehicles-for-agency.
+		if api.vehicleTripExpired(ctx, vehicle, serviceDate, currentTime) {
+			api.sendNotFound(w, r)
+			return
+		}
 		vehicle = api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
 		if vehicle == nil {
 			api.sendNotFound(w, r)

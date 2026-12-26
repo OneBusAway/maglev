@@ -107,7 +107,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	vehiclesList := make([]models.VehicleStatus, 0, len(vehiclesForAgency))
-	tripCutoff := referenceTime.Add(-tripUpdateMaxAge)
 
 	// Collect unique route IDs and batch-fetch routes
 	routeIDSet := make(map[string]struct{})
@@ -189,7 +188,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			if servicedate.Of(updateServiceDate) != serviceDay {
 				updateServiceDate = time.Date(serviceDay.Year, serviceDay.Month, serviceDay.Day, 12, 0, 0, 0, loc)
 			}
-			if api.agencyVehicleTripExpired(ctx, &vehicle, updateServiceDate, tripCutoff) {
+			if api.vehicleTripExpired(ctx, &vehicle, updateServiceDate, referenceTime) {
 				vehiclesList = append(vehiclesList, vehicleStatus)
 				continue
 			}
@@ -353,21 +352,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	const outOfRange, limitExceeded = false, false
 	response := models.NewListResponseWithRange(vehiclesList, *references, outOfRange, api.Clock, limitExceeded)
 	api.sendResponse(w, r, response)
-}
-
-// agencyVehicleTripExpired applies the trip visibility window without
-// removing the vehicle record. An undated report retains its existing trip.
-func (api *RestAPI) agencyVehicleTripExpired(ctx context.Context, vehicle *gtfs.Vehicle, serviceDate, cutoff time.Time) bool {
-	lastUpdate := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
-	if !lastUpdate.IsZero() && !lastUpdate.Before(cutoff) {
-		return false
-	}
-	for _, update := range api.vehicleBlockTripUpdates(ctx, vehicle, serviceDate) {
-		if ts := update.tu.Timestamp; ts != nil && ts.After(lastUpdate) && tripUpdateOnServiceDate(update.tu, serviceDate) {
-			lastUpdate = *ts
-		}
-	}
-	return !lastUpdate.IsZero() && lastUpdate.Before(cutoff)
 }
 
 // fillTripStatusFromSharedBuilder populates the tripStatus fields this handler

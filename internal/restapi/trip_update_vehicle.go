@@ -66,6 +66,31 @@ func (api *RestAPI) positionVehicleWithRecord(ctx context.Context, vehicle *gtfs
 	return vehicleWithRecordStatus(vehicle, blockUpdates, serviceDate)
 }
 
+// vehicleTripExpired reports whether a vehicle's last report is too old for it
+// to keep its trip: more than tripUpdateMaxAge before currentTime, measured from
+// the newer of its position timestamp and its block's trip updates. The vehicle
+// record itself is kept until the stale detector removes it. A vehicle with
+// neither time keeps its trip.
+func (api *RestAPI) vehicleTripExpired(ctx context.Context, vehicle *gtfs.Vehicle, serviceDate, currentTime time.Time) bool {
+	if api.reportedWithinTripWindow(vehicle, currentTime) {
+		return false
+	}
+	lastUpdate := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
+	for _, update := range api.vehicleBlockTripUpdates(ctx, vehicle, serviceDate) {
+		if ts := update.tu.Timestamp; ts != nil && ts.After(lastUpdate) && tripUpdateOnServiceDate(update.tu, serviceDate) {
+			lastUpdate = *ts
+		}
+	}
+	return !lastUpdate.IsZero() && lastUpdate.Before(currentTime.Add(-tripUpdateMaxAge))
+}
+
+// reportedWithinTripWindow reports whether the vehicle's own timestamp alone
+// keeps its trip. It needs no lookups, so callers can use it to skip them.
+func (api *RestAPI) reportedWithinTripWindow(vehicle *gtfs.Vehicle, currentTime time.Time) bool {
+	lastUpdate := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
+	return !lastUpdate.IsZero() && !lastUpdate.Before(currentTime.Add(-tripUpdateMaxAge))
+}
+
 // vehicleBlockTripUpdates returns the trip updates of the block a vehicle reports
 // serving, which make up Java's record for it. A position-only vehicle has none.
 func (api *RestAPI) vehicleBlockTripUpdates(ctx context.Context, vehicle *gtfs.Vehicle, serviceDate time.Time) []tripUpdateForTrip {

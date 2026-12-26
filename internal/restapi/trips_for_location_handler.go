@@ -56,7 +56,8 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	bounds := internalgtfs.BoundsFromParams(parsedReq.LocationParams, true)
-	visibleTripIDs, positionedTripIDs, err := liveTripIDsInBounds(ctx, bounds, api.GtfsManager.GetRealTimeVehicles(), parsedReq.CurrentTime)
+	visibleTripIDs, positionedTripIDs, err := liveTripIDsInBounds(ctx, bounds, api.GtfsManager.GetRealTimeVehicles(), parsedReq.CurrentTime,
+		api.positionTripExpired(ctx, parsedReq.CurrentTime))
 	if err != nil {
 		api.clientCanceledResponse(w, r, err)
 		return
@@ -714,8 +715,9 @@ func extractStopIDs(stops []gtfsdb.Stop) []string {
 // liveTripIDsInBounds returns deduplicated trip IDs for live vehicles whose
 // fresh reported GPS position falls inside bounds, plus every trip ID with a
 // fresh live position (inside or outside bounds) so scheduled fallback skips
-// them. Stale fixes are left to the scheduled pass, matching BuildTripStatus.
-func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, vehicles []gtfs.Vehicle, currentTime time.Time) ([]string, map[string]struct{}, error) {
+// them. Stale fixes and vehicles outside the trip window are left to the
+// scheduled pass, matching BuildTripStatus.
+func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, vehicles []gtfs.Vehicle, currentTime time.Time, tripExpired func(*gtfs.Vehicle) bool) ([]string, map[string]struct{}, error) {
 	visibleTripIDs := make([]string, 0, len(vehicles))
 	seenVisible := make(map[string]struct{}, len(vehicles))
 	positionedTripIDs := make(map[string]struct{}, len(vehicles))
@@ -730,7 +732,8 @@ func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, veh
 		// A stale fix says nothing about where the trip is at currentTime, so
 		// the trip is left to the scheduled pass, as BuildTripStatus does.
 		isLivePosition := vehicleHasCoordinates(&vehicle) &&
-			!defaultStaleDetector.Check(&vehicle, currentTime)
+			!defaultStaleDetector.Check(&vehicle, currentTime) &&
+			!tripExpired(&vehicle)
 		if !isLivePosition {
 			continue
 		}
@@ -747,6 +750,25 @@ func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, veh
 	}
 
 	return visibleTripIDs, positionedTripIDs, nil
+}
+
+// positionTripExpired applies vehicleTripExpired to a position vehicle on the
+// service date it is running. The date is only resolved when the
+// vehicle's own timestamp does not settle it.
+func (api *RestAPI) positionTripExpired(ctx context.Context, currentTime time.Time) func(*gtfs.Vehicle) bool {
+	return func(vehicle *gtfs.Vehicle) bool {
+		if api.reportedWithinTripWindow(vehicle, currentTime) {
+			return false
+		}
+		location := currentTime.Location()
+		date, err := api.vehicleServiceDate(ctx, vehicle, vehicle.Trip.ID.ID, currentTime, location)
+		if err != nil {
+			logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", vehicle.Trip.ID.ID),
+				"service date lookup failed for trip window", err)
+			date = servicedate.Of(currentTime)
+		}
+		return api.vehicleTripExpired(ctx, vehicle, date.Midnight(location), currentTime)
+	}
 }
 
 // buildTripsForLocationEntries builds trip entries from pre-fetched batch data,
