@@ -6,7 +6,8 @@ Code: `internal/tripstatus/run.go` · [Back to overview](README.md)
 
 A **block** is the list of trips that one bus does in a row. A `Run` is one bus working
 through its block, on one service day, seen at one moment. A trip with no block is a
-run of one trip.
+run of one trip. If a feed gives several buses the same block ID, each bus's share of
+the block is a separate `Run`.
 
 ## Why it isn't part of `Trip`
 
@@ -20,31 +21,35 @@ flowchart LR
     run -->|"on now"| active["Trip: 8:15"]
 ```
 
-The two trips can even be on different routes, with different agencies, service days
-and time zones. One object can't hold both sets of facts, so each `Trip` keeps its own,
-and the `Run` says which trip the bus is on.
+The two trips can even be on different routes, with different agencies. One object
+can't hold both sets of facts, so each `Trip` keeps its own, and the `Run` says which
+trip the bus is on.
 
-## What it answers
+## Methods
 
-Each answer is worked out when first needed, and then remembered. They all use the same
-bus and the same delay, so they agree with each other.
+### `StatusFor(ctx, trip)`
 
-| Name | The question it answers |
-| --- | --- |
-| `ActiveTrip` | Which [`Trip`](trip.md) is the bus on now? |
-| `Vehicle` | Which bus is it? If the client named one, it is that one. There may be none |
-| `Tracked` | Is there live data for it? |
-| `Deviation` | How early or late is it? |
-| `Status` | All of the above as the API writes it, with the position and the closest and next stops |
+Returns the status to publish in the entry for `trip`, and the stops and trip that the
+status mentions. With no live data, it is worked out from the timetable.
 
-With no live data, a `Run` still has a status, worked out from the timetable.
+It needs the [`Trip`](trip.md) because a status isn't only about the bus. These parts
+come from the trip that the entry is for:
 
-## Cases it covers
+- the alerts
+- the place in the block, unless the bus is known to be on another trip
+- the agency prefix on the stops and the vehicle
 
-- **Several trips, one bus.** Trips in the same block share one `Run`, so the work is
-  done once and they can't disagree about where the bus is.
-- **A route the bus has left.** `trips-for-route` lists the route's own trip. Its status
-  comes from the `Run`, which may now be on another route.
-- **An extra run.** The live feed can add a run that copies a trip in the timetable.
-  Both use the same `Trip`, but each has its own `Run`. The extra one also carries the
-  ID that the feed gave it.
+Everything else is about the bus: its position, its delay, the trip it is on, that
+trip's frequency, and its closest and next stops.
+
+### `Tracked(ctx)`
+
+Is there live data for the bus?
+
+## Finding the bus
+
+If the client named a vehicle, `Trips.Find` has already checked it, and the `Run` uses
+it. Otherwise the `Run` looks for the bus the first time it needs one, so a request
+that doesn't want a status never pays for the search. There may be no bus.
+
+What the `Run` works out about the bus is remembered, so its answers agree.

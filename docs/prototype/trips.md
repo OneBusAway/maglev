@@ -7,7 +7,7 @@ Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus
 
 `Trips` is the way into the `tripstatus` package. You ask it about a trip, and it
 gives you everything the API says about it. It gets the answer from two objects that
-handlers don't see: the [`Trip`](trip.md), for what the timetable says, and the
+handlers don't use: the [`Trip`](trip.md), for what the timetable says, and the
 [`Run`](run.md), for what its bus is doing.
 
 Make one `Trips` per request, and don't share it. It remembers the work done
@@ -22,7 +22,7 @@ them, in a [`RequestTime`](request-time.md):
 | --- | --- |
 | `AgencyID`, `TripID` | Which trip. The trip ID has no agency prefix |
 | `Time` | Optional. The moment to see the trip at; otherwise now |
-| `ServiceDate` | Optional. The service day, which the trip must run on. If left out, `find` works it out |
+| `ServiceDate` | Optional. The service day, which the trip must run on. If left out, `Find` works it out |
 | `VehicleID` | Optional. The vehicle the client asked for, with its agency prefix |
 | `Parts` | Which optional parts the client wants: `Status`, `Schedule`, and `Trip`, which adds the trip itself to the mentions |
 
@@ -35,11 +35,12 @@ that answer each part of the question.
 
 ### `Describe(ctx, request)`
 
-Finds the trip and its run, and returns two things:
+This is the method for handlers. It finds the trip and its run, and returns a
+`Description`, which holds two things that are only correct together:
 
-- **The entry:** the trip's ID, service date, alerts and frequency always, and its
+- **`Entry`:** the trip's ID, service date, alerts and frequency always, and its
   schedule and status if wanted.
-- **What the entry mentions:** a [`reference.Mentions`](references.md#mentions) holding
+- **`Mentions`:** a [`reference.Mentions`](references.md#mentions) holding
   its stops, trips, agency and alerts. It covers only the parts that are in the entry,
   so the references can't disagree with it.
 
@@ -71,17 +72,19 @@ If there is no trip to describe, the error says why:
 The first four all count as `ErrNotFound`. A caller that doesn't care why there is
 nothing to return checks for that one with `errors.Is`.
 
-## Private methods
+### `Find(ctx, request)`
 
-### `find(ctx, request)`
-
-Finds the `Trip` to describe, and the `Run` of the bus that serves it. In order, it:
+This is the method for other transit packages, which need only part of the answer. It
+returns the `Trip`, and the `Run` of the bus that serves it. The errors are the same as
+for `Describe`, which calls it. In order, it:
 
 1. Looks up the agency and its time zone, and reads the client's times in that zone.
 2. Loads the trip and its route.
 3. Checks that the route belongs to the agency asked for.
 4. Checks that the trip runs on the service day given, or works out the day if none was.
-5. Finds the bus. If a vehicle was named, it must be the one running this trip.
+5. If a vehicle was named, checks that it is running this trip.
+
+## Private methods
 
 ### `agency(ctx, id)`
 

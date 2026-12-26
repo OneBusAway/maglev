@@ -28,4 +28,5 @@ Each answer is worked out when first needed, and then remembered.
 | `ScheduledAt` | Does the timetable have it running at a given moment? |
 
 Handlers don't use a `Trip`. They call
-[`Trips.Describe`](trips.md#describectx-request), which does.
+[`Trips.Describe`](trips.md#describectx-request), which does. Other transit packages,
+such as the planned `arrivals`, can get one from [`Trips.Find`](trips.md#findctx-request).

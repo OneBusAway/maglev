@@ -3,10 +3,10 @@
 These pages describe the code on the `prototype-trip-details` branch: what
 changed, how it fits together, and what each method does.
 
-They describe what is **built**. The
+They describe the finished prototype. The code isn't there yet: see [Building
+it](#building-it). The
 [target design](https://github.com/chughes87/maglev/tree/architecture-docs/docs/target)
-describes what the finished work would look like. [Compared with the
-target](#compared-with-the-target) lists what isn't built yet.
+covers the endpoints that come after this one.
 
 ## The change in short
 
@@ -19,14 +19,15 @@ Now the handler only deals with HTTP. It reads the request, asks one question,
 and sends the answer:
 
 ```go
-request, ok := api.parseTripDetails(w, r)
+request, includeReferences, ok := api.parseTripDetails(w, r)
 // ...
-entry, mentions, err := tripstatus.NewTrips(api.GtfsManager, api.Clock).Describe(r.Context(), request)
+description, err := api.trips().Describe(r.Context(), request)
 // ...
-api.sendEntry(w, r, entry, mentions)
+api.sendEntry(w, r, description.Entry, description.Mentions, includeReferences)
 ```
 
-The rest moved into packages that know nothing about HTTP. Clients should see no
+`api.trips()` makes a new `Trips` for the request, so the handler doesn't need to know
+what one is made from. The rest moved into packages that know nothing about HTTP. Clients should see no
 difference: see [How it was checked](#how-it-was-checked).
 
 ## The parts
@@ -89,7 +90,7 @@ sequenceDiagram
     participant R as reference.Builder
 
     H->>S: Describe(request)
-    S-->>H: entry and mentions
+    S-->>H: Description: entry and mentions
     H->>E: entry and mentions
     E->>R: Build(mentions)
     R-->>E: references
@@ -99,7 +100,7 @@ sequenceDiagram
 1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
 2. It asks `Trips` to describe the trip. `Trips` looks up the agency's time zone, reads
    the client's times in it, works out the service day, and finds the trip and its
-   bus. The answer is a finished entry, with a list of everything that the entry mentions.
+   run. The answer is a finished entry, with a list of everything that the entry mentions.
 3. An error becomes a 404 or a 500.
 4. Otherwise the handler passes the answer to `sendEntry`. If the client wants
    references, that builds them from the mentions. Then it sends the response.
@@ -109,6 +110,24 @@ response. A list of trips has one `references` section, and its trips share stop
 routes, so each trip only says what it mentions. `sendEntry` isn't specific to trips:
 any endpoint that returns an entry and its mentions can use it.
 
+## Rules
+
+These hold for all the new code:
+
+1. **Handlers use `Describe`. Transit packages can also use `Find`, `Trip` and `Run`.**
+   Arrivals needs a quick prediction for every bus, and a full status only for a few.
+2. **Only `timetable` reads the static feed inside `tripstatus`.** Loading many trips at
+   once then has one place to go.
+3. **A lookup that can fail returns an error.** "There is no bus" and "the database
+   failed" must not look the same, or a failure becomes a 404.
+4. **A service day is always a `servicedate.Date`.** A midnight timestamp is wrong on
+   days when the clocks skip midnight.
+5. **An entry and its mentions are made together,** and travel together.
+6. **`Describe` turns on the read memo.** The memo remembers database rows for one
+   request, so that finding a trip and working out its status don't read them twice.
+   The handler doesn't need to know about it. If the caller turned one on already,
+   `Describe` uses that one.
+
 ## Where to find things
 
 New code, written by hand. This is the part to read:
@@ -117,7 +136,7 @@ New code, written by hand. This is the part to read:
 | --- | --- |
 | [`restapi/trip_details_handler.go`](../../internal/restapi/trip_details_handler.go) | `tripDetailsHandler` and `parseTripDetails` |
 | [`restapi/errors.go`](../../internal/restapi/errors.go) | `lookupErrorResponse`: "not found" becomes a 404, and anything else goes to the existing server-error response |
-| [`restapi/`](../../internal/restapi) | `sendEntry`: builds the references and sends the response |
+| [`restapi/`](../../internal/restapi) | `sendEntry`: builds the references and sends the response. `trips`: makes a `Trips` for one request |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
 | `tripstatus/run.go` | `Run` |
@@ -153,6 +172,7 @@ connects them:
 flowchart TB
     trips["Trips"] --> days["serviceDays"]
     trips --> vehicles
+    trips --> timetable
     trips --> trip["Trip"]
     trips --> run["Run"]
     trip --> days
@@ -168,7 +188,10 @@ flowchart TB
     statuses --> blocks
     statuses --> timetable
     updates --> blocks
+    updates --> timetable
     blocks --> timetable
+    deviations --> timetable
+    days --> timetable
 ```
 
 ## What didn't change
@@ -184,7 +207,30 @@ flowchart TB
   splits the ID in the URL at its first underscore, so such a request is a 404. The
   packages behind it handle those IDs correctly.
 
+## Building it
+
+Today's code has an earlier shape: `tripdetails.Assembler`, one `Trip` that also does
+the work of `Run`, and `reference.Collector`. Each step is one commit, and the tests
+should give the same results after each of the first four:
+
+1. Split `reference.Collector` into `Mentions` and `Builder.Build`.
+2. Split `Run` out of `Trip`.
+3. Move all reads of the static feed into `timetable`.
+4. Add `Trips.Describe`, `api.trips` and `sendEntry`. Remove `Assembler` and the `tripdetails` package, and move its tests.
+5. Return errors from the vehicle and block lookups. This changes behavior: a failed
+   lookup becomes a 500, where it could be a 404 or a missing status.
+6. Use `servicedate.Date` throughout. This changes times in the response on days when
+   the clocks skip midnight.
+
+Steps 5 and 6 fix bugs that are also in the original code, so each needs a test that
+fails without it. For the first four, compare the 1,600 requests below before and
+after: responses must be identical, and there must be no more queries than before.
+
+When it is built, delete this section.
+
 ## How it was checked
+
+These checks were made on the code as it is today, before the steps above.
 
 - **Old against new, first version:** 3,457 `trip-details` requests over four test
   feeds. Every status code matched. 3,410 responses were identical, and the other
@@ -201,7 +247,7 @@ flowchart TB
   run together with certain other tests. They did so before the boundary changes
   too, and the cause isn't known.
 - **New tests:** `Shape`, and the underscore and service-day rules of `trip-details`.
-  `Trips` and `Trip` have none of their own.
+  `Trips` and `Trip` have none of their own, and `Run` will start with none.
   The request tests in `restapi` cover them for now. Unit tests come once the
   structure settles.
 - **Race detector:** clean on the tests of `tripdetails`, `reference`, `situation` and
@@ -211,13 +257,16 @@ It isn't ready to merge.
 
 ## Compared with the target
 
-The target design matches what is built here. Its design review lists
+The target design still has the earlier shape, with an `Assembler` and no `Run`. It
+needs updating once this is built. Its design review lists
 [what the prototype changed](https://github.com/chughes87/maglev/blob/architecture-docs/docs/target/design-review.md#what-the-prototype-changed).
 
-Not built yet:
+Needed by later endpoints, and not part of this one:
 
 - `sendList`, which is `sendEntry` for a list. It merges the mentions of every entry.
 - On `Trips`: `OnRoute`, `InBounds`, `LocateVehicle`.
-- On `Run`: `AtStop` and `Canceled`, which arrivals need.
+- On `Run`: `AtStop` and `Canceled`, which arrivals need, and `ActiveTrip`, which
+  `trips-for-route` needs.
+- Sharing one `Run` between the trips of a block, so a list works each bus out once.
 - Loading many trips at once, which the list endpoints need. This is the riskiest
   part of the design and nothing here tests it.
