@@ -16,12 +16,12 @@ Returns everything the API says about the trip, as two things:
 
 - **The entry:** the trip's ID, service date, alerts and frequency always, and its
   schedule and status if wanted.
-- **What the entry names:** a [`reference.Names`](reference-collector.md#referencenames)
-  listing its stops, trips, agency and alerts. It covers only the parts that are in the
-  entry, so the references can't disagree with it.
+- **What the entry mentions:** a [`reference.Mentions`](references.md#mentions) holding
+  its stops, trips, agency and alerts. It covers only the parts that are in the entry,
+  so the references can't disagree with it.
 
 `parts` says what is wanted: `Status`, `Schedule`, and `Trip`, which adds the trip
-itself to the names.
+itself to the mentions.
 
 Two rules decide what is left out:
 
@@ -43,6 +43,3 @@ part can need another's.
 | `frequency` | If it runs "every 10 minutes", which time window applies? Nil for an ordinary trip |
 | `alerts` | Which alerts are about the trip, its route or its agency? See [`situation.Alerts`](situation-alerts.md) |
 | `serviceStart` | When does its service day start? Noon minus 12 hours, which is midnight except on days when the clocks change |
-
-`Names` holds plain IDs, because a published ID, `{agency}_{id}`, can't be split
-reliably: an agency's own ID can contain an underscore.

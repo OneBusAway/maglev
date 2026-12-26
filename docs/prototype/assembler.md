@@ -10,8 +10,8 @@ question of each object, and does none of the work itself:
 
 1. [`Trips`](trips.md): which trip is this?
 2. [`Trip`](trip.md): describe yourself.
-3. [`reference.Collector`](reference-collector.md): what are the details of everything
-   that the description names?
+3. [`reference.Builder`](references.md#builder): what are the details of everything
+   that the description mentions?
 
 There is one `Assembler` for the whole server, created in `NewRestAPI`. It remembers
 nothing between calls, so many requests can use it at once.
@@ -31,14 +31,14 @@ nothing between calls, so many requests can use it at once.
 
 ## Public methods
 
-### `NewAssembler(manager, directions, clock)`
+### `NewAssembler(manager, references, clock)`
 
-Creates an `Assembler`. It needs the transit data, the calculator that says which way
-a stop faces, and a clock. Tests can pass a fake clock.
+Creates an `Assembler`. It needs the transit data, a
+[`reference.Builder`](references.md#builder), and a clock. Tests can pass a fake clock.
 
 ### `ForTrip(ctx, query)`
 
-Returns the finished entry for one trip, and the references for what it names.
+Returns the finished entry for one trip, and the references for what it mentions.
 
 - If `tripstatus` reports `ErrNotFound`, so does this. The handler then needs to know
   only this package. Any other error means something went wrong.

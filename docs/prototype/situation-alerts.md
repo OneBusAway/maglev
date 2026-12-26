@@ -14,11 +14,11 @@ same list for both places, and they can't disagree:
 
 ```go
 entry.SituationIDs = alerts.IDs()
-names.Situations = alerts
+mentions.AddSituations(alerts...)
 ```
 
-Here `names` is the entry's [`reference.Names`](reference-collector.md#referencenames).
-The response's `reference.Collector` takes it, and publishes the full text.
+Here `mentions` is the entry's [`reference.Mentions`](references.md#mentions). A
+`reference.Builder` takes it, and publishes the full text.
 
 It is a plain Go list (a "slice"), so you can loop over it or take its length. It
 holds nothing but the alerts.
@@ -42,4 +42,4 @@ nil, so the JSON is `[]`.
 
 The package also has `Collector` and a few functions such as `RefsFromAlerts`, from
 the `extract-situation` branch. Other endpoints still use `Collector`. It goes away
-once they have moved, so don't confuse it with `reference.Collector`.
+once they have moved.

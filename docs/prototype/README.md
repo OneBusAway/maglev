@@ -39,8 +39,8 @@ flowchart TB
     assembler["tripdetails.Assembler"]
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
-    refs["reference.Collector"]
-    names["reference.Names"]
+    refs["reference.Builder"]
+    mentions["reference.Mentions"]
     alerts["situation.Alerts"]
     shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
@@ -50,8 +50,8 @@ flowchart TB
     assembler --> trip
     assembler --> refs
     trips --> trip
-    trip --> names
-    refs --> names
+    trip --> mentions
+    refs --> mentions
     trip --> alerts
     refs --> alerts
     trip --> shapes
@@ -65,8 +65,8 @@ flowchart TB
 | [`tripdetails.Assembler`](assembler.md) | Pairs a trip's description with its references | The whole server |
 | [`tripstatus.Trips`](trips.md) | Finds a trip, and decides which service day it is on | One request |
 | [`tripstatus.Trip`](trip.md) | Describes one trip: where it is, how late, its timetable and its alerts | One request |
-| [`reference.Collector`](reference-collector.md) | Collects what the response names, then loads it | One request |
-| [`reference.Names`](reference-collector.md#referencenames) | Lists the stops, trips, agencies and alerts that an entry names | One request |
+| [`reference.Mentions`](references.md#mentions) | Records what a response mentions | One request |
+| [`reference.Builder`](references.md#builder) | Loads the details of everything mentioned | The whole server |
 | [`situation.Alerts`](situation-alerts.md) | A list of service alerts, each with the ID it is published under | One request |
 | [`shapematch.Shape`](shape.md) | The line a trip follows on the map: what is where along it | One request |
 | [`utils.RequestTime`](request-time.md) | A time from the client whose time zone isn't known yet | One request |
@@ -83,15 +83,14 @@ sequenceDiagram
     participant A as Assembler
     participant S as Trips
     participant T as Trip
-    participant R as reference.Collector
+    participant R as reference.Builder
 
     H->>A: ForTrip(query)
     A->>S: Find(request)
     S-->>A: Trip
     A->>T: Describe(parts)
-    T-->>A: entry, and what it names
-    A->>R: Add(names)
-    A->>R: Build
+    T-->>A: entry and mentions
+    A->>R: Build(mentions)
     R-->>A: references
     A-->>H: entry and references
 ```
@@ -101,8 +100,8 @@ sequenceDiagram
    reads the client's times in it, and works out the service day.
 3. It asks the `Trip` to describe itself, with the parts the client wanted. The `Trip`
    works out its own status, schedule and alerts, and returns a finished entry with a
-   list of everything that the entry names.
-4. The reference collector takes that list, and loads all of it together.
+   list of everything that the entry mentions.
+4. The `reference.Builder` takes that list, and loads all of it together.
 5. The handler sends the result, or turns the error into a 404 or a 500.
 
 ## Where to find things
@@ -116,7 +115,7 @@ New code, written by hand. This is the part to read:
 | [`tripdetails/tripdetails.go`](../../internal/tripdetails/tripdetails.go) | `Assembler` |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
-| [`reference/collector.go`](../../internal/reference/collector.go) | `reference.Collector` |
+| [`reference/`](../../internal/reference) | `reference.Mentions` and `reference.Builder.Build` |
 | [`situation/alerts.go`](../../internal/situation/alerts.go) | `situation.Alerts` |
 | [`shapematch/shape.go`](../../internal/shapematch/shape.go) | `Shape` |
 | [`utils/request_time.go`](../../internal/utils/request_time.go) | `RequestTime` |
@@ -167,7 +166,7 @@ flowchart TB
 - **The originals are still in `restapi`.** Other endpoints use them, so the
   logic exists twice for now. A fix to one copy has to be made in the other. The
   originals can go once every endpoint has moved.
-- **Only `trip-details` uses `Assembler`, `Trips` and `Trip`.** `reference.Collector`
+- **Only `trip-details` uses `Assembler`, `Trips` and `Trip`.** `reference.Mentions`
   came from the branch below this one, `prototype-reference-set`. Six other
   endpoints use it, straight from their handlers.
 
@@ -186,7 +185,7 @@ flowchart TB
   live vehicles and trip updates added. Every response and query count was identical.
   The same requests were identical again after `Finder` became `Assembler`.
 - **`restapi` tests:** six fail because of open questions about
-  [`reference.Collector`](reference-collector.md#still-to-decide). Two more,
+  [how references are built](references.md#still-to-decide). Two more,
   `TestTripDetailsQueryBudget/long_block` and
   `TestTripsForLocationHandler_ScheduledTripsHonorTimeParameter`, fail only when
   run together with certain other tests. They did so before the boundary changes
