@@ -1,13 +1,14 @@
-// Package tripstatus answers: where is this bus, and how late is it?
+// Package tripstatus answers: what does the API say about this trip, and where is
+// its bus?
 //
-// Start with Trips.Agency, then Trips.Find, which returns a Trip. Ask the Trip
-// questions in any order. It works out each answer when first asked, and remembers
-// it.
+// Handlers call Trips.Describe, which returns a finished entry and what it mentions.
+// Other transit packages can call Trips.Find, which returns a Trip, for what the
+// timetable says, and a Run, for what the bus is doing.
 //
-// PROTOTYPE. This file and trip.go are the package's public side, and all that a
-// caller needs to read. The other files are copied from internal/restapi with
-// few changes. Only what the trip-details endpoint needs is here: OnRoute,
-// InBounds, LocateVehicle, AtStop, Canceled and VehicleID are not built.
+// PROTOTYPE. This file, describe.go, trip.go and run.go are the package's public
+// side, and all that a caller needs to read. The other files are copied from
+// internal/restapi with few changes. Only what the trip-details endpoint needs is
+// here.
 package tripstatus
 
 import (
@@ -21,24 +22,30 @@ import (
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/servicedate"
+	"maglev.onebusaway.org/internal/utils"
 )
+
+// ErrNotFound means there is nothing to return. The errors below say why, and each
+// of them is an ErrNotFound.
+var ErrNotFound = errors.New("not found")
 
 var (
 	// ErrAgencyNotFound means there is no such agency.
-	ErrAgencyNotFound = errors.New("no such agency")
+	ErrAgencyNotFound = fmt.Errorf("%w: no such agency", ErrNotFound)
 	// ErrTripNotFound means the agency has no such trip.
-	ErrTripNotFound = errors.New("no such trip")
+	ErrTripNotFound = fmt.Errorf("%w: no such trip", ErrNotFound)
 	// ErrNotInService means the trip exists, but doesn't run on the day asked for.
-	ErrNotInService = errors.New("trip does not run on this day")
+	ErrNotInService = fmt.Errorf("%w: trip does not run on this day", ErrNotFound)
 	// ErrVehicleNotOnTrip means the vehicle asked for isn't running the trip.
-	ErrVehicleNotOnTrip = errors.New("vehicle is not on this trip")
+	ErrVehicleNotOnTrip = fmt.Errorf("%w: vehicle is not on this trip", ErrNotFound)
 )
 
 // Trips finds trips for one request. It connects the objects that answer each
 // part of the question, and they remember their answers, so that work on a block
 // is done once. Don't share one between requests.
 type Trips struct {
-	manager   *gtfs.Manager
+	manager   *gtfs.Manager // for alerts
+	clock     clock.Clock
 	days      *serviceDays
 	timetable *timetable
 	vehicles  *vehicles
@@ -54,6 +61,7 @@ func NewTrips(manager *gtfs.Manager, clock clock.Clock) *Trips {
 	deviations := &deviations{manager: manager, timetable: timetable}
 	return &Trips{
 		manager:   manager,
+		clock:     clock,
 		days:      &serviceDays{timetable: timetable},
 		timetable: timetable,
 		vehicles: &vehicles{
@@ -65,46 +73,45 @@ func NewTrips(manager *gtfs.Manager, clock clock.Clock) *Trips {
 	}
 }
 
-// Agency is an agency's ID with its time zone. Only Trips.Agency makes one, so the
+// agency is an agency's ID with its time zone. Only Trips.agency makes one, so the
 // two always match.
-type Agency struct {
+type agency struct {
 	id       string
 	location *time.Location
 }
 
-// Location is the time zone that the agency's service days and stop times are in.
-func (a Agency) Location() *time.Location { return a.location }
-
-// Agency looks up an agency. The error is ErrAgencyNotFound if there is no such
-// agency. Any other error means the lookup failed.
-func (ts *Trips) Agency(ctx context.Context, id string) (Agency, error) {
+func (ts *Trips) agency(ctx context.Context, id string) (agency, error) {
 	row, err := ts.timetable.agency(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Agency{}, ErrAgencyNotFound
+		return agency{}, ErrAgencyNotFound
 	}
 	if err != nil {
-		return Agency{}, err
+		return agency{}, err
 	}
 	location, err := servicedate.AgencyLocation(id, row.Timezone)
 	if err != nil {
-		return Agency{}, err
+		return agency{}, err
 	}
-	return Agency{id: id, location: location}, nil
+	return agency{id: id, location: location}, nil
 }
 
-// Request says which trip to find, and the moment to see it at.
+// Request says which trip, and the moment to see it at.
 type Request struct {
-	Agency    Agency // from Trips.Agency
-	TripID    string // no agency prefix
-	At        time.Time
-	Day       servicedate.Date // optional: found from At if not set, or else the trip must run on it
-	VehicleID string           // optional: the vehicle the client asked for
+	AgencyID, TripID string            // the trip ID has no agency prefix
+	Time             utils.RequestTime // optional: now if not set
+	ServiceDate      utils.RequestTime // optional: found from Time if not set, or else the trip must run on it
+	VehicleID        string            // optional: the vehicle the client asked for, with its agency prefix
+	Parts            Parts             // Find ignores this
 }
 
-// Find returns one trip, and the run of the bus that serves it. The error is
-// ErrTripNotFound, ErrNotInService or ErrVehicleNotOnTrip if there is nothing to
-// return. Any other error means a lookup failed.
+// Find returns one trip, and the run of the bus that serves it. This is the method
+// for transit packages that need only part of a description. The error is
+// ErrNotFound if there is nothing to return. Any other error means a lookup failed.
 func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, *Run, error) {
+	agency, err := ts.agency(ctx, r.AgencyID)
+	if err != nil {
+		return nil, nil, err
+	}
 	row, err := ts.timetable.trip(ctx, r.TripID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrTripNotFound
@@ -116,29 +123,38 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, *Run, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("route %q of trip %q: %w", row.RouteID, row.ID, err)
 	}
-	if route.AgencyID != r.Agency.id {
+	if route.AgencyID != agency.id {
 		return nil, nil, ErrTripNotFound
 	}
 
-	trip := &Trip{trips: ts, row: row, agency: r.Agency, at: r.At, day: r.Day}
-	if r.Day == (servicedate.Date{}) {
-		if trip.day, err = ts.runningDay(ctx, trip, r.VehicleID != ""); err != nil {
-			return nil, nil, err
-		}
-	} else if runs, err := ts.days.serviceActiveOn(ctx, row.ServiceID, r.Day); err != nil {
+	trip := &Trip{trips: ts, row: row, agency: agency, at: r.Time.In(agency.location, ts.clock.Now())}
+	if trip.day, err = ts.serviceDay(ctx, trip, r); err != nil {
 		return nil, nil, err
-	} else if !runs {
-		return nil, nil, ErrNotInService
 	}
 	run := &Run{trips: ts, serves: trip}
 	if r.VehicleID != "" {
-		vehicle := ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, r.Agency.id, row.ID, trip.midnight())
+		vehicle := ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, agency.id, row.ID, trip.midnight())
 		if vehicle == nil {
 			return nil, nil, ErrVehicleNotOnTrip
 		}
 		run.vehicle = answer[*gogtfs.Vehicle]{asked: true, value: vehicle}
 	}
 	return trip, run, nil
+}
+
+// serviceDay returns the day the client asked for, if the trip runs on it, or else
+// the day the trip is running on.
+func (ts *Trips) serviceDay(ctx context.Context, trip *Trip, r Request) (servicedate.Date, error) {
+	if !r.ServiceDate.IsSet() {
+		return ts.runningDay(ctx, trip, r.VehicleID != "")
+	}
+	location := trip.agency.location
+	day := servicedate.FromInstant(r.ServiceDate.In(location, time.Time{}), location)
+	runs, err := ts.days.serviceActiveOn(ctx, trip.row.ServiceID, day)
+	if err == nil && !runs {
+		err = ErrNotInService
+	}
+	return day, err
 }
 
 // runningDay returns the service day the trip is running on. After midnight,

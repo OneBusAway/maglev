@@ -17,7 +17,7 @@ import (
 type Trip struct {
 	trips  *Trips
 	row    gtfsdb.Trip
-	agency Agency
+	agency agency
 	at     time.Time
 	day    servicedate.Date
 

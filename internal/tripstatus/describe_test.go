@@ -1,4 +1,4 @@
-package tripdetails
+package tripstatus
 
 import (
 	"context"
@@ -14,9 +14,9 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
-// newBlockAssembler returns an Assembler at 08:40 on a Thursday, for an agency whose ID
-// contains an underscore. One bus runs t1, t2 and t3 in turn, on weekdays only.
-func newBlockAssembler(t *testing.T) *Assembler {
+// newBlockTrips returns a Trips at 08:40 on a Thursday, for an agency whose ID contains
+// an underscore. One bus runs t1, t2 and t3 in turn, on weekdays only.
+func newBlockTrips(t *testing.T) (*Trips, *gtfs.Manager) {
 	manager := gtfstest.NewManagerFromFiles(t, map[string]string{
 		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
 			"my_agency,My Agency,http://example.com,UTC\n",
@@ -34,38 +34,44 @@ func newBlockAssembler(t *testing.T) *Assembler {
 			"t3,09:00:00,09:00:00,s1,1\n" + "t3,09:20:00,09:20:00,s2,2\n",
 	})
 	now := time.Date(2025, 6, 12, 8, 40, 0, 0, time.UTC)
-	return NewAssembler(manager, reference.NewBuilder(manager, gtfs.NewAdvancedDirectionCalculator(manager.GtfsDB.Queries)), clock.NewMockClock(now))
+	return NewTrips(manager, clock.NewMockClock(now)), manager
 }
 
 // A published ID can't be split at its first underscore, since the agency ID can
 // contain one. Every stop and trip that the entry names must be in the references.
-func TestForTripReferencesWhatItNamesWhenAgencyIDHasUnderscore(t *testing.T) {
-	include := Include{Status: true, Schedule: true, References: true}
-	entry, references, err := newBlockAssembler(t).ForTrip(context.Background(),
-		TripQuery{AgencyID: "my_agency", TripID: "t2", Include: include})
+func TestDescribeMentionsWhatTheEntryNamesWhenAgencyIDHasUnderscore(t *testing.T) {
+	ctx := context.Background()
+	trips, manager := newBlockTrips(t)
+	description, err := trips.Describe(ctx, Request{
+		AgencyID: "my_agency", TripID: "t2", Parts: Parts{Status: true, Schedule: true},
+	})
 	require.NoError(t, err)
+	entry := description.Entry
 	require.NotNil(t, entry.Status)
 	require.NotNil(t, entry.Schedule)
 	assert.Equal(t, "my_agency_t2", entry.Status.ActiveTripID)
 	assert.Equal(t, "my_agency_t3", entry.Schedule.NextTripID)
 
-	var trips, stops []string
+	builder := reference.NewBuilder(manager, gtfs.NewAdvancedDirectionCalculator(manager.GtfsDB.Queries))
+	references, err := builder.Build(ctx, description.Mentions)
+	require.NoError(t, err)
+	var tripIDs, stopIDs []string
 	for _, trip := range references.Trips {
-		trips = append(trips, trip.ID)
+		tripIDs = append(tripIDs, trip.ID)
 	}
 	for _, stop := range references.Stops {
-		stops = append(stops, stop.ID)
+		stopIDs = append(stopIDs, stop.ID)
 	}
-	assert.ElementsMatch(t, []string{"my_agency_t1", "my_agency_t2", "my_agency_t3"}, trips)
-	assert.ElementsMatch(t, []string{"my_agency_s1", "my_agency_s2"}, stops)
+	assert.ElementsMatch(t, []string{"my_agency_t1", "my_agency_t2", "my_agency_t3"}, tripIDs)
+	assert.ElementsMatch(t, []string{"my_agency_s1", "my_agency_s2"}, stopIDs)
 }
 
-func TestForTripOnServiceDate(t *testing.T) {
-	assembler := newBlockAssembler(t)
-	for date, want := range map[string]error{"2025-06-13": nil, "2025-06-14": ErrNotFound} { // Friday, Saturday
+func TestDescribeOnServiceDate(t *testing.T) {
+	trips, _ := newBlockTrips(t)
+	for date, want := range map[string]error{"2025-06-13": nil, "2025-06-14": ErrNotInService} { // Friday, Saturday
 		day, ok := utils.ParseRequestTime(date, time.DateOnly)
 		require.True(t, ok)
-		_, _, err := assembler.ForTrip(context.Background(), TripQuery{AgencyID: "my_agency", TripID: "t2", ServiceDate: day})
-		assert.Equal(t, want, err, date)
+		_, err := trips.Describe(context.Background(), Request{AgencyID: "my_agency", TripID: "t2", ServiceDate: day})
+		assert.ErrorIs(t, err, want, date)
 	}
 }

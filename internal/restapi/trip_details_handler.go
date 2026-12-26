@@ -12,7 +12,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
-	"maglev.onebusaway.org/internal/tripdetails"
+	"maglev.onebusaway.org/internal/tripstatus"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -176,44 +176,44 @@ func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults,
 // tripDetailsHandler returns extended information for a trip, including its schedule,
 // real-time status, and optionally the full stop time sequence.
 func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
-	query, ok := api.parseTripDetails(w, r)
+	request, includeReferences, ok := api.parseTripDetails(w, r)
 	if !ok {
 		return
 	}
-	trip, references, err := api.TripDetails.ForTrip(r.Context(), query)
+	description, err := api.trips().Describe(r.Context(), request)
 	if err != nil {
 		api.lookupErrorResponse(w, r, err)
 		return
 	}
-	api.sendResponse(w, r, models.NewEntryResponse(trip, *references, api.Clock))
+	api.sendEntry(w, r, description.Entry, description.Mentions, includeReferences)
 }
 
 // parseTripDetails reads the request, or sends the error response and reports
 // false.
-func (api *RestAPI) parseTripDetails(w http.ResponseWriter, r *http.Request) (tripdetails.TripQuery, bool) {
+func (api *RestAPI) parseTripDetails(w http.ResponseWriter, r *http.Request) (request tripstatus.Request, includeReferences, ok bool) {
 	agencyID, tripID, ok := api.extractAndValidateAgencyCodeID(w, r)
 	if !ok {
-		return tripdetails.TripQuery{}, false
+		return request, false, false
 	}
 	params := r.URL.Query()
-	query := tripdetails.TripQuery{AgencyID: agencyID, TripID: tripID, VehicleID: params.Get("vehicleId")}
+	request = tripstatus.Request{AgencyID: agencyID, TripID: tripID, VehicleID: params.Get("vehicleId")}
 
 	fieldErrors := make(map[string][]string)
-	if query.ServiceDate, ok = utils.ParseRequestTime(params.Get("serviceDate"), serviceDateLayout); !ok {
+	if request.ServiceDate, ok = utils.ParseRequestTime(params.Get("serviceDate"), serviceDateLayout); !ok {
 		fieldErrors["serviceDate"] = []string{errInvalidServiceDate}
 	}
-	if query.Time, ok = utils.ParseRequestTime(params.Get("time"), tripTimeLayout); !ok {
+	if request.Time, ok = utils.ParseRequestTime(params.Get("time"), tripTimeLayout); !ok {
 		fieldErrors["time"] = []string{errInvalidTime}
 	}
-	query.Include.Trip, fieldErrors = utils.ParseBoolParam(params, "includeTrip", true, fieldErrors)
-	query.Include.Schedule, fieldErrors = utils.ParseBoolParam(params, "includeSchedule", true, fieldErrors)
-	query.Include.Status, fieldErrors = utils.ParseBoolParam(params, "includeStatus", true, fieldErrors)
-	query.Include.References, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
+	request.Parts.Trip, fieldErrors = utils.ParseBoolParam(params, "includeTrip", true, fieldErrors)
+	request.Parts.Schedule, fieldErrors = utils.ParseBoolParam(params, "includeSchedule", true, fieldErrors)
+	request.Parts.Status, fieldErrors = utils.ParseBoolParam(params, "includeStatus", true, fieldErrors)
+	includeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
-		return tripdetails.TripQuery{}, false
+		return request, false, false
 	}
-	return query, true
+	return request, includeReferences, true
 }
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.
