@@ -2100,7 +2100,7 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVehicle, extras.record.present)
 			assert.Equal(t, tt.wantVehicle, status.Predicted)
-			_, _, predicted := api.getPredictedTimes(context.Background(), tripID, serviceDate, stopID, 5,
+			_, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, serviceDate, stopID, 5,
 				serviceDate.Add(9*time.Hour), serviceDate.Add(9*time.Hour+5*time.Minute))
 			assert.Equal(t, tt.wantVehicle, predicted, "arrival predictions must use the same record expiry")
 			if tt.wantVehicle {
