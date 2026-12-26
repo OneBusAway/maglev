@@ -1822,19 +1822,20 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	return nil
 }
 
-// refuseRefreshWithoutPlannedService refuses a refresh that would replace a stored
-// schedule with one where nothing ever runs. It runs only when a feed is already
-// stored: on a first import there is no schedule to protect and refusing would leave
-// the server with no data at all, so the feed loads the way it always has.
-func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) error {
-	plannedServiceIDs := make(map[string]struct{}, len(data.Services))
-	knownServiceIDs := make(map[string]struct{}, len(data.Services))
-	invertedRows, weekdaylessRows := 0, 0
-	for _, service := range data.Services {
-		knownServiceIDs[service.Id] = struct{}{}
+// classifyCalendarRows splits the feed's calendar rows into the services that plan at
+// least one operating date and the ones that do not, and counts the rows that plan none
+// by the reason: an end date before the start date, or no enabled weekday inside the
+// range. It also returns every service id the feed defines, so a trip that references a
+// service with no calendar row can be told apart from one that references a service that
+// plans nothing.
+func classifyCalendarRows(services []gtfs.Service) (planned, known map[string]struct{}, invertedRows, weekdaylessRows int) {
+	planned = make(map[string]struct{}, len(services))
+	known = make(map[string]struct{}, len(services))
+	for _, service := range services {
+		known[service.Id] = struct{}{}
 		// A type-1 exception adds service on its date, whatever the calendar row says.
 		if len(service.AddedDates) > 0 {
-			plannedServiceIDs[service.Id] = struct{}{}
+			planned[service.Id] = struct{}{}
 			continue
 		}
 		// A type-2 exception removes service and adds none, so on its own it is not
@@ -1858,8 +1859,17 @@ func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) 
 			weekdaylessRows++
 			continue
 		}
-		plannedServiceIDs[service.Id] = struct{}{}
+		planned[service.Id] = struct{}{}
 	}
+	return planned, known, invertedRows, weekdaylessRows
+}
+
+// refuseRefreshWithoutPlannedService refuses a refresh that would replace a stored
+// schedule with one where nothing ever runs. It runs only when a feed is already
+// stored: on a first import there is no schedule to protect and refusing would leave
+// the server with no data at all, so the feed loads the way it always has.
+func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) error {
+	plannedServiceIDs, knownServiceIDs, invertedRows, weekdaylessRows := classifyCalendarRows(data.Services)
 	if len(plannedServiceIDs) == 0 {
 		if unplannedRows := invertedRows + weekdaylessRows; unplannedRows > 0 {
 			return fmt.Errorf("validation failed: no service calendars or calendar_dates found; %d calendar row(s) plan no service: %d with an end date before their start date and %d with no enabled weekday inside their date range", unplannedRows, invertedRows, weekdaylessRows)
