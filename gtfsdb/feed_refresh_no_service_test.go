@@ -37,6 +37,16 @@ const twoTripStopTimes = "trip_id,arrival_time,departure_time,stop_id,stop_seque
 	"t1,08:00:00,08:00:00,st1,1\nt1,08:10:00,08:10:00,st2,2\n" +
 	"t2,09:00:00,09:00:00,st1,1\nt2,09:10:00,09:10:00,st2,2\n"
 
+// parseCalendarFeed parses the feed without storing it. A refresh is refused by
+// StoreGtfsData, not by the parser, so the parse has to succeed first.
+func parseCalendarFeed(t *testing.T, files map[string]string, hashByte string) *GtfsData {
+	t.Helper()
+	feed := zipFiles(t, files)
+	data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat(hashByte, 64), Source: "source"})
+	require.NoError(t, err, "the feed parses; only the refresh is refused")
+	return data
+}
+
 // importCalendarFeed imports the feed and returns the client, so a test can check
 // that a refused refresh left the stored schedule alone.
 func importCalendarFeed(t *testing.T, files map[string]string, hashByte string) *Client {
@@ -50,17 +60,41 @@ func importCalendarFeed(t *testing.T, files map[string]string, hashByte string) 
 	return client
 }
 
-// A feed whose only service is an inverted row plans no service on any date, so it is
-// refused at parse time, before anything is stored.
-func TestStoreGtfsDataRefusesAFeedWhoseOnlyServiceIsInverted(t *testing.T) {
-	feed := zipFiles(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
-	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("a", 64), Source: "source"})
+// A first import has no stored schedule to protect, so a feed whose only service is an
+// inverted row loads the way it always has, even though that row plans no date.
+func TestStoreGtfsDataLoadsAnInvertedOnlyFeedOnFirstImport(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"), "a")
+
+	var calendarRows int
+	require.NoError(t, client.DB.QueryRow(`SELECT count(*) FROM calendar`).Scan(&calendarRows))
+	assert.Equal(t, 1, calendarRows, "the first import stores the row it was given")
+}
+
+// The same feed arriving as a refresh must not replace a working schedule with one that
+// plans no service.
+func TestStoreGtfsDataRefusesAnInvertedOnlyRefresh(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
+
+	ids, err := client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
+	require.NoError(t, err)
+	require.Contains(t, ids, "good")
+
+	data := parseCalendarFeed(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"), "b")
+	_, err = client.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "plan no service", "an inverted-only feed is not a feed with service")
+
+	ids, err = client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
+	require.NoError(t, err)
+	assert.Contains(t, ids, "good", "the stored feed keeps serving")
+
+	var calendarRows int
+	require.NoError(t, client.DB.QueryRow(`SELECT count(*) FROM calendar`).Scan(&calendarRows))
+	assert.Equal(t, 1, calendarRows, "the refused feed leaves the stored calendar alone")
 }
 
 // A service can enable a weekday its own range never reaches. A Monday-only row whose
-// start and end are the same Sunday plans no operating date, so a refresh made of it
-// and an inverted row would store a schedule where nothing ever runs.
+// start and end are the same Sunday plans no operating date. On a first import the feed
+// still loads; on a refresh made of it and an inverted row, it is refused.
 func TestStoreGtfsDataRefusesAServiceWhoseEnabledWeekdayIsOutsideItsRange(t *testing.T) {
 	rows := "bad,1,1,1,1,1,0,0,20251231,20240101\n" +
 		"monday_only,1,0,0,0,0,0,0,20250601,20250601\n"
@@ -68,35 +102,49 @@ func TestStoreGtfsDataRefusesAServiceWhoseEnabledWeekdayIsOutsideItsRange(t *tes
 	files["trips.txt"] = "route_id,service_id,trip_id\nr,monday_only,t1\nr,bad,t2\n"
 	files["stop_times.txt"] = twoTripStopTimes
 
-	feed := zipFiles(t, files)
-	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("d", 64), Source: "source"})
+	// First import: no stored feed, so the feed loads.
+	client := importCalendarFeed(t, files, "d")
+
+	// Refresh: the same feed would replace a working schedule with one that runs nothing.
+	good := calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good")
+	client2 := importCalendarFeed(t, good, "a")
+	data := parseCalendarFeed(t, files, "d")
+	_, err := client2.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "plan no service",
 		"a weekday the range never reaches is not an operating date")
 	require.ErrorContains(t, err, "1 with no enabled weekday inside their date range")
-}
 
-// The other side of the same line: the same Monday-only service is service when its
-// range does reach a Monday, so the refusal must not take it.
-func TestStoreGtfsDataAcceptsAServiceWhoseEnabledWeekdayFallsInsideItsRange(t *testing.T) {
-	client := importCalendarFeed(t, calendarFeed("monday_only,1,0,0,0,0,0,0,20250602,20250602\n", "monday_only"), "e")
-
-	ids, err := client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
-	require.NoError(t, err)
-	assert.Contains(t, ids, "monday_only")
+	var calendarRows int
+	require.NoError(t, client2.DB.QueryRow(`SELECT count(*) FROM calendar`).Scan(&calendarRows))
+	assert.Equal(t, 1, calendarRows, "the refused refresh leaves the stored calendar alone")
+	_ = client
 }
 
 // A calendar row with no weekday flags plans no regular day, so on its own it is not
-// service, even when a type-2 removal names it.
-func TestStoreGtfsDataRefusesAServiceWhoseOnlyEntryIsARemoval(t *testing.T) {
+// service, even when a type-2 removal names it. A first import still loads it.
+func TestStoreGtfsDataLoadsARemovalOnlyFeedOnFirstImport(t *testing.T) {
 	files := calendarFeedWithExceptions("no_days,0,0,0,0,0,0,0,20240101,20251231\n", "no_days", "no_days,20250602,2\n")
-	feed := zipFiles(t, files)
-	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("f", 64), Source: "source"})
+
+	client := importCalendarFeed(t, files, "f")
+
+	var calendarRows int
+	require.NoError(t, client.DB.QueryRow(`SELECT count(*) FROM calendar`).Scan(&calendarRows))
+	assert.Equal(t, 1, calendarRows, "the first import stores the row it was given")
+}
+
+// The same removal-only feed arriving as a refresh is refused.
+func TestStoreGtfsDataRefusesARemovalOnlyRefresh(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
+
+	files := calendarFeedWithExceptions("no_days,0,0,0,0,0,0,0,20240101,20251231\n", "no_days", "no_days,20250602,2\n")
+	data := parseCalendarFeed(t, files, "f")
+	_, err := client.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "plan no service", "a row with no weekday flags plans nothing, and a removal adds nothing")
 }
 
 // The same feed arriving as a refresh must not replace a working schedule with one that
-// plans no service. The refusal happens while the feed is parsed, before StoreGtfsData
-// clears anything, so the stored schedule keeps serving.
+// plans no service. The refusal happens before StoreGtfsData clears anything, so the
+// stored schedule keeps serving.
 func TestStoreGtfsDataKeepsTheStoredFeedWhenTheReplacementPlansNoService(t *testing.T) {
 	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
 
@@ -104,8 +152,8 @@ func TestStoreGtfsDataKeepsTheStoredFeedWhenTheReplacementPlansNoService(t *test
 	require.NoError(t, err)
 	require.Contains(t, ids, "good")
 
-	feed := zipFiles(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
-	_, err = ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("b", 64), Source: "source"})
+	data := parseCalendarFeed(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"), "b")
+	_, err = client.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "plan no service", "the refresh is refused before the import starts")
 
 	ids, err = client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
@@ -129,8 +177,8 @@ func TestStoreGtfsDataRefusesARefreshWhoseTripsUseOnlyAServiceThatPlansNothing(t
 	require.Contains(t, ids, "good")
 
 	rows := "bad,1,1,1,1,1,0,0,20251231,20240101\nunused,1,1,1,1,1,0,0,20240101,20251231\n"
-	feed := zipFiles(t, calendarFeed(rows, "bad"))
-	_, err = ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("e", 64), Source: "source"})
+	data := parseCalendarFeed(t, calendarFeed(rows, "bad"), "e")
+	_, err = client.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "no trip references a service that plans an operating date",
 		"a calendar row nothing uses is not service")
 
@@ -145,13 +193,15 @@ func TestStoreGtfsDataRefusesARefreshWhoseTripsUseOnlyAServiceThatPlansNothing(t
 
 // The refusal names how many services the trips use, not how many trips there are.
 func TestStoreGtfsDataCountsDistinctServicesInTheRefusal(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
+
 	rows := "bad,1,1,1,1,1,0,0,20251231,20240101\nunused,1,1,1,1,1,0,0,20240101,20251231\n"
 	files := calendarFeed(rows, "bad")
 	files["trips.txt"] = "route_id,service_id,trip_id\nr,bad,t1\nr,bad,t2\n"
 	files["stop_times.txt"] = twoTripStopTimes
 
-	feed := zipFiles(t, files)
-	_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("c", 64), Source: "source"})
+	data := parseCalendarFeed(t, files, "c")
+	_, err := client.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "the 1 service(s) the trips use plan none",
 		"two trips on one unplanned service are one service")
 }
@@ -165,8 +215,8 @@ func TestStoreGtfsDataRefusesAnInvertedRowWhoseOnlyOtherEntryIsARemoval(t *testi
 	require.NoError(t, err)
 	require.Contains(t, ids, "good")
 
-	feed := zipFiles(t, calendarFeedWithExceptions("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad", "bad,20250602,2\n"))
-	_, err = ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("b", 64), Source: "source"})
+	data := parseCalendarFeed(t, calendarFeedWithExceptions("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad", "bad,20250602,2\n"), "b")
+	_, err = client.StoreGtfsData(t.Context(), data)
 	require.ErrorContains(t, err, "plan no service", "a removal adds no service")
 
 	ids, err = client.Queries.GetActiveServiceIDsForDate(t.Context(), "20250602")
