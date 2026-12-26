@@ -999,8 +999,11 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
 	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
 	if len(freqs) > 0 {
-		predictedArrival, predictedDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
+		predictedArrival, predictedDeparture, predicted, skipped := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
 			scheduledTimes{arrival: arrival, departure: departure}, predictionClock{queryTime: queryTime, serviceDate: ast.ServiceDate.Midnight(location)})
+		if skipped {
+			return false
+		}
 		if predicted {
 			return inRange(predictedArrival) || inRange(predictedDeparture)
 		}

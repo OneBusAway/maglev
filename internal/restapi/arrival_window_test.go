@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
@@ -860,4 +862,41 @@ func TestArrivalFrequencySingleArrivalEndpoint(t *testing.T) {
 	require.NotNil(t, entry.Frequency)
 	assert.Equal(t, "07:35:00", time.UnixMilli(entry.ScheduledArrivalTime.UnixMilli()).UTC().Format("15:04:05"))
 	assert.Equal(t, "07:35:00", time.UnixMilli(entry.ScheduledDepartureTime.UnixMilli()).UTC().Format("15:04:05"))
+}
+
+// TestArrivalFrequencySkippedVisit verifies that a mid-interval frequency visit
+// marked SKIPPED by a fresh GTFS-RT update is omitted from both stop and
+// location arrival lists and returns 404 on the single-arrival endpoint.
+func TestArrivalFrequencySkippedVisit(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	queryTime := serviceDate.Add(6*time.Hour + 45*time.Minute)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-skipped.zip", frequencyFixtureFiles())
+	defer api.Shutdown()
+
+	params := url.Values{"time": {fmt.Sprintf("%d", queryTime.UnixMilli())}}
+	assertFrequencyWindowTrips(t, frequencyWindowArrivals(t, api, "stop", params), []string{freqTripID, freqExactTripID})
+
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+		ID:        gtfs.TripID{ID: freqTripID, HasStartDate: true, StartDate: serviceDate},
+		Timestamp: &queryTime,
+		StopTimeUpdates: []gtfs.StopTimeUpdate{{
+			StopSequence:         proto.Uint32(1),
+			ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+		}},
+	}})
+
+	for _, endpoint := range []string{"stop", "location"} {
+		t.Run(endpoint, func(t *testing.T) {
+			assertFrequencyWindowTrips(t, frequencyWindowArrivals(t, api, endpoint, params), []string{freqExactTripID})
+		})
+	}
+
+	single := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&time=%d",
+		utils.FormCombinedID(freqAgencyID, freqStopAID),
+		utils.FormCombinedID(freqAgencyID, freqTripID),
+		serviceDate.UnixMilli(),
+		queryTime.UnixMilli(),
+	)
+	singleResp, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, single)
+	assert.Equal(t, http.StatusNotFound, singleResp.StatusCode)
 }
