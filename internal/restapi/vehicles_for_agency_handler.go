@@ -179,8 +179,10 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		}
 
 		if vehicle.Trip != nil {
-			// Resolve the executing trip and the service date for an overnight run.
-			activeTripID, serviceDay := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
+			// Resolve the executing trip and its service date: the trip's
+			// start_date when the vehicle sends one, else the schedule's date,
+			// which allows for an overnight run.
+			activeTripID, serviceDay := api.resolveVehicleActiveTrip(ctx, vehicle.Trip.ID, referenceTime)
 			loc := referenceTime.Location()
 			serviceDateTime := serviceDay.Midnight(loc)
 			// Where midnight is skipped, Go can move it into the previous day.
