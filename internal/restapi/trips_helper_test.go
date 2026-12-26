@@ -1289,7 +1289,7 @@ func BenchmarkBuildTripSchedule(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, &tripRow, loc, serviceDate)
+		_, _ = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &tripRow, nil, loc, serviceDate)
 	}
 }
 
@@ -1357,7 +1357,7 @@ func BenchmarkBuildTripSchedule_VaryingShapeSize(b *testing.B) {
 		b.Run(fmt.Sprintf("ShapePoints_%d", ti.shapePoints), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, _ = api.BuildTripSchedule(ctx, agencyID, serviceDate, ti.trip, loc, serviceDate)
+				_, _ = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, ti.trip, nil, loc, serviceDate)
 			}
 		})
 	}
@@ -2048,7 +2048,7 @@ func TestGetNextAndPreviousTripIDs_SingleTripBlock(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	next, prev, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	next, prev, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	require.NoError(t, err)
 	assert.Empty(t, next)
 	assert.Empty(t, prev)
@@ -2079,10 +2079,23 @@ func TestGetNextAndPreviousTripIDs_TripNotInBlockOnDate(t *testing.T) {
 	trip, err := queries.GetTrip(ctx, tripID)
 	require.NoError(t, err)
 
-	next, prev, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	next, prev, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	require.NoError(t, err)
 	assert.Empty(t, next)
 	assert.Empty(t, prev)
+}
+
+func TestGetNextAndPreviousTripIDs_BlocklessTripRunsNoQueries(t *testing.T) {
+	api := createTestApi(t)
+	counter := swapInQueryCounter(t, api)
+	trip := gtfsdb.Trip{ID: benchTripManyStops}
+
+	next, prev, err := api.GetNextAndPreviousTripIDs(t.Context(), &trip, "25", arrivalsTestClock)
+
+	require.NoError(t, err)
+	assert.Empty(t, next)
+	assert.Empty(t, prev)
+	assert.Zero(t, counter.count.Load())
 }
 
 func makeTestTrip(id string, directionID sql.NullInt64) gtfsdb.Trip {
@@ -2280,7 +2293,7 @@ func TestSelectFrequency(t *testing.T) {
 		"a time before all windows falls back to the first row")
 }
 
-func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
+func TestScheduleFromStatusRows_ShapeLookupFailureLogsAndContinues(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 
@@ -2319,11 +2332,12 @@ func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
 	})
 
 	now := time.Now().In(loc)
-	schedule, err := api.BuildTripSchedule(
+	schedule, err := api.scheduleFromStatusRows(
 		ctx,
 		agency.ID,
 		now,
 		&tripRow,
+		nil,
 		loc,
 		now,
 	)
@@ -2334,7 +2348,7 @@ func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
 	assert.Contains(
 		t,
 		logBuf.String(),
-		"BuildTripSchedule: failed to get shape points",
+		"tripScheduleRowsFor: failed to get shape points",
 	)
 	assert.Contains(t, logBuf.String(), tripRow.ID)
 	assert.Contains(t, logBuf.String(), "forced shape lookup failure")
