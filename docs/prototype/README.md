@@ -126,18 +126,41 @@ each file says `PROTOTYPE: copied from` at the top. You can skip it on a first r
 
 | File | What it works out |
 | --- | --- |
-| `tripstatus/vehicle.go` | Which bus is running the trip, and whether its data is too old to use |
-| `tripstatus/deviation.go` | How early or late the bus is |
-| `tripstatus/block.go` | Where the timetable puts the bus in its block (the run of trips one bus does in a row) |
-| `tripstatus/status.go` | The status itself, built from the three above |
-| `tripstatus/status_stops.go` | The closest stop and the next stop |
-| `tripstatus/schedule.go` | The timetable, and the trips before and after this one |
-| `tripstatus/service_days.go` | Which service day a trip is running on |
+| `tripstatus/service_days.go` | `serviceDays`: which service day a trip is running on |
+| `tripstatus/timetable.go`, `schedule.go` | `timetable`: a trip's stops, shape and frequencies, and the trips before and after it |
+| `tripstatus/block.go` | `blocks`: where the timetable puts the bus in its block (the run of trips one bus does in a row) |
+| `tripstatus/trip_updates.go` | `tripUpdates`: which live updates belong to which bus, and whether they are too old to use |
+| `tripstatus/deviation.go` | `deviations`: how early or late the bus is |
+| `tripstatus/vehicle.go` | `vehicles`: which bus is running the trip |
+| `tripstatus/status.go`, `status_stops.go`, `vehicle_status.go` | `statusBuilder`: the status itself, built from the others |
 | `shapematch/{stops,stop_groups,distances}.go` | How far along the shape each stop is |
 
-Two things in the copied code did change. The geometry moved to
-[`Shape`](shape.md). And the status and schedule now keep the plain ID of each stop
-and trip they name, so nothing has to split a published ID to get it back.
+Three things in the copied code did change. The geometry moved to
+[`Shape`](shape.md). The functions were methods of one large type, and now
+belong to the private types named in the table. And the status and schedule now
+keep the plain ID of each stop and trip they name, so nothing has to split a
+published ID to get it back.
+
+The private types use each other in one direction only. `NewTrips` creates and
+connects them:
+
+```mermaid
+flowchart TB
+    trips["Trips and Trip"] --> days["serviceDays"]
+    trips --> vehicles
+    trips --> statuses["statusBuilder"]
+    trips --> timetable
+    vehicles --> updates["tripUpdates"]
+    vehicles --> deviations
+    vehicles --> blocks
+    vehicles --> timetable
+    statuses --> updates
+    statuses --> deviations
+    statuses --> blocks
+    statuses --> timetable
+    updates --> blocks
+    blocks --> timetable
+```
 
 ## What didn't change
 
@@ -159,6 +182,8 @@ and trip they name, so nothing has to split a published ID to get it back.
   47 differed only in the order of `references.stops`.
 - **Before and after the boundary changes:** 3,609 requests to six endpoints, with
   service alerts added to the feeds. Every response was identical.
+- **Before and after splitting up `Trips`:** 1,600 `trip-details` requests, half with
+  live vehicles and trip updates added. Every response and query count was identical.
 - **`restapi` tests:** six fail because of open questions about
   [`reference.Collector`](reference-collector.md#still-to-decide). Two more,
   `TestTripDetailsQueryBudget/long_block` and
@@ -167,7 +192,10 @@ and trip they name, so nothing has to split a published ID to get it back.
   too, and the cause isn't known.
 - **New tests:** `Shape`, and the underscore and service-day rules in `Finder`.
   `Trips` and `Trip` have none of their own.
-- **Not done:** the race detector wasn't run.
+  The request tests in `restapi` cover them for now. Unit tests come once the
+  structure settles.
+- **Race detector:** clean on the tests of `tripdetails`, `reference`, `situation` and
+  `shapematch`. It wasn't run on the `restapi` tests.
 
 It isn't ready to merge.
 

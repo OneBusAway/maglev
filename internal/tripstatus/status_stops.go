@@ -5,21 +5,18 @@ package tripstatus
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"log/slog"
 	"math"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
 )
 
 // applyStatusStops sets the status's closest and next stops from the vehicle or
 // its schedule.
-func (ts *Trips) applyStatusStops(
+func (sb *statusBuilder) applyStatusStops(
 	ctx context.Context,
 	status *namedStatus,
 	input tripStatusInput,
@@ -31,7 +28,7 @@ func (ts *Trips) applyStatusStops(
 		for i := range stopTimes {
 			stopTimesPtrs[i] = &stopTimes[i]
 		}
-		closestStopID, closestOffset, nextStopID, nextOffset := ts.findStatusStops(ctx, input, stopTimesPtrs, scheduleDeviation)
+		closestStopID, closestOffset, nextStopID, nextOffset := sb.findStatusStops(ctx, input, stopTimesPtrs, scheduleDeviation)
 		if closestStopID != "" {
 			status.setClosestStop(input.agencyID, closestStopID, closestOffset)
 		}
@@ -41,13 +38,13 @@ func (ts *Trips) applyStatusStops(
 	}
 
 	if status.ClosestStop == "" || status.NextStop == "" {
-		ts.fillStopsFromSchedule(ctx, status, input.dbTripID, input.currentTime, input.serviceDate, input.agencyID, stopTimes)
+		sb.fillStopsFromSchedule(ctx, status, input.dbTripID, input.currentTime, input.serviceDate, input.agencyID, stopTimes)
 	}
 }
 
 // findStatusStops picks the closest and next stops: from the feed when the vehicle
 // reports a position, else from the schedule shifted by the trip update's delays.
-func (ts *Trips) findStatusStops(
+func (sb *statusBuilder) findStatusStops(
 	ctx context.Context,
 	input tripStatusInput,
 	stopTimesPtrs []*gtfsdb.StopTime,
@@ -55,9 +52,9 @@ func (ts *Trips) findStatusStops(
 ) (closestStopID string, closestOffset int, nextStopID string, nextOffset int) {
 	vehicle := input.vehicle
 	if vehicle != nil && vehicle.Position != nil {
-		return ts.findStatusStopsForPosition(ctx, input, stopTimesPtrs, scheduleDeviation)
+		return sb.findStatusStopsForPosition(ctx, input, stopTimesPtrs, scheduleDeviation)
 	}
-	stopDelays := ts.stopDelaysFromTripUpdates(input.dbTripID, stopTimesPtrs)
+	stopDelays := sb.updates.stopDelaysFromTripUpdates(input.dbTripID, stopTimesPtrs)
 	closestStopID, closestOffset = findClosestStopByTimeWithDelays(input.currentTime, input.serviceDate, stopTimesPtrs, stopDelays)
 	nextStopID, nextOffset = findNextStopByTimeWithDelays(input.currentTime, input.serviceDate, stopTimesPtrs, stopDelays)
 	return closestStopID, closestOffset, nextStopID, nextOffset
@@ -65,7 +62,7 @@ func (ts *Trips) findStatusStops(
 
 // findStatusStopsForPosition picks the closest and next stops for a vehicle with a
 // position, from the stop or sequence it reports when it has one.
-func (ts *Trips) findStatusStopsForPosition(
+func (sb *statusBuilder) findStatusStopsForPosition(
 	ctx context.Context,
 	input tripStatusInput,
 	stopTimesPtrs []*gtfsdb.StopTime,
@@ -74,33 +71,33 @@ func (ts *Trips) findStatusStopsForPosition(
 	vehicle, currentTime, serviceDate := input.vehicle, input.currentTime, input.serviceDate
 	if vehicle.StopID != nil && *vehicle.StopID != "" {
 		closestStopID = *vehicle.StopID
-		closestOffset = ts.calculateOffsetForStop(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
+		closestOffset = calculateOffsetForStop(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 		isStoppedAt := vehicle.CurrentStatus != nil && *vehicle.CurrentStatus == gtfs.CurrentStatus(1)
 		if !isStoppedAt {
 			return closestStopID, closestOffset, closestStopID, closestOffset
 		}
-		nextStopID, nextOffset = ts.findNextStopAfter(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
+		nextStopID, nextOffset = findNextStopAfter(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 		return closestStopID, closestOffset, nextStopID, nextOffset
 	}
 	if vehicle.CurrentStopSequence != nil {
-		closestStopID, closestOffset = ts.findClosestStopBySequence(
+		closestStopID, closestOffset = findClosestStopBySequence(
 			stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation,
 		)
-		nextStopID, nextOffset = ts.findNextStopBySequence(
+		nextStopID, nextOffset = sb.findNextStopBySequence(
 			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.tripID,
 		)
 		return closestStopID, closestOffset, nextStopID, nextOffset
 	}
-	return ts.findStopsByScheduleDeviation(stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
+	return findStopsByScheduleDeviation(stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 }
 
-func (ts *Trips) fillStopsFromSchedule(ctx context.Context, status *namedStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {
+func (sb *statusBuilder) fillStopsFromSchedule(ctx context.Context, status *namedStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {
 	var stopTimes []gtfsdb.StopTime
 	if len(preloaded) > 0 {
 		stopTimes = preloaded
 	} else {
 		var err error
-		stopTimes, err = ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
+		stopTimes, err = sb.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
 		if err != nil {
 			slog.Warn("fillStopsFromSchedule: failed to get stop times",
 				slog.String("trip_id", tripID),
@@ -230,7 +227,7 @@ func findNextStopByTimeWithDelays(currentTime time.Time, serviceDate time.Time, 
 	return
 }
 
-func (ts *Trips) calculateOffsetForStop(
+func calculateOffsetForStop(
 	stopID string,
 	stopTimes []*gtfsdb.StopTime,
 	currentTime time.Time,
@@ -250,7 +247,7 @@ func (ts *Trips) calculateOffsetForStop(
 	return 0
 }
 
-func (ts *Trips) findNextStopAfter(
+func findNextStopAfter(
 	currentStopID string,
 	stopTimes []*gtfsdb.StopTime,
 	currentTime time.Time,
@@ -278,7 +275,7 @@ func (ts *Trips) findNextStopAfter(
 	return "", 0
 }
 
-func (ts *Trips) findStopsByScheduleDeviation(
+func findStopsByScheduleDeviation(
 	stopTimes []*gtfsdb.StopTime,
 	currentTime time.Time,
 	serviceDate time.Time,
@@ -332,7 +329,7 @@ func (ts *Trips) findStopsByScheduleDeviation(
 	return closestStopID, closestOffset, nextStopID, nextOffset
 }
 
-func (ts *Trips) findClosestStopBySequence(
+func findClosestStopBySequence(
 	stopTimes []*gtfsdb.StopTime,
 	currentStopSequence uint32,
 	currentTime time.Time,
@@ -352,7 +349,7 @@ func (ts *Trips) findClosestStopBySequence(
 	return "", 0
 }
 
-func (ts *Trips) findNextStopBySequence(
+func (sb *statusBuilder) findNextStopBySequence(
 	ctx context.Context,
 	stopTimes []*gtfsdb.StopTime,
 	currentStopSequence uint32,
@@ -375,7 +372,7 @@ func (ts *Trips) findNextStopBySequence(
 				if i+1 < len(stopTimes) {
 					nextStop = stopTimes[i+1]
 				} else {
-					nextStop = ts.getFirstStopOfNextTripInBlock(ctx, tripID)
+					nextStop = sb.timetable.getFirstStopOfNextTripInBlock(ctx, tripID)
 				}
 			} else {
 				nextStop = st
@@ -390,37 +387,4 @@ func (ts *Trips) findNextStopBySequence(
 	}
 
 	return "", 0
-}
-
-// getFirstStopOfNextTripInBlock uses LEAD() window function to find the next trip
-// in the block and directly fetches its first stop in a single SQL query.
-func (ts *Trips) getFirstStopOfNextTripInBlock(ctx context.Context, currentTripID string) *gtfsdb.StopTime {
-	trip, err := ts.manager.GtfsDB.Queries.GetTrip(ctx, currentTripID)
-	if err != nil {
-		slog.Warn("getFirstStopOfNextTripInBlock: failed to get trip",
-			slog.String("trip_id", currentTripID),
-			slog.String("error", err.Error()))
-		return nil
-	}
-	if !trip.BlockID.Valid {
-		return nil
-	}
-
-	// Use optimized query with LEAD() window function
-	stopTime, err := ts.manager.GtfsDB.Queries.GetFirstStopOfNextTripInBlock(ctx, gtfsdb.GetFirstStopOfNextTripInBlockParams{
-		BlockID:    trip.BlockID,
-		ServiceIds: []string{trip.ServiceID},
-		TripID:     currentTripID,
-	})
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Warn("getFirstStopOfNextTripInBlock: query failed",
-				slog.String("trip_id", currentTripID),
-				slog.String("block_id", nulls.StringOrEmpty(trip.BlockID)),
-				slog.String("error", err.Error()))
-		}
-		return nil
-	}
-
-	return &stopTime
 }

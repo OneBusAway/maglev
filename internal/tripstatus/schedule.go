@@ -30,14 +30,14 @@ type namedSchedule struct {
 // neighbors, frequency) resolved around serviceDate in the agency's timezone.
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
-func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*namedSchedule, error) {
-	stopTimes, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
+func (tt *timetable) buildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*namedSchedule, error) {
+	stopTimes, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
 	if err != nil {
 		return nil, err
 	}
 
 	var shape *shapematch.Shape
-	shapeRows, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
+	shapeRows, err := tt.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
 	if err != nil {
 		slog.Warn(
 			"buildTripSchedule: failed to get shape points",
@@ -48,14 +48,14 @@ func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, service
 		shape = shapeOf(shapeRows)
 	}
 
-	nextTripID, previousTripID, err := ts.nextAndPreviousTripIDs(ctx, trip)
+	nextTripID, previousTripID, err := tt.nextAndPreviousTripIDs(ctx, trip)
 	if err != nil {
 		return nil, err
 	}
 
 	// Batch-fetch all stop coordinates at once
 	stopIDs := stopIDsOf(stopTimes)
-	stops, err := ts.manager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+	stops, err := tt.manager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, service
 
 	// Populate frequency data for the schedule sub-object.
 	var scheduleFrequency *models.Frequency
-	freqRows, freqErr := ts.manager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, trip.ID)
+	freqRows, freqErr := tt.manager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, trip.ID)
 	if freqErr != nil {
 		return nil, freqErr
 	}
@@ -92,11 +92,11 @@ func (ts *Trips) buildTripSchedule(ctx context.Context, agencyID string, service
 
 // nextAndPreviousTripIDs returns the plain IDs of the trips after and before this
 // one in its block. An ID is empty if there is no such trip.
-func (ts *Trips) nextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip) (next, previous string, err error) {
+func (tt *timetable) nextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip) (next, previous string, err error) {
 	if !trip.BlockID.Valid {
 		return "", "", nil
 	}
-	neighbors, err := ts.manager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
+	neighbors, err := tt.manager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
 		TripID:     trip.ID,
 		BlockID:    trip.BlockID,
 		ServiceIds: []string{trip.ServiceID},

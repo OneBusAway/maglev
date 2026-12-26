@@ -30,17 +30,35 @@ var (
 	ErrVehicleNotOnTrip = errors.New("vehicle is not on this trip")
 )
 
-// Trips finds trips for one request, and holds that request's cache, so that
-// work on a block is done once. Don't share one between requests.
+// Trips finds trips for one request. It connects the objects that answer each
+// part of the question, and they remember their answers, so that work on a block
+// is done once. Don't share one between requests.
 type Trips struct {
-	manager *gtfs.Manager
-	clock   clock.Clock
-	cache   *snapshotCache
+	manager   *gtfs.Manager
+	days      *serviceDays
+	timetable *timetable
+	vehicles  *vehicles
+	statuses  *statusBuilder
 }
 
 // NewTrips returns a Trips for one request.
 func NewTrips(manager *gtfs.Manager, clock clock.Clock) *Trips {
-	return &Trips{manager: manager, clock: clock, cache: newSnapshotCache()}
+	// Each object uses only those created before it.
+	timetable := newTimetable(manager)
+	blocks := newBlocks(manager, timetable)
+	updates := newTripUpdates(manager, clock, blocks)
+	deviations := &deviations{manager: manager}
+	return &Trips{
+		manager:   manager,
+		days:      &serviceDays{manager: manager},
+		timetable: timetable,
+		vehicles: &vehicles{
+			manager: manager, clock: clock, timetable: timetable, blocks: blocks, updates: updates, deviations: deviations,
+		},
+		statuses: &statusBuilder{
+			manager: manager, timetable: timetable, blocks: blocks, updates: updates, deviations: deviations,
+		},
+	}
 }
 
 // Request says which trip to find, and the moment to see it at.
@@ -77,13 +95,13 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 		if trip.day, err = ts.runningDay(ctx, trip, r.VehicleID != ""); err != nil {
 			return nil, err
 		}
-	} else if runs, err := ts.serviceActiveOn(ctx, row.ServiceID, r.Day); err != nil {
+	} else if runs, err := ts.days.serviceActiveOn(ctx, row.ServiceID, r.Day); err != nil {
 		return nil, err
 	} else if !runs {
 		return nil, ErrNotInService
 	}
 	if r.VehicleID != "" {
-		trip.vehicle = ts.requestedVehicleForTrip(ctx, r.VehicleID, r.AgencyID, row.ID, trip.midnight())
+		trip.vehicle = ts.vehicles.requestedVehicleForTrip(ctx, r.VehicleID, r.AgencyID, row.ID, trip.midnight())
 		if trip.vehicle == nil {
 			return nil, ErrVehicleNotOnTrip
 		}
@@ -95,7 +113,7 @@ func (ts *Trips) Find(ctx context.Context, r Request) (*Trip, error) {
 // that can be yesterday. When the client named a vehicle, the vehicle decides.
 func (ts *Trips) runningDay(ctx context.Context, trip *Trip, vehicleNamed bool) (servicedate.Date, error) {
 	if vehicleNamed {
-		return ts.tripUpdateVehicleServiceDate(ctx, trip.row.ID, trip.at, trip.location), nil
+		return ts.vehicles.tripUpdateVehicleServiceDate(ctx, trip.row.ID, trip.at, trip.location), nil
 	}
-	return ts.runningServiceDateForTrip(ctx, trip.row, trip.at, trip.location)
+	return ts.days.runningServiceDateForTrip(ctx, trip.row, trip.at, trip.location)
 }

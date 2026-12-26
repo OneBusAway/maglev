@@ -1,23 +1,79 @@
 package tripstatus
 
-// PROTOTYPE: copied from internal/restapi (arrivals_core.go, trips_helper.go).
+// PROTOTYPE: copied from internal/restapi (arrivals_core.go, trips_helper.go, scheduled_block_helper.go).
 // The originals stay there until the other endpoints use this package.
 
 import (
 	"context"
-	"database/sql"
-	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
-	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/shapematch"
 	"maglev.onebusaway.org/internal/utils"
 )
+
+// statusBuilder puts a trip's status together from the bus running it, its
+// deviation, and where the timetable puts its block.
+type statusBuilder struct {
+	manager    *internalgtfs.Manager
+	timetable  *timetable
+	blocks     *blocks
+	updates    *tripUpdates
+	deviations *deviations
+}
+
+// applyScheduledTripPositionToStatus is the fallback for the rare case where
+// the block snapshot has no active trip (currentTime falls before every block
+// trip starts). It interpolates within the target trip only, so position and
+// scheduledDistanceAlongTrip get reasonable zero-clamped values instead of the
+// (0, 0) lat/lon default.
+func (sb *statusBuilder) applyScheduledTripPositionToStatus(
+	ctx context.Context,
+	status *namedStatus,
+	stopTimes []gtfsdb.StopTime,
+	shape *shapematch.Shape,
+	currentTime time.Time,
+	serviceDate time.Time,
+) {
+	if len(stopTimes) == 0 || !shape.IsLine() {
+		return
+	}
+	// Block metrics degrade to zero distances rather than failing the
+	// snapshot; the helper logs the cause.
+	stopByID, _ := sb.timetable.fetchStopCoords(ctx, stopIDsOf(stopTimes))
+	pos, orient, dist := scheduledTripPosition(stopTimes, stopByID, shape, currentTime, serviceDate)
+	status.ScheduledDistanceAlongTrip = dist
+
+	if pos != nil {
+		status.Position = *pos
+		if orient >= 0 {
+			status.Orientation = orient
+		}
+	}
+}
+
+// scheduledTripPosition projects a trip's schedule onto its shape at
+// currentTime: where along the shape the trip should be, its orientation
+// there, and the distance along the trip that position represents.
+func scheduledTripPosition(
+	stopTimes []gtfsdb.StopTime,
+	stopByID map[string]gtfsdb.Stop,
+	shape *shapematch.Shape,
+	currentTime time.Time,
+	serviceDate time.Time,
+) (position *models.Location, orientation float64, distanceAlongTrip float64) {
+	stopDistances := shape.StopDistances(stopIDsOf(stopTimes), stopByID)
+
+	currentSeconds := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate)
+	distanceAlongTrip = interpolateDistanceAtScheduledTime(currentSeconds, stopTimes, stopDistances)
+
+	position, orientation = shape.PositionAt(distanceAlongTrip)
+	return position, orientation, distanceAlongTrip
+}
 
 // startTripStatusAtServiceStart reports the trip status's serviceDate and frequency from serviceStart.
 func startTripStatusAtServiceStart(status *namedStatus, freqMap map[string][]gtfsdb.Frequency, tripID string, serviceStart, queryTime time.Time) {
@@ -107,34 +163,9 @@ type preparedTripStatus struct {
 	err    error
 }
 
-// activeTripAgencyID returns the agency that owns bareTripID in the static
-// GTFS (the agency of its route). That is the agency references emit the trip
-// under, so combined active-trip IDs built with it always resolve — matching
-// Java, which sets activeTripId from the active TripBean's own agency
-// (BeanFactoryV2.getTripStatus). Falls back to fallbackAgency when the trip
-// or its route is unknown.
-func (ts *Trips) activeTripAgencyID(ctx context.Context, bareTripID, fallbackAgency string) string {
-	memo := ts.manager.GtfsDB.Queries.Memo(ctx)
-	trip, err := memo.GetTrip(ctx, bareTripID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Debug("failed to query trip for active trip agency", "trip_id", bareTripID, "error", err)
-		}
-		return fallbackAgency
-	}
-	route, err := memo.GetRoute(ctx, trip.RouteID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Debug("failed to query route for active trip agency", "route_id", trip.RouteID, "error", err)
-		}
-		return fallbackAgency
-	}
-	return route.AgencyID
-}
-
 // buildTripStatusForVehicle builds status from the caller's vehicle selection
 // after any record checks. A nil vehicle means the lookup found no vehicle.
-func (ts *Trips) buildTripStatusForVehicle(
+func (sb *statusBuilder) buildTripStatusForVehicle(
 	ctx context.Context,
 	agencyID, tripID string,
 	vehicle *gtfs.Vehicle,
@@ -142,35 +173,35 @@ func (ts *Trips) buildTripStatusForVehicle(
 	currentTime time.Time,
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*namedStatus, error) {
-	prepared := ts.prepareTripStatus(ctx, tripStatusInput{
+	prepared := sb.prepareTripStatus(ctx, tripStatusInput{
 		agencyID: agencyID, tripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
 	}, freqMap)
-	status, _, err := ts.completeTripStatus(ctx, prepared)
+	status, _, err := sb.completeTripStatus(ctx, prepared)
 	return status, err
 }
 
-func (ts *Trips) prepareTripStatus(ctx context.Context, input tripStatusInput, freqMap map[string][]gtfsdb.Frequency) *preparedTripStatus {
+func (sb *statusBuilder) prepareTripStatus(ctx context.Context, input tripStatusInput, freqMap map[string][]gtfsdb.Frequency) *preparedTripStatus {
 	status := &namedStatus{TripStatus: models.NewTripStatus()}
 	status.setActiveTrip(input.agencyID, input.tripID)
 	status.ServiceDate = models.NewModelTime(servicedate.Of(input.serviceDate).Midnight(input.serviceDate.Location()))
 	prepared := &preparedTripStatus{input: input, status: status}
 	applyVehicleDescriptorFields(status, input.agencyID, input.vehicle)
-	ts.buildVehicleStatus(ctx, input.vehicle, input.tripID, input.agencyID, status, input.currentTime)
+	sb.buildVehicleStatus(ctx, input.vehicle, input.tripID, input.agencyID, status, input.currentTime)
 
 	// Frequencies are reported even for CANCELED trips, so resolve the DB
 	// trip ID before the early-return.
-	input.dbTripID = ts.statusLookupTripID(ctx, status.activeTripID, input.tripID)
+	input.dbTripID = sb.timetable.statusLookupTripID(ctx, status.activeTripID, input.tripID)
 	prepared.input = input
 
 	// Reuse the batch-fetched frequencies when supplied; single-entry handlers
 	// fall back to a per-trip query.
-	frequency, freqErr := ts.frequencyForEntry(ctx, freqMap, input.dbTripID, input.serviceDate, input.currentTime)
+	frequency, freqErr := sb.timetable.frequencyForEntry(ctx, freqMap, input.dbTripID, input.serviceDate, input.currentTime)
 	if freqErr != nil {
 		prepared.err = freqErr
 		return prepared
 	}
 	status.Frequency = frequency
-	ts.applyVehicleRecord(ctx, status, &prepared.extras, input)
+	sb.applyVehicleRecord(ctx, status, &prepared.extras, input)
 
 	// Cancellation itself is real-time information.
 	if status.Status == "CANCELED" {
@@ -180,13 +211,13 @@ func (ts *Trips) prepareTripStatus(ctx context.Context, input tripStatusInput, f
 		return prepared
 	}
 
-	ts.applyBlockDeviation(ctx, status, &prepared.extras, input)
+	sb.applyBlockDeviation(ctx, status, &prepared.extras, input)
 	return prepared
 }
 
-func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*namedStatus, *tripStatusExtras, error) {
+func (sb *statusBuilder) completeTripStatus(ctx context.Context, prepared *preparedTripStatus) (*namedStatus, *tripStatusExtras, error) {
 	status, extras, input := prepared.status, &prepared.extras, prepared.input
-	extras.tripBlockSequence = ts.calculateBlockTripSequence(ctx, input.tripID, input.serviceDate)
+	extras.tripBlockSequence = sb.blocks.calculateBlockTripSequence(ctx, input.tripID, input.serviceDate)
 	if extras.tripBlockSequence > 0 {
 		status.BlockTripSequence = extras.tripBlockSequence
 	}
@@ -195,10 +226,10 @@ func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripS
 	}
 
 	scheduleDeviation := status.ScheduleDeviation
-	stopTimes := ts.statusStopTimes(ctx, input.dbTripID)
-	ts.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
+	stopTimes := sb.timetable.statusStopTimes(ctx, input.dbTripID)
+	sb.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
 
-	shape := ts.statusShape(ctx, input.dbTripID)
+	shape := sb.timetable.statusShape(ctx, input.dbTripID)
 	// Snap is built from BLOCK trip data (loadBlockTripData + emitBlockStops
 	// with per-block-trip haversine fallback), so it does not require the
 	// target trip's own shape. Computing it outside the target-shape gate
@@ -214,10 +245,10 @@ func (ts *Trips) completeTripStatus(ctx context.Context, prepared *preparedTripS
 	// is a no-op.
 	var snap *scheduledBlockSnapshot
 	if len(stopTimes) > 0 {
-		snap = ts.statusBlockSnapshot(ctx, status, input, extras.record, scheduleDeviation)
+		snap = sb.statusBlockSnapshot(ctx, status, input, extras.record, scheduleDeviation)
 	}
-	ts.applySnapshotToStatus(ctx, status, extras, input, snap)
-	ts.applyShapeToStatus(ctx, status, input, snap, shape, stopTimes)
+	sb.applySnapshotToStatus(ctx, status, extras, input, snap)
+	sb.applyShapeToStatus(ctx, status, input, snap, shape, stopTimes)
 
 	extras.snapshot = snap
 	return status, extras, nil
@@ -245,33 +276,12 @@ func applyVehicleDescriptorFields(status *namedStatus, agencyID string, vehicle 
 	// See: TripStatusBeanServiceImpl.java in onebusaway-transit-data-federation.
 }
 
-// statusLookupTripID determines which trip ID to use for DB lookups (stop times,
-// shapes, etc.). Usually activeTripRawID (which may differ from tripID when a
-// vehicle is reassigned to a different trip in the same block). For DUPLICATED
-// trips, activeTripRawID may be a synthetic ID not in the DB, so fall back to tripID.
-func (ts *Trips) statusLookupTripID(ctx context.Context, activeTripRawID, tripID string) string {
-	if activeTripRawID == tripID {
-		return activeTripRawID
-	}
-	_, lookupErr := ts.manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, activeTripRawID)
-	if lookupErr == nil {
-		return activeTripRawID
-	}
-	if !errors.Is(lookupErr, sql.ErrNoRows) {
-		slog.Warn("BuildTripStatus: failed to resolve active trip ID, falling back to trip ID",
-			slog.String("active_trip_id", activeTripRawID),
-			slog.String("trip_id", tripID),
-			slog.String("error", lookupErr.Error()))
-	}
-	return tripID
-}
-
 // applyVehicleRecord treats a fresh trip-update record as live even when its GPS
 // fix is stale. buildVehicleStatus still excludes stale coordinates and location
 // timestamps; record freshness must not revive those fields.
-func (ts *Trips) applyVehicleRecord(ctx context.Context, status *namedStatus, extras *tripStatusExtras, input tripStatusInput) {
-	extras.blockTripIDs = ts.blockShiftTripIDsSortedByStartTime(ctx, input.dbTripID, input.serviceDate)
-	extras.record = ts.resolveVehicleRecord(ctx, input.vehicle, extras.blockTripIDs, input.serviceDate)
+func (sb *statusBuilder) applyVehicleRecord(ctx context.Context, status *namedStatus, extras *tripStatusExtras, input tripStatusInput) {
+	extras.blockTripIDs = sb.blocks.blockShiftTripIDsSortedByStartTime(ctx, input.dbTripID, input.serviceDate)
+	extras.record = sb.updates.resolveVehicleRecord(ctx, input.vehicle, extras.blockTripIDs, input.serviceDate)
 	if extras.record.present {
 		status.LastUpdateTime = models.NewModelTime(extras.record.time)
 		status.Status, status.Phase = vehicleStatusAndPhase(input.vehicle)
@@ -280,7 +290,7 @@ func (ts *Trips) applyVehicleRecord(ctx context.Context, status *namedStatus, ex
 
 // applyBlockDeviation sets the status's deviation and predicted flag from the
 // block's trip updates.
-func (ts *Trips) applyBlockDeviation(ctx context.Context, status *namedStatus, extras *tripStatusExtras, input tripStatusInput) {
+func (sb *statusBuilder) applyBlockDeviation(ctx context.Context, status *namedStatus, extras *tripStatusExtras, input tripStatusInput) {
 	// Mirror Java's applyTripUpdatesToRecord: iterate all block trips in
 	// start-time order; last trip-level delay wins (Java overwrites
 	// best.scheduleDeviation unconditionally each time a trip-level delay is
@@ -292,8 +302,8 @@ func (ts *Trips) applyBlockDeviation(ctx context.Context, status *namedStatus, e
 	// buses under one block) leak the last shift's delay into the first
 	// shift's scheduleDeviation, and status.ScheduleDeviation flows onward
 	// into effectiveTime / stop-offset math for every arrival on this trip.
-	updates := ts.statusRecordUpdates(ctx, input, extras.blockTripIDs)
-	scheduleDeviation, hasRealtimeTripUpdate, _ := ts.recordDeviation(ctx, updates, input.serviceDate, input.currentTime)
+	updates := sb.statusRecordUpdates(ctx, input, extras.blockTripIDs)
+	scheduleDeviation, hasRealtimeTripUpdate, _ := sb.deviations.recordDeviation(ctx, updates, input.serviceDate, input.currentTime)
 
 	if hasRealtimeTripUpdate {
 		status.ScheduleDeviation = scheduleDeviation
@@ -314,41 +324,17 @@ func (ts *Trips) applyBlockDeviation(ctx context.Context, status *namedStatus, e
 
 // statusRecordUpdates uses one vehicle's fresh record. Without a vehicle there
 // is no identity connecting other block trips' updates to this trip.
-func (ts *Trips) statusRecordUpdates(ctx context.Context, input tripStatusInput, blockTripIDs []string) []tripUpdateForTrip {
+func (sb *statusBuilder) statusRecordUpdates(ctx context.Context, input tripStatusInput, blockTripIDs []string) []tripUpdateForTrip {
 	var updates []tripUpdateForTrip
 	if input.vehicle == nil {
-		updates = ts.blockTripUpdates([]string{input.dbTripID})
+		updates = sb.updates.blockTripUpdates([]string{input.dbTripID})
 	} else {
-		updates = ts.vehicleRecordUpdates(ctx, ts.blockTripUpdates(blockTripIDs), input.vehicle, input.serviceDate)
+		updates = sb.updates.vehicleRecordUpdates(ctx, sb.updates.blockTripUpdates(blockTripIDs), input.vehicle, input.serviceDate)
 	}
-	if ts.vehicleRecordExpired(updates) {
+	if sb.updates.vehicleRecordExpired(updates) {
 		return nil
 	}
 	return updates
-}
-
-// statusStopTimes returns the trip's stop times. A failed query logs and returns
-// none, so the status falls back to what it can report without them.
-func (ts *Trips) statusStopTimes(ctx context.Context, dbTripID string) []gtfsdb.StopTime {
-	stopTimes, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, dbTripID)
-	if err != nil {
-		slog.Warn("buildTripStatusCore: failed to get stop times",
-			slog.String("trip_id", dbTripID),
-			slog.String("error", err.Error()))
-	}
-	return stopTimes
-}
-
-// statusShape returns the trip's shape. A failed query logs and returns one with
-// no points, so the status falls back to what it can report without them.
-func (ts *Trips) statusShape(ctx context.Context, dbTripID string) *shapematch.Shape {
-	shapeRows, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, dbTripID)
-	if err != nil {
-		slog.Warn("buildTripStatusCore: failed to get shape points",
-			slog.String("trip_id", dbTripID),
-			slog.String("error", err.Error()))
-	}
-	return shapeOf(shapeRows)
 }
 
 // snapshotLocatesActiveTrip reports whether the snapshot places the block on a
@@ -363,7 +349,7 @@ func snapshotLocatesActiveTrip(snap *scheduledBlockSnapshot) bool {
 
 // applySnapshotToStatus sets the snapshot-derived status fields, which don't
 // depend on the target trip's shape.
-func (ts *Trips) applySnapshotToStatus(
+func (sb *statusBuilder) applySnapshotToStatus(
 	ctx context.Context,
 	status *namedStatus,
 	extras *tripStatusExtras,
@@ -375,9 +361,9 @@ func (ts *Trips) applySnapshotToStatus(
 	}
 	activeAgency := input.agencyID
 	if snap.ActiveTripID != input.tripID {
-		activeAgency = ts.activeTripAgencyID(ctx, snap.ActiveTripID, input.agencyID)
+		activeAgency = sb.timetable.activeTripAgencyID(ctx, snap.ActiveTripID, input.agencyID)
 		// Java's TripStatusBeanServiceImpl reports the active trip's sequence.
-		status.BlockTripSequence = ts.activeTripBlockSequence(ctx, snap.ActiveTripID, input.serviceDate)
+		status.BlockTripSequence = sb.blocks.activeTripBlockSequence(ctx, snap.ActiveTripID, input.serviceDate)
 	}
 	status.setActiveTrip(activeAgency, snap.ActiveTripID)
 	status.ScheduledDistanceAlongTrip = snap.ActiveTripScheduledDistance
@@ -472,7 +458,7 @@ func vehicleHasLiveCoordinates(input tripStatusInput) bool {
 // applyShapeToStatus does the target-shape-dependent work: TotalDistanceAlongTrip
 // default, live-vehicle position projection onto target's shape, orientation
 // inference, and within-target interpolation fallback.
-func (ts *Trips) applyShapeToStatus(
+func (sb *statusBuilder) applyShapeToStatus(
 	ctx context.Context,
 	status *namedStatus,
 	input tripStatusInput,
@@ -504,7 +490,7 @@ func (ts *Trips) applyShapeToStatus(
 		// within-target interpolation so position / orientation are not
 		// (0, 0). scheduledDistanceAlongTrip stays at its default; Java
 		// leaves it unset in this case too.
-		ts.applyScheduledTripPositionToStatus(
+		sb.applyScheduledTripPositionToStatus(
 			ctx, status, stopTimes, shape, input.currentTime, input.serviceDate,
 		)
 	}
@@ -543,126 +529,6 @@ func applySnapshotPosition(status *namedStatus, snap *scheduledBlockSnapshot) {
 	}
 }
 
-// frequencyForEntry returns the frequency row whose window contains
-// currentTime (earliest when none matches), from freqMap or a per-trip
-// fallback query. Empty results yield nil; DB errors propagate.
-func (ts *Trips) frequencyForEntry(ctx context.Context, freqMap map[string][]gtfsdb.Frequency, tripID string, serviceDate, currentTime time.Time) (*models.Frequency, error) {
-	freqs, ok := freqMap[tripID]
-	if !ok {
-		rows, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
-		if err != nil {
-			return nil, err
-		}
-		freqs = rows
-		if freqMap != nil {
-			freqMap[tripID] = rows
-		}
-	}
-	if len(freqs) == 0 {
-		return nil, nil
-	}
-	converted := models.NewFrequencyFromDB(*selectFrequency(freqs, serviceDate, currentTime), serviceDate)
-	return &converted, nil
-}
-
-// selectFrequency returns the row whose [start_time, end_time) window
-// contains effectiveTime, falling back to freqs[0].
-func selectFrequency(freqs []gtfsdb.Frequency, serviceDate, effectiveTime time.Time) *gtfsdb.Frequency {
-	return selectFrequencyFromStart(freqs, servicedate.OffsetBase(serviceDate), effectiveTime)
-}
-
-// selectFrequencyFromStart is selectFrequency with the windows measured from serviceStart.
-func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time) *gtfsdb.Frequency {
-	for i := range freqs {
-		start := serviceStart.Add(time.Duration(freqs[i].StartTime))
-		end := serviceStart.Add(time.Duration(freqs[i].EndTime))
-		if !effectiveTime.Before(start) && effectiveTime.Before(end) {
-			return &freqs[i]
-		}
-	}
-	return &freqs[0]
-}
-
-// calculateBlockTripSequence calculates the index of a trip within its block's ordered trip sequence
-// for trips that are active on the given service date.
-// Returns 0 when the sequence is unavailable, for callers that treat 0 as "no data".
-func (ts *Trips) calculateBlockTripSequence(ctx context.Context, tripID string, serviceDate time.Time) int {
-	seq, ok := ts.blockTripSequence(ctx, tripID, serviceDate)
-	if !ok {
-		return 0
-	}
-	return seq
-}
-
-// activeTripBlockSequence is calculateBlockTripSequence, memoized in the
-// request's snapshot cache when it has one.
-func (ts *Trips) activeTripBlockSequence(ctx context.Context, tripID string, serviceDate time.Time) int {
-	cache := ts.cache
-	if cache == nil {
-		return ts.calculateBlockTripSequence(ctx, tripID, serviceDate)
-	}
-	key := activeTripSequenceKey{tripID: tripID, serviceDateUnix: serviceDate.UnixNano()}
-	if sequence, ok := cache.activeTripSequences[key]; ok {
-		return sequence
-	}
-	sequence := ts.calculateBlockTripSequence(ctx, tripID, serviceDate)
-	cache.activeTripSequences[key] = sequence
-	return sequence
-}
-
-// blockTripSequence returns the zero-based index of a trip within its block's
-// ordered sequence for the given service date, and whether it was resolved.
-// Uses GetBlockTripSequence with ROW_NUMBER() window function instead of fetching all trips and looping.
-func (ts *Trips) blockTripSequence(ctx context.Context, tripID string, serviceDate time.Time) (int, bool) {
-	trip, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Warn("blockTripSequence: failed to get trip",
-				slog.String("trip_id", tripID),
-				slog.String("error", err.Error()))
-		}
-		return 0, false
-	}
-
-	if !trip.BlockID.Valid {
-		return 0, false
-	}
-
-	// Map local-midnight/Start instants back to the intended service date on
-	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
-	// of the previous calendar day).
-	formattedDate := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
-	activeServiceIDs, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, formattedDate)
-	if err != nil {
-		slog.Warn("blockTripSequence: failed to get active service IDs",
-			slog.String("trip_id", tripID),
-			slog.String("date", formattedDate),
-			slog.String("error", err.Error()))
-		return 0, false
-	}
-	if len(activeServiceIDs) == 0 {
-		return 0, false
-	}
-
-	// Use optimized query with ROW_NUMBER() window function
-	seq, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
-		TripID:     tripID,
-		BlockID:    trip.BlockID,
-		ServiceIds: activeServiceIDs,
-	})
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Warn("blockTripSequence: failed to get block trip sequence",
-				slog.String("trip_id", tripID),
-				slog.String("block_id", nulls.StringOrEmpty(trip.BlockID)),
-				slog.String("error", err.Error()))
-		}
-		return 0, false
-	}
-
-	return int(seq), true
-}
-
 func interpolateDistanceAtScheduledTime(
 	scheduledTime int64,
 	stopTimes []gtfsdb.StopTime,
@@ -699,4 +565,58 @@ func interpolateDistanceAtScheduledTime(
 	}
 
 	return cumulativeDistances[len(cumulativeDistances)-1]
+}
+
+// statusBlockSnapshot positions the block for a trip status at the vehicle's
+// schedule time. Java's record fixes that position when it is built, with
+// location interpolation off by default (AbstractBlockLocationServiceImpl.java
+// :320), so a vehicle with a trip update stays where its record placed it. A
+// vehicle with no record, including a position-only one, is placed by currentTime.
+//
+// A schedule time before the block starts is held at the block's first stop.
+// Java's getScheduledBlockLocationBeforeStartOfBlock does the same however long
+// before the start, so distanceFromStop and numberOfStopsAway stay meaningful.
+// Pass nil status when only the snapshot is needed to predict arrival times.
+func (sb *statusBuilder) statusBlockSnapshot(
+	ctx context.Context,
+	status *namedStatus,
+	input tripStatusInput,
+	record vehicleRecord,
+	scheduleDeviation int,
+) *scheduledBlockSnapshot {
+	positionTime := input.currentTime
+	if record.present {
+		positionTime = record.time
+	}
+	effectiveTime := positionTime.Add(-time.Duration(scheduleDeviation) * time.Second)
+
+	snap := sb.blocks.computeScheduledBlockSnapshot(ctx, input.dbTripID, effectiveTime, input.serviceDate)
+	if snap == nil {
+		return nil
+	}
+	loc := input.serviceDate.Location()
+	sdate := servicedate.FromInstant(input.serviceDate, loc)
+	blockStart := time.Date(sdate.Year, sdate.Month, sdate.Day, 0, 0, int(snap.Stops[0].EffectiveStopSeconds), 0, loc)
+	beforeBlockStart := effectiveTime.Before(blockStart) && !runsOwnSchedule(input.vehicle)
+
+	hasNoPosition := input.vehicle == nil || input.vehicle.Position == nil
+	followsBlockSchedule := hasNoPosition && !runsOwnSchedule(input.vehicle)
+	if status != nil && (record.present || followsBlockSchedule) {
+		applySnapshotStops(status, snap, input.agencyID)
+	}
+	if beforeBlockStart {
+		return sb.blocks.computeScheduledBlockSnapshot(ctx, input.dbTripID, blockStart, input.serviceDate)
+	}
+	return snap
+}
+
+// applySnapshotStops copies the block's scheduled stops to the status, using
+// the same dwell and closest-stop rules with or without a trip-update record.
+func applySnapshotStops(status *namedStatus, snap *scheduledBlockSnapshot, agencyID string) {
+	stops, ok := snap.closestAndNextStops()
+	if !ok {
+		return
+	}
+	status.setNextStop(agencyID, stops.nextStopID, stops.nextOffset)
+	status.setClosestStop(agencyID, stops.closestStopID, stops.closestOffset)
 }

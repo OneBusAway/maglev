@@ -8,7 +8,7 @@ Code: [`internal/tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus
 `Trips` is the way into the `tripstatus` package. You ask it for a trip, and it
 gives you a [`Trip`](trip.md) that you can ask questions.
 
-Make one `Trips` per request, and don't share it. It holds a cache of the work done
+Make one `Trips` per request, and don't share it. It remembers the work done
 on each block, so that work happens once per request.
 
 ## What you give it
@@ -27,7 +27,8 @@ on each block, so that work happens once per request.
 
 ### `NewTrips(manager, clock)`
 
-Creates a `Trips` for one request, with an empty cache.
+Creates a `Trips` for one request, and connects the private objects
+that answer each part of the question.
 
 ### `Find(ctx, request)`
 
@@ -57,5 +58,5 @@ Usually the timetable and calendar decide. If the client named a vehicle, live t
 updates decide instead: today if they show a vehicle on today's run, or else
 yesterday if they show one there, or else today.
 
-The package's copied files add many more private methods to `Trips`. The
-[overview](README.md#where-to-find-things) says what each file works out.
+The rest of the work belongs to private types, such as `blocks` and `vehicles`. The
+[overview](README.md#where-to-find-things) says what each one answers.

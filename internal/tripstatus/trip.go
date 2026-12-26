@@ -65,7 +65,7 @@ func (t *Trip) ScheduledNow(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return t.trips.tripScheduledToRunAt(ctx, t.row, frequencies, t.day, t.at.Sub(t.ServiceStart()), false)
+	return t.trips.days.tripScheduledToRunAt(ctx, t.row, frequencies, t.day, t.at.Sub(t.ServiceStart()), false)
 }
 
 // Status is where the trip's bus is and how late it is. It is never nil without
@@ -86,10 +86,10 @@ func (t *Trip) namedStatus(ctx context.Context) (*namedStatus, error) {
 		}
 		vehicle := t.vehicle
 		if vehicle == nil {
-			vehicle = t.trips.vehicleForTrip(ctx, t.row.ID, t.midnight())
+			vehicle = t.trips.vehicles.vehicleForTrip(ctx, t.row.ID, t.midnight())
 		}
 		byTrip := map[string][]gtfsdb.Frequency{t.row.ID: frequencies}
-		status, err := t.trips.buildTripStatusForVehicle(ctx, t.agencyID, t.row.ID, vehicle, t.midnight(), t.at, byTrip)
+		status, err := t.trips.statuses.buildTripStatusForVehicle(ctx, t.agencyID, t.row.ID, vehicle, t.midnight(), t.at, byTrip)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +110,7 @@ func (t *Trip) Schedule(ctx context.Context) (*models.Schedule, error) {
 
 func (t *Trip) namedSchedule(ctx context.Context) (*namedSchedule, error) {
 	return t.schedule.get(func() (*namedSchedule, error) {
-		return t.trips.buildTripSchedule(ctx, t.agencyID, t.midnight(), &t.row, t.location, t.at)
+		return t.trips.timetable.buildTripSchedule(ctx, t.agencyID, t.midnight(), &t.row, t.location, t.at)
 	})
 }
 

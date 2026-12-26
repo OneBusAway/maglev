@@ -4,32 +4,23 @@ package tripstatus
 // The originals stay there until the other endpoints use this package.
 
 import (
-	"cmp"
 	"context"
-	"log/slog"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
-	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/logging"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/utils"
 )
 
-// stopDelayInfo represents the arrival and departure delays (in seconds,
-// positive = late) reported by a GTFS-RT TripUpdate for a single stop-time.
-// A value of 0 means the schedule is being met exactly; nothing here
-// distinguishes "no update" from "on-time" — callers gate on presence of the
-// enclosing map entry.
-type stopDelayInfo struct {
-	ArrivalDelay   int64
-	DepartureDelay int64
+// deviations answers: how early or late is a bus, given its trip updates?
+type deviations struct {
+	manager *internalgtfs.Manager
 }
 
 // recordDeviation resolves a deviation from one record's already scoped, fresh updates.
-func (ts *Trips) recordDeviation(ctx context.Context, tripUpdates []tripUpdateForTrip, serviceDate, currentTime time.Time) (deviation int, ok, discarded bool) {
+func (ds *deviations) recordDeviation(ctx context.Context, tripUpdates []tripUpdateForTrip, serviceDate, currentTime time.Time) (deviation int, ok, discarded bool) {
 	if len(tripUpdates) == 0 {
 		return 0, false, false
 	}
@@ -49,7 +40,7 @@ func (ts *Trips) recordDeviation(ctx context.Context, tripUpdates []tripUpdateFo
 	if ok {
 		return dev, true, false
 	}
-	if dev, ok := ts.pickClosestSTUDeviation(ctx, tripUpdates, serviceDate, ts.deviationPickTime(tripUpdates, currentTime)); ok {
+	if dev, ok := ds.pickClosestSTUDeviation(ctx, tripUpdates, serviceDate, ds.deviationPickTime(tripUpdates, currentTime)); ok {
 		if exceedsBlockNotActiveThreshold(dev) {
 			return 0, false, true
 		}
@@ -71,31 +62,17 @@ func (ts *Trips) recordDeviation(ctx context.Context, tripUpdates []tripUpdateFo
 // a record until its timestamp advances, and chooses at the feed's time when it
 // processes the new one (GtfsRealtimeSource.java:645, :742), so the choice stays
 // put between updates. An update with no timestamp falls back to the request's time.
-func (ts *Trips) deviationPickTime(tripUpdates []tripUpdateForTrip, currentTime time.Time) time.Time {
+func (ds *deviations) deviationPickTime(tripUpdates []tripUpdateForTrip, currentTime time.Time) time.Time {
 	for i := len(tripUpdates) - 1; i >= 0; i-- {
 		if tripUpdates[i].tu.Timestamp == nil {
 			continue
 		}
-		if seenAt, ok := ts.manager.TripUpdateFirstSeen(tripUpdates[i].tripID); ok {
+		if seenAt, ok := ds.manager.TripUpdateFirstSeen(tripUpdates[i].tripID); ok {
 			return seenAt
 		}
 		return *tripUpdates[i].tu.Timestamp
 	}
 	return currentTime
-}
-
-// blockRecordTime is the time of the vehicle record Java builds from a block's
-// trip updates: the last timestamp in block order
-// (GtfsRealtimeTripLibrary.java:948-950).
-func blockRecordTime(tripUpdates []tripUpdateForTrip) (time.Time, bool) {
-	var recordTime time.Time
-	found := false
-	for _, t := range tripUpdates {
-		if t.tu.Timestamp != nil {
-			recordTime, found = *t.tu.Timestamp, true
-		}
-	}
-	return recordTime, found
 }
 
 // blockNotActiveThresholdSeconds mirrors Java's blockNotActive filter
@@ -111,59 +88,6 @@ const blockNotActiveThresholdSeconds = 60 * 60
 func exceedsBlockNotActiveThreshold(deviationSeconds int) bool {
 	return deviationSeconds > blockNotActiveThresholdSeconds ||
 		deviationSeconds < -blockNotActiveThresholdSeconds
-}
-
-// tripUpdateMaxAge mirrors Java's _predictionCacheMaxOffset
-// (BlockLocationServiceImpl.java:88): a vehicle record is used only within this
-// long of its timestamp.
-const tripUpdateMaxAge = 5 * time.Minute
-
-// tripUpdateExpired reports whether Java would have stopped using a trip update.
-// Java checks the record against the current time, not a request's target time,
-// and a record's time comes from its trip update when that has a timestamp
-// (GtfsRealtimeTripLibrary.java:1106-1108), so a newer position does not refresh
-// it. Ingestion fills in a missing timestamp from the feed's time.
-func (ts *Trips) tripUpdateExpired(tripUpdate gtfs.Trip) bool {
-	return tripUpdate.Timestamp != nil && ts.recordTimeExpired(*tripUpdate.Timestamp)
-}
-
-func (ts *Trips) recordTimeExpired(recordTime time.Time) bool {
-	age := ts.clock.Now().Sub(recordTime)
-	return age < -tripUpdateMaxAge || age > tripUpdateMaxAge
-}
-
-// tripUpdateVehicleHasPosition reports whether a trip update's named or assigned
-// vehicle reports positions, so it is found as a position vehicle instead. Vehicle IDs
-// are only unique within an agency, so a position vehicle attributed to another
-// agency than tripID's is a different vehicle.
-func (ts *Trips) tripUpdateVehicleHasPosition(ctx context.Context, tripUpdate gtfs.Trip, tripID string, serviceDate time.Time) bool {
-	if !namesVehicle(tripUpdate) {
-		return ts.preferredPositionVehicle(ctx, tripID, serviceDate) != nil
-	}
-	tripAgencyID, known := ts.tripAgencyID(ctx, tripID)
-	if !known {
-		return false
-	}
-	vehicle, err := ts.manager.GetVehicleByID(tripAgencyID, tripUpdate.Vehicle.ID.ID)
-	return err == nil && vehicle != nil && !isTripUpdateVehicle(vehicle)
-}
-
-type tripUpdateForTrip struct {
-	tripID string
-	tu     gtfs.Trip
-}
-
-// blockTripUpdates flattens every TripUpdate matching any tripID into a slice in
-// the order they appear, preserving block-trip-start order when the caller passes
-// a sorted slice.
-func (ts *Trips) blockTripUpdates(tripIDs []string) []tripUpdateForTrip {
-	var out []tripUpdateForTrip
-	for _, id := range tripIDs {
-		for _, tu := range ts.manager.GetTripUpdatesForTrip(id) {
-			out = append(out, tripUpdateForTrip{tripID: id, tu: tu})
-		}
-	}
-	return out
 }
 
 // deviationRecordKey separates records that share a block, including the own-trip
@@ -243,7 +167,7 @@ type schedEntry struct{ seq, position, arr, dep int64 }
 // one GetStopTimesForTripIDs call instead of one GetStopTimesForTrip per
 // trip in a lazy loader loop. Missing trips get an empty map so callers
 // don't need to nil-check.
-func (ts *Trips) loadScheduledForTrips(ctx context.Context, tripIDs []string) map[string]map[string][]schedEntry {
+func (ds *deviations) loadScheduledForTrips(ctx context.Context, tripIDs []string) map[string]map[string][]schedEntry {
 	out := make(map[string]map[string][]schedEntry, len(tripIDs))
 	for _, id := range tripIDs {
 		out[id] = map[string][]schedEntry{}
@@ -251,7 +175,7 @@ func (ts *Trips) loadScheduledForTrips(ctx context.Context, tripIDs []string) ma
 	if len(tripIDs) == 0 {
 		return out
 	}
-	stopTimes, err := ts.manager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, tripIDs)
+	stopTimes, err := ds.manager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, tripIDs)
 	if err != nil {
 		return out
 	}
@@ -379,8 +303,8 @@ func stuPredictedFromEvent(event *gtfs.StopTimeEvent, sched int64, serviceDate t
 // across every STU in every block trip's TripUpdate, pick the one whose
 // predicted stop-time is closest to currentTime, or the first still in the
 // future once the incumbent is past: see shouldReplace.
-func (ts *Trips) pickClosestSTUDeviation(ctx context.Context, tripUpdates []tripUpdateForTrip, serviceDate, currentTime time.Time) (int, bool) {
-	scheduled := ts.loadScheduledForTrips(ctx, uniqueTripIDs(tripUpdates))
+func (ds *deviations) pickClosestSTUDeviation(ctx context.Context, tripUpdates []tripUpdateForTrip, serviceDate, currentTime time.Time) (int, bool) {
+	scheduled := ds.loadScheduledForTrips(ctx, uniqueTripIDs(tripUpdates))
 	picker := newSTUDeviationPicker(utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate))
 
 	for _, t := range tripUpdates {
@@ -467,232 +391,4 @@ func pickFirstAvailableSTUDelay(tripUpdates []tripUpdateForTrip) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// blockTripIDsSortedByStartTime returns the block's trip IDs sorted by each
-// trip's earliest scheduled arrival time — the order Java iterates them in
-// applyTripUpdatesToRecord. Uses the cached trips.min_arrival_time column
-// (populated at import time — see gtfsdb/schema.sql:294) via a single
-// batched query, so this is one DB round-trip regardless of block size
-// instead of N GetStopTimesForTrip calls. Falls back to input order on
-// DB error or when any trip is missing a cached start time.
-func (ts *Trips) blockTripIDsSortedByStartTime(ctx context.Context, tripIDs []string) []string {
-	if len(tripIDs) <= 1 {
-		return tripIDs
-	}
-	rows, err := ts.manager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, tripIDs)
-	if err != nil {
-		// A real DB error on a partial sort would silently scramble
-		// block-trip order — pickTripLevelDeviation depends on that order
-		// ("last delay wins"). Warn and bail to input order.
-		logging.WarnIfRealDBError(err, "blockTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, returning input order",
-			slog.Int("trip_count", len(tripIDs)))
-		return tripIDs
-	}
-	startByID := make(map[string]int64, len(rows))
-	for _, r := range rows {
-		if !r.MinArrivalTime.Valid {
-			continue
-		}
-		startByID[r.ID] = r.MinArrivalTime.Int64
-	}
-	// Any trip missing a cached min_arrival_time -- a partial sort would
-	// order the others but leave the missing IDs at their default 0 key,
-	// silently promoting them to "earliest" and scrambling the deviation
-	// picker's "last delay wins" contract. Per-ID membership check
-	// (instead of len(startByID) < len(tripIDs)) makes intent explicit and
-	// is robust to any future map-population change.
-	for _, id := range tripIDs {
-		if _, ok := startByID[id]; !ok {
-			return tripIDs
-		}
-	}
-	out := make([]string, len(tripIDs))
-	copy(out, tripIDs)
-	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(startByID[a], startByID[b]) })
-	return out
-}
-
-// blockShiftTripIDsSortedByStartTime resolves targetTripID's block trips for
-// serviceDate, applies the same keepShiftContainingTrip split that
-// computeScheduledBlockSnapshot uses, and returns the shift's trip IDs in
-// start-time order. Callers that pass the raw block-trip list to
-// GetScheduleDeviationForBlock end up with an evening-bus delay landing on
-// a morning arrival when a feed reuses one block_id across an entire day.
-// The shift filter matches the snapshot's own filtering so the deviation
-// picker sees the same trips the block snapshot does.
-//
-// Uses the cached trips.min_arrival_time / max_departure_time columns via a
-// single batched query — no per-trip stop_times fetch.
-//
-// A request-scoped snapshotCache memoizes the result per
-// trip and service date.
-func (ts *Trips) blockShiftTripIDsSortedByStartTime(ctx context.Context, targetTripID string, serviceDate time.Time) []string {
-	cache := ts.cache
-	if cache == nil {
-		tripIDs, _ := ts.loadBlockShiftTripIDs(ctx, targetTripID, serviceDate)
-		return tripIDs
-	}
-	serviceDateUnix := serviceDate.UnixNano()
-	key := blockShiftKey{tripID: targetTripID, serviceDateUnix: serviceDateUnix}
-	tripIDs, cached := cache.blockShiftTripIDs[key]
-	if !cached {
-		var resolved bool
-		tripIDs, resolved = ts.loadBlockShiftTripIDs(ctx, targetTripID, serviceDate)
-		cache.blockShiftTripIDs[key] = tripIDs
-		if resolved {
-			for _, id := range tripIDs {
-				cache.blockShiftTripIDs[blockShiftKey{tripID: id, serviceDateUnix: serviceDateUnix}] = tripIDs
-			}
-		}
-	}
-	return slices.Clone(tripIDs)
-}
-
-func (ts *Trips) loadBlockShiftTripIDs(ctx context.Context, targetTripID string, serviceDate time.Time) ([]string, bool) {
-	rawTripIDs := ts.blockTripIDsForServiceDate(ctx, targetTripID, serviceDate)
-	if len(rawTripIDs) <= 1 {
-		return rawTripIDs, true
-	}
-	rows, err := ts.manager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, rawTripIDs)
-	if err != nil {
-		logging.WarnIfRealDBError(err, "blockShiftTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, falling back to unfiltered sort",
-			slog.Int("trip_count", len(rawTripIDs)))
-		return ts.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
-	}
-	// Build minimal blockTripData rows — keepShiftContainingTrip needs only
-	// id, firstSeconds, lastSeconds. Any trip missing a cached bound is
-	// skipped from the shift resolution but retained in the output so the
-	// deviation picker still considers it (matches
-	// blockTripIDsSortedByStartTime's degraded-mode behaviour).
-	minimal := make([]blockTripData, 0, len(rows))
-	for _, r := range rows {
-		if !r.MinArrivalTime.Valid || !r.MaxDepartureTime.Valid {
-			continue
-		}
-		minimal = append(minimal, blockTripData{
-			id:           r.ID,
-			firstSeconds: r.MinArrivalTime.Int64 / int64(time.Second),
-			lastSeconds:  r.MaxDepartureTime.Int64 / int64(time.Second),
-		})
-	}
-	// Missing a bound anywhere → the shift split would exclude those trips
-	// silently. Per-ID membership check (instead of len(minimal) <
-	// len(rawTripIDs)) makes intent explicit and stays correct if
-	// GetTripTimeBoundsByIDs ever returns extra or duplicate rows.
-	presentIDs := make(map[string]struct{}, len(minimal))
-	for _, m := range minimal {
-		presentIDs[m.id] = struct{}{}
-	}
-	for _, id := range rawTripIDs {
-		if _, ok := presentIDs[id]; !ok {
-			return ts.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
-		}
-	}
-	slices.SortFunc(minimal, func(a, b blockTripData) int {
-		return cmp.Compare(a.firstSeconds, b.firstSeconds)
-	})
-	shift := keepShiftContainingTrip(minimal, targetTripID)
-	if len(shift) == 0 {
-		// Target isn't in the block-trip list (shouldn't happen — target's
-		// own trip drives the lookup — but keepShiftContainingTrip returns
-		// nil rather than panic if it slips). Preserve current behaviour.
-		return ts.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
-	}
-	out := make([]string, len(shift))
-	for i, t := range shift {
-		out[i] = t.id
-	}
-	return out, true
-}
-
-// stopDelaysByStop holds the per-stop-visit delays from a TripUpdate. Entries are
-// keyed by stop_sequence when the feed provides it, because stop_id alone
-// cannot tell two visits to the same stop apart on a loop trip. The stop_id
-// map is the fallback for feeds that omit stop_sequence, matching the order
-// matchScheduleEntry uses for the same problem.
-type stopDelaysByStop struct {
-	bySequence map[int64]stopDelayInfo
-	byStopID   map[string]stopDelayInfo
-}
-
-// For returns the delay for one scheduled stop-time, trying stop_sequence
-// before stop_id. The zero value is safe to query and reports nothing.
-func (d stopDelaysByStop) For(stopID string, stopSequence int64) (stopDelayInfo, bool) {
-	if info, ok := d.bySequence[stopSequence]; ok {
-		return info, true
-	}
-	info, ok := d.byStopID[stopID]
-	return info, ok
-}
-
-// stopDelaysFromTripUpdates returns the per-stop delay information (arrival
-// and departure delays in seconds) derived from the GTFS-RT StopTimeUpdates for
-// the given trip. A StopTimeUpdate needs either stop_sequence or stop_id to be
-// usable; one with neither is skipped. stopTimes is the trip's static schedule,
-// used to check that an update's stop_sequence and stop_id agree. Returns an
-// empty value when no real-time data is available.
-func (ts *Trips) stopDelaysFromTripUpdates(tripID string, stopTimes []*gtfsdb.StopTime) stopDelaysByStop {
-	delays := stopDelaysByStop{
-		bySequence: make(map[int64]stopDelayInfo),
-		byStopID:   make(map[string]stopDelayInfo),
-	}
-
-	tripUpdates := ts.manager.GetTripUpdatesForTrip(tripID)
-	if len(tripUpdates) == 0 || ts.tripUpdateExpired(tripUpdates[0]) {
-		return delays
-	}
-
-	staticStops := staticStopsBySequence(stopTimes)
-	for _, stu := range tripUpdates[0].StopTimeUpdates {
-		if stu.StopID == nil && stu.StopSequence == nil {
-			continue
-		}
-
-		info := stopDelayInfo{}
-		if stu.Arrival != nil && stu.Arrival.Delay != nil {
-			info.ArrivalDelay = int64(stu.Arrival.Delay.Seconds())
-		}
-		if stu.Departure != nil && stu.Departure.Delay != nil {
-			info.DepartureDelay = int64(stu.Departure.Delay.Seconds())
-		}
-
-		// An update whose stop_sequence names a visit to its own stop must not also
-		// seed the stop_id fallback, or another visit to that stop on a loop trip
-		// would read its delay.
-		if sequenceIdentifiesVisit(stu, staticStops) {
-			delays.bySequence[int64(*stu.StopSequence)] = info
-		} else if stu.StopID != nil {
-			delays.byStopID[*stu.StopID] = info
-		}
-	}
-
-	return delays
-}
-
-// staticStopsBySequence maps each stop_sequence in a trip's static schedule to
-// its stop_id.
-func staticStopsBySequence(stopTimes []*gtfsdb.StopTime) map[int64]string {
-	stops := make(map[int64]string, len(stopTimes))
-	for _, st := range stopTimes {
-		stops[st.StopSequence] = st.StopID
-	}
-	return stops
-}
-
-// sequenceIdentifiesVisit reports whether a StopTimeUpdate's stop_sequence can
-// be trusted to name a static visit. GTFS-RT requires stop_sequence and stop_id
-// to agree when both are present, so an update whose sequence is outside the
-// schedule, or points at a different stop, is matched by stop_id instead, as
-// Java's getBlockStopTimeForStopTimeUpdate does. With no static schedule to
-// check against, the sequence is trusted.
-func sequenceIdentifiesVisit(stu gtfs.StopTimeUpdate, staticStops map[int64]string) bool {
-	if stu.StopSequence == nil {
-		return false
-	}
-	if stu.StopID == nil || len(staticStops) == 0 {
-		return true
-	}
-	staticStop, ok := staticStops[int64(*stu.StopSequence)]
-	return ok && staticStop == *stu.StopID
 }

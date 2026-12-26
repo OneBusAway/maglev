@@ -9,14 +9,20 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/servicedate"
 )
+
+// serviceDays answers: which service day is a trip on, and does it run then?
+type serviceDays struct {
+	manager *internalgtfs.Manager
+}
 
 // runningServiceDateForTrip returns the service date of the trip instance
 // running at currentTime when the request names no serviceDate: the previous
 // day's instance for a trip still running past midnight, otherwise the query
 // day. It uses the same resolver as trips-for-route and trips-for-location.
-func (ts *Trips) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip, currentTime time.Time, loc *time.Location) (servicedate.Date, error) {
+func (sd *serviceDays) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip, currentTime time.Time, loc *time.Location) (servicedate.Date, error) {
 	queryDay := servicedate.FromInstant(currentTime, loc)
 	// The previous day's instance can only be running if the trip's span
 	// reaches this far past that day's start (the same bound runsOn applies),
@@ -25,7 +31,7 @@ func (ts *Trips) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip
 	if !trip.MaxDepartureTime.Valid || time.Duration(trip.MaxDepartureTime.Int64) < sincePreviousDayStart-runningLate {
 		return queryDay, nil
 	}
-	days, err := ts.serviceIDsForDays(ctx, queryDay)
+	days, err := sd.serviceIDsForDays(ctx, queryDay)
 	if err != nil {
 		return servicedate.Date{}, err
 	}
@@ -40,8 +46,8 @@ func (ts *Trips) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip
 }
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.
-func (ts *Trips) serviceActiveOn(ctx context.Context, serviceID string, serviceDate servicedate.Date) (bool, error) {
-	activeServiceIDs, err := ts.manager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.String())
+func (sd *serviceDays) serviceActiveOn(ctx context.Context, serviceID string, serviceDate servicedate.Date) (bool, error) {
+	activeServiceIDs, err := sd.manager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.String())
 	if err != nil {
 		return false, err
 	}
@@ -52,14 +58,14 @@ func (ts *Trips) serviceActiveOn(ctx context.Context, serviceID string, serviceD
 // scheduleOffset after the start of serviceDate: scheduleOffset falls within
 // its scheduled span and its service runs that day. serviceConfirmed skips the
 // calendar query when the caller has already checked the service.
-func (ts *Trips) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, serviceDate servicedate.Date, scheduleOffset time.Duration, serviceConfirmed bool) (bool, error) {
+func (sd *serviceDays) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, serviceDate servicedate.Date, scheduleOffset time.Duration, serviceConfirmed bool) (bool, error) {
 	if !tripSpanCovers(trip, freqs, scheduleOffset) {
 		return false, nil
 	}
 	if serviceConfirmed {
 		return true, nil
 	}
-	return ts.serviceActiveOn(ctx, trip.ServiceID, serviceDate)
+	return sd.serviceActiveOn(ctx, trip.ServiceID, serviceDate)
 }
 
 // tripSpanCovers reports whether offset (since the service-day start) falls in the
@@ -152,12 +158,12 @@ func serviceIDSet(serviceIDs []string) map[string]struct{} {
 // a second query with the same service-ID list, the way the block lookup in
 // trips-for-location does. A lookup failure is not fatal — that day comes back
 // empty.
-func (ts *Trips) serviceIDsForDays(ctx context.Context, queryDay servicedate.Date) (serviceIDsByDay, error) {
-	queryIDs, err := ts.activeServiceIDsForServiceDate(ctx, queryDay)
+func (sd *serviceDays) serviceIDsForDays(ctx context.Context, queryDay servicedate.Date) (serviceIDsByDay, error) {
+	queryIDs, err := sd.activeServiceIDsForServiceDate(ctx, queryDay)
 	if err != nil {
 		return serviceIDsByDay{}, err
 	}
-	prevIDs, err := ts.activeServiceIDsForServiceDate(ctx, queryDay.AddDays(-1))
+	prevIDs, err := sd.activeServiceIDsForServiceDate(ctx, queryDay.AddDays(-1))
 	if err != nil {
 		return serviceIDsByDay{}, err
 	}
@@ -167,8 +173,8 @@ func (ts *Trips) serviceIDsForDays(ctx context.Context, queryDay servicedate.Dat
 	}, nil
 }
 
-func (ts *Trips) activeServiceIDsForServiceDate(ctx context.Context, day servicedate.Date) ([]string, error) {
-	serviceIDs, err := ts.manager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, day.String())
+func (sd *serviceDays) activeServiceIDsForServiceDate(ctx context.Context, day servicedate.Date) ([]string, error) {
+	serviceIDs, err := sd.manager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, day.String())
 	if err != nil {
 		return nil, err
 	}

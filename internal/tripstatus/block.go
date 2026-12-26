@@ -1,24 +1,58 @@
 package tripstatus
 
-// PROTOTYPE: copied from internal/restapi (scheduled_block_helper.go, shape_distance_helpers.go, trips_for_location_handler.go).
+// PROTOTYPE: copied from internal/restapi (scheduled_block_helper.go, trip_updates_helper.go, trips_helper.go).
 // The originals stay there until the other endpoints use this package.
 
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"log/slog"
 	"math"
 	"slices"
 	"time"
 
-	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/shapematch"
 	"maglev.onebusaway.org/internal/utils"
 )
+
+// blocks answers: which trips does one bus run in a row, and where does the
+// timetable put it at a given moment? It ignores live data.
+//
+// It remembers its answers for the request, since every trip in a block needs the
+// same ones.
+type blocks struct {
+	manager   *internalgtfs.Manager
+	timetable *timetable
+
+	// snapshots is keyed by time and service date as well as trip, because a
+	// snapshot's interpolation depends on both. Every trip in a snapshot's shift
+	// shares its entry.
+	snapshots map[snapshotCacheEntryKey]*scheduledBlockSnapshot
+	// activeTripSequences memoizes a block-trip sequence lookup, which trips on
+	// one block all make for the same active trip.
+	activeTripSequences map[activeTripSequenceKey]int
+	// shiftTripIDs memoizes blockShiftTripIDsSortedByStartTime, which the vehicle
+	// lookup, the cancellation check and the deviation each make.
+	shiftTripIDs map[blockShiftKey][]string
+}
+
+func newBlocks(manager *internalgtfs.Manager, timetable *timetable) *blocks {
+	return &blocks{
+		manager:             manager,
+		timetable:           timetable,
+		snapshots:           make(map[snapshotCacheEntryKey]*scheduledBlockSnapshot),
+		activeTripSequences: make(map[activeTripSequenceKey]int),
+		shiftTripIDs:        make(map[blockShiftKey][]string),
+	}
+}
 
 // blockStopMetric is one stop on the block's timeline with cumulative block
 // distance / block sequence (both 0-indexed across the block in trip-start
@@ -108,39 +142,6 @@ func (t blockTripData) stopIDs() []string {
 	return stopIDs
 }
 
-// snapshotCache memoizes computeScheduledBlockSnapshot results for the
-// lifetime of a request. The plural arrivals handler processes many stop
-// times whose trips often share a block; without this every row would pay
-// for a fresh block snapshot (4 queries after emitBlockStops was batched)
-// even though every trip in the same block produces the same snapshot.
-//
-// Keyed by (currentTime, serviceDate, tripID). currentTime and serviceDate
-// are part of the key because the snapshot's interpolation depends on both;
-// tripID is the resolvable identity of the shift. After a snapshot is built,
-// every trip in the returned snapshot's Stops (block-mates that survived
-// shift filtering) inherits the same cache entry so sibling lookups hit.
-type snapshotCache struct {
-	m map[snapshotCacheEntryKey]*scheduledBlockSnapshot
-	// activeTripSequences memoizes a block-trip sequence lookup, which rows on
-	// one block all make for the same active trip.
-	activeTripSequences map[activeTripSequenceKey]int
-	// blockShiftTripIDs memoizes blockShiftTripIDsSortedByStartTime, which the
-	// vehicle lookup, the cancellation check and the deviation each make for
-	// every arrival row.
-	blockShiftTripIDs map[blockShiftKey][]string
-	// tripAgencies memoizes tripAgencyID, which building a trip-update vehicle
-	// makes for each named update on the block.
-	tripAgencies map[string]tripAgency
-	// positionVehiclesByShift assigns anonymous updates to one live vehicle per
-	// service-date shift, including cached nil assignments.
-	positionVehiclesByShift map[blockShiftKey]*gtfs.Vehicle
-}
-
-type tripAgency struct {
-	agencyID string
-	known    bool
-}
-
 type blockShiftKey struct {
 	tripID          string
 	serviceDateUnix int64
@@ -155,15 +156,6 @@ type snapshotCacheEntryKey struct {
 	tripID          string
 	currentTimeUnix int64
 	serviceDateUnix int64
-}
-
-func newSnapshotCache() *snapshotCache {
-	return &snapshotCache{
-		m:                   make(map[snapshotCacheEntryKey]*scheduledBlockSnapshot),
-		activeTripSequences: make(map[activeTripSequenceKey]int),
-		blockShiftTripIDs:   make(map[blockShiftKey][]string),
-		tripAgencies:        make(map[string]tripAgency),
-	}
 }
 
 func makeSnapshotCacheKey(tripID string, currentTime, serviceDate time.Time) snapshotCacheEntryKey {
@@ -182,26 +174,24 @@ func makeSnapshotCacheKey(tripID string, currentTime, serviceDate time.Time) sna
 // one per block trip: blockTripIDsForServiceDate, loadBlockTripData (stop
 // times plus each distinct shape, see loadBlockShapes), and emitBlockStops →
 // GetStopsByIDs (batched across every block-trip).
-// When ctx carries a snapshotCache block-mates of
-// a previously-computed snapshot hit at zero DB cost; the plural arrivals
-// handler installs one such cache per request.
-func (ts *Trips) computeScheduledBlockSnapshot(
+// Block-mates of a snapshot already built for the same time and service date
+// share it, at no cost.
+func (bs *blocks) computeScheduledBlockSnapshot(
 	ctx context.Context,
 	targetTripID string,
 	currentTime time.Time,
 	serviceDate time.Time,
 ) *scheduledBlockSnapshot {
-	cache := ts.cache
-	if hit, ok := lookupCachedSnapshot(cache, targetTripID, currentTime, serviceDate); ok {
+	if hit, ok := bs.snapshots[makeSnapshotCacheKey(targetTripID, currentTime, serviceDate)]; ok {
 		return hit
 	}
 
-	trips := ts.loadShiftTrips(ctx, targetTripID, serviceDate)
+	trips := bs.loadShiftTrips(ctx, targetTripID, serviceDate)
 	if len(trips) == 0 {
 		return nil
 	}
 
-	stops, tripOffsets := ts.emitBlockStops(ctx, trips)
+	stops, tripOffsets := bs.emitBlockStops(ctx, trips)
 	if len(stops) == 0 {
 		return nil
 	}
@@ -209,24 +199,10 @@ func (ts *Trips) computeScheduledBlockSnapshot(
 
 	snap := buildSnapshotFromStops(stops, trips, currentTime, serviceDate)
 	assignActiveTrip(snap, trips, tripOffsets)
-	populateSnapshotCache(cache, snap, trips, currentTime, serviceDate)
-	return snap
-}
-
-// lookupCachedSnapshot returns (snap, true) when the request-scoped cache
-// has a snapshot for this exact (tripID, currentTime,
-// serviceDate) combo. Extracted from computeScheduledBlockSnapshot to keep
-// that function's cognitive complexity under SonarCloud's threshold.
-func lookupCachedSnapshot(
-	cache *snapshotCache,
-	targetTripID string,
-	currentTime, serviceDate time.Time,
-) (*scheduledBlockSnapshot, bool) {
-	if cache == nil {
-		return nil, false
+	for _, trip := range trips {
+		bs.snapshots[makeSnapshotCacheKey(trip.id, currentTime, serviceDate)] = snap
 	}
-	snap, ok := cache.m[makeSnapshotCacheKey(targetTripID, currentTime, serviceDate)]
-	return snap, ok
+	return snap
 }
 
 // loadShiftTrips resolves targetTripID's block, loads every trip's stop
@@ -235,12 +211,12 @@ func lookupCachedSnapshot(
 // targetTripID. Returns nil when any stage produces no usable trips —
 // mirrors Java's per-shift BlockConfigurationEntry split for feeds that
 // reuse one block_id across every bus in a day.
-func (ts *Trips) loadShiftTrips(ctx context.Context, targetTripID string, serviceDate time.Time) []blockTripData {
-	blockTrips := ts.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+func (bs *blocks) loadShiftTrips(ctx context.Context, targetTripID string, serviceDate time.Time) []blockTripData {
+	blockTrips := bs.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
 	if len(blockTrips) == 0 {
 		return nil
 	}
-	trips := ts.loadBlockTripData(ctx, blockTrips)
+	trips := bs.loadBlockTripData(ctx, blockTrips)
 	if len(trips) == 0 {
 		return nil
 	}
@@ -432,23 +408,6 @@ func assignActiveTrip(snap *scheduledBlockSnapshot, trips []blockTripData, tripO
 	snap.ActiveTripScheduledDistance = math.Max(0, snap.DistanceAlongBlock-tripOffsets[activeIdx])
 }
 
-// populateSnapshotCache indexes snap under every trip in the shift so later
-// BuildTripStatus calls for block-mates within the same request skip the
-// whole compute path. No-op when the request didn't install a cache.
-func populateSnapshotCache(
-	cache *snapshotCache,
-	snap *scheduledBlockSnapshot,
-	trips []blockTripData,
-	currentTime, serviceDate time.Time,
-) {
-	if cache == nil {
-		return
-	}
-	for _, t := range trips {
-		cache.m[makeSnapshotCacheKey(t.id, currentTime, serviceDate)] = snap
-	}
-}
-
 // emitBlockStops walks the block trips in order, projecting each trip's
 // stops onto its shape and emitting one blockStopMetric per stop with
 // cumulative DistanceAlongBlock and BlockSequence. Returns the assembled
@@ -461,7 +420,7 @@ func populateSnapshotCache(
 // call. Block routes almost always revisit shared terminal / transfer stops,
 // so deduplicating across trips before the DB round-trip both saves N-1
 // queries per snapshot and shrinks the working set.
-func (ts *Trips) emitBlockStops(ctx context.Context, trips []blockTripData) ([]blockStopMetric, []float64) {
+func (bs *blocks) emitBlockStops(ctx context.Context, trips []blockTripData) ([]blockStopMetric, []float64) {
 	stops := make([]blockStopMetric, 0, len(trips)*40)
 	tripOffsets := make([]float64, len(trips))
 
@@ -474,7 +433,7 @@ func (ts *Trips) emitBlockStops(ctx context.Context, trips []blockTripData) ([]b
 	}
 	// Block metrics degrade to zero distances rather than failing the
 	// snapshot; the helper logs the cause.
-	stopByID, _ := ts.fetchStopCoords(ctx, unionStopIDs)
+	stopByID, _ := bs.timetable.fetchStopCoords(ctx, unionStopIDs)
 
 	projections := newBlockProjectionCache(stopByID)
 	var cumulativeBlockDist float64
@@ -608,55 +567,6 @@ func averageTravelVelocity(tripStops []blockStopMetric) float64 {
 	return travelDistance / float64(travelSeconds)
 }
 
-// applyScheduledTripPositionToStatus is the fallback for the rare case where
-// the block snapshot has no active trip (currentTime falls before every block
-// trip starts). It interpolates within the target trip only, so position and
-// scheduledDistanceAlongTrip get reasonable zero-clamped values instead of the
-// (0, 0) lat/lon default.
-func (ts *Trips) applyScheduledTripPositionToStatus(
-	ctx context.Context,
-	status *namedStatus,
-	stopTimes []gtfsdb.StopTime,
-	shape *shapematch.Shape,
-	currentTime time.Time,
-	serviceDate time.Time,
-) {
-	if len(stopTimes) == 0 || !shape.IsLine() {
-		return
-	}
-	// Block metrics degrade to zero distances rather than failing the
-	// snapshot; the helper logs the cause.
-	stopByID, _ := ts.fetchStopCoords(ctx, stopIDsOf(stopTimes))
-	pos, orient, dist := scheduledTripPosition(stopTimes, stopByID, shape, currentTime, serviceDate)
-	status.ScheduledDistanceAlongTrip = dist
-
-	if pos != nil {
-		status.Position = *pos
-		if orient >= 0 {
-			status.Orientation = orient
-		}
-	}
-}
-
-// scheduledTripPosition projects a trip's schedule onto its shape at
-// currentTime: where along the shape the trip should be, its orientation
-// there, and the distance along the trip that position represents.
-func scheduledTripPosition(
-	stopTimes []gtfsdb.StopTime,
-	stopByID map[string]gtfsdb.Stop,
-	shape *shapematch.Shape,
-	currentTime time.Time,
-	serviceDate time.Time,
-) (position *models.Location, orientation float64, distanceAlongTrip float64) {
-	stopDistances := shape.StopDistances(stopIDsOf(stopTimes), stopByID)
-
-	currentSeconds := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate)
-	distanceAlongTrip = interpolateDistanceAtScheduledTime(currentSeconds, stopTimes, stopDistances)
-
-	position, orientation = shape.PositionAt(distanceAlongTrip)
-	return position, orientation, distanceAlongTrip
-}
-
 // keepShiftContainingTrip splits the time-sorted block trips at temporal
 // overlaps (where a later trip starts before the previous one ends — impossible
 // for a single physical bus) and returns only the contiguous "shift" that
@@ -705,12 +615,12 @@ type blockTripRef struct {
 // blockTripIDsForServiceDate returns the IDs of trips that share targetTripID's
 // block and are active on serviceDate. Falls back to [targetTripID] when the
 // trip has no block or block lookup fails.
-func (ts *Trips) blockTripIDsForServiceDate(
+func (bs *blocks) blockTripIDsForServiceDate(
 	ctx context.Context,
 	targetTripID string,
 	serviceDate time.Time,
 ) []string {
-	blockTrips := ts.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
+	blockTrips := bs.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
 	ids := make([]string, len(blockTrips))
 	for i, blockTrip := range blockTrips {
 		ids[i] = blockTrip.id
@@ -721,7 +631,7 @@ func (ts *Trips) blockTripIDsForServiceDate(
 // blockTripsForServiceDate is blockTripIDsForServiceDate with each trip's
 // shape ID, read from the same rows, so loading the block's shapes needs no
 // further trip lookup.
-func (ts *Trips) blockTripsForServiceDate(
+func (bs *blocks) blockTripsForServiceDate(
 	ctx context.Context,
 	targetTripID string,
 	serviceDate time.Time,
@@ -731,7 +641,7 @@ func (ts *Trips) blockTripsForServiceDate(
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
 	// the right behaviour for the not-found cases — it just shouldn't be
 	// reached on real DB errors without a warning.
-	q := ts.manager.GtfsDB.Queries.Memo(ctx)
+	q := bs.manager.GtfsDB.Queries.Memo(ctx)
 
 	trip, err := q.GetTrip(ctx, targetTripID)
 	if err != nil {
@@ -786,11 +696,11 @@ func (ts *Trips) blockTripsForServiceDate(
 // lines between stops (shapematch.StraightStopDistances) so shapeless trips still contribute
 // a real length to the block cursor. Trip is still appended so
 // block_sequence stays consistent.
-func (ts *Trips) loadBlockTripData(ctx context.Context, blockTrips []blockTripRef) []blockTripData {
+func (bs *blocks) loadBlockTripData(ctx context.Context, blockTrips []blockTripRef) []blockTripData {
 	if len(blockTrips) == 0 {
 		return nil
 	}
-	q := ts.manager.GtfsDB.Queries
+	q := bs.manager.GtfsDB.Queries
 	tripIDs := make([]string, len(blockTrips))
 	for i, blockTrip := range blockTrips {
 		tripIDs[i] = blockTrip.id
@@ -805,7 +715,7 @@ func (ts *Trips) loadBlockTripData(ctx context.Context, blockTrips []blockTripRe
 		stopTimesByTrip[st.TripID] = append(stopTimesByTrip[st.TripID], st)
 	}
 
-	shapesByTrip := ts.loadBlockShapes(ctx, blockTrips)
+	shapesByTrip := bs.loadBlockShapes(ctx, blockTrips)
 
 	out := make([]blockTripData, 0, len(tripIDs))
 	for _, id := range tripIDs {
@@ -834,14 +744,14 @@ func (ts *Trips) loadBlockTripData(ctx context.Context, blockTrips []blockTripRe
 // Shape errors are non-fatal: emitBlockStops falls back to haversine, still
 // correct just less precise. Real DB errors are logged so an operator sees
 // the degradation instead of silently losing shape-based precision.
-func (ts *Trips) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef) map[string]*shapematch.Shape {
+func (bs *blocks) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef) map[string]*shapematch.Shape {
 	shapeIDs := make([]string, 0, len(blockTrips))
 	for _, blockTrip := range blockTrips {
 		if blockTrip.shapeID != "" && !slices.Contains(shapeIDs, blockTrip.shapeID) {
 			shapeIDs = append(shapeIDs, blockTrip.shapeID)
 		}
 	}
-	pointsByShapeID, err := ts.shapePointsByShapeIDs(ctx, shapeIDs)
+	pointsByShapeID, err := bs.timetable.shapePointsByShapeIDs(ctx, shapeIDs)
 	if err != nil {
 		logging.WarnIfRealDBError(err, "loadBlockShapes: shape lookup failed, degrading every trip to haversine fallback",
 			slog.Int("trip_count", len(blockTrips)))
@@ -860,50 +770,6 @@ func (ts *Trips) loadBlockShapes(ctx context.Context, blockTrips []blockTripRef)
 		}
 	}
 	return shapesByTrip
-}
-
-// fetchStopCoords fetches the unique stops in stopIDs, batching
-// the lookup so an unbounded caller — the scheduled-position candidate set
-// among them — cannot overflow the bind variable limit. Returns the error on
-// failure; a request-path caller should propagate it rather than degrade
-// silently. Block-snapshot callers that intentionally tolerate a degraded
-// result discard the error explicitly at the call site.
-func (ts *Trips) fetchStopCoords(
-	ctx context.Context,
-	stopIDs []string,
-) (map[string]gtfsdb.Stop, error) {
-	seen := make(map[string]struct{}, len(stopIDs))
-	ids := make([]string, 0, len(stopIDs))
-	for _, stopID := range stopIDs {
-		if _, ok := seen[stopID]; ok {
-			continue
-		}
-		seen[stopID] = struct{}{}
-		ids = append(ids, stopID)
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	stops, err := utils.QueryInBatches(ctx, ids, ts.manager.GtfsDB.Queries.GetStopsByIDs)
-	if err != nil {
-		slog.Warn("fetchStopCoords: GetStopsByIDs failed",
-			slog.Int("stop_count", len(ids)), slog.String("error", err.Error()))
-		return nil, err
-	}
-	byID := make(map[string]gtfsdb.Stop, len(stops))
-	for _, s := range stops {
-		byID[s.ID] = s
-	}
-	return byID, nil
-}
-
-// stopIDsOf returns each stop time's stop ID, in order.
-func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
-	stopIDs := make([]string, len(stopTimes))
-	for i, stopTime := range stopTimes {
-		stopIDs[i] = stopTime.StopID
-	}
-	return stopIDs
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
@@ -1022,33 +888,215 @@ func interpolateBlockDistance(stops []blockStopMetric, currentSeconds int64, mon
 	return from.DistanceAlongBlock + ratio*(to.DistanceAlongBlock-from.DistanceAlongBlock)
 }
 
-// shapeOf returns the shape through a trip's shape rows. Its distances are
-// measured, since the rows carry no shape_dist_traveled.
-func shapeOf(rows []gtfsdb.GetShapePointsByTripIDRow) *shapematch.Shape {
-	points := make([]gtfs.ShapePoint, len(rows))
-	for i, row := range rows {
-		points[i] = gtfs.ShapePoint{Latitude: row.Lat, Longitude: row.Lon}
+// blockTripIDsSortedByStartTime returns the block's trip IDs sorted by each
+// trip's earliest scheduled arrival time — the order Java iterates them in
+// applyTripUpdatesToRecord. Uses the cached trips.min_arrival_time column
+// (populated at import time — see gtfsdb/schema.sql:294) via a single
+// batched query, so this is one DB round-trip regardless of block size
+// instead of N GetStopTimesForTrip calls. Falls back to input order on
+// DB error or when any trip is missing a cached start time.
+func (bs *blocks) blockTripIDsSortedByStartTime(ctx context.Context, tripIDs []string) []string {
+	if len(tripIDs) <= 1 {
+		return tripIDs
 	}
-	return shapematch.New(points)
+	rows, err := bs.manager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, tripIDs)
+	if err != nil {
+		// A real DB error on a partial sort would silently scramble
+		// block-trip order — pickTripLevelDeviation depends on that order
+		// ("last delay wins"). Warn and bail to input order.
+		logging.WarnIfRealDBError(err, "blockTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, returning input order",
+			slog.Int("trip_count", len(tripIDs)))
+		return tripIDs
+	}
+	startByID := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		if !r.MinArrivalTime.Valid {
+			continue
+		}
+		startByID[r.ID] = r.MinArrivalTime.Int64
+	}
+	// Any trip missing a cached min_arrival_time -- a partial sort would
+	// order the others but leave the missing IDs at their default 0 key,
+	// silently promoting them to "earliest" and scrambling the deviation
+	// picker's "last delay wins" contract. Per-ID membership check
+	// (instead of len(startByID) < len(tripIDs)) makes intent explicit and
+	// is robust to any future map-population change.
+	for _, id := range tripIDs {
+		if _, ok := startByID[id]; !ok {
+			return tripIDs
+		}
+	}
+	out := make([]string, len(tripIDs))
+	copy(out, tripIDs)
+	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(startByID[a], startByID[b]) })
+	return out
 }
 
-// shapePointsByShapeIDs returns the points of each shape, keyed by shape ID.
-// A shape with no points is absent.
-func (ts *Trips) shapePointsByShapeIDs(ctx context.Context, shapeIDs []string) (map[string][]gtfs.ShapePoint, error) {
-	byID := make(map[string][]gtfs.ShapePoint, len(shapeIDs))
-	if len(shapeIDs) == 0 {
-		return byID, nil
+// blockShiftTripIDsSortedByStartTime resolves targetTripID's block trips for
+// serviceDate, applies the same keepShiftContainingTrip split that
+// computeScheduledBlockSnapshot uses, and returns the shift's trip IDs in
+// start-time order. Callers that pass the raw block-trip list to
+// GetScheduleDeviationForBlock end up with an evening-bus delay landing on
+// a morning arrival when a feed reuses one block_id across an entire day.
+// The shift filter matches the snapshot's own filtering so the deviation
+// picker sees the same trips the block snapshot does.
+//
+// Uses the cached trips.min_arrival_time / max_departure_time columns via a
+// single batched query — no per-trip stop_times fetch.
+//
+// The result is memoized per trip and service date.
+func (bs *blocks) blockShiftTripIDsSortedByStartTime(ctx context.Context, targetTripID string, serviceDate time.Time) []string {
+	serviceDateUnix := serviceDate.UnixNano()
+	key := blockShiftKey{tripID: targetTripID, serviceDateUnix: serviceDateUnix}
+	tripIDs, cached := bs.shiftTripIDs[key]
+	if !cached {
+		var resolved bool
+		tripIDs, resolved = bs.loadBlockShiftTripIDs(ctx, targetTripID, serviceDate)
+		bs.shiftTripIDs[key] = tripIDs
+		if resolved {
+			bs.shareShift(tripIDs, serviceDate)
+		}
 	}
+	return slices.Clone(tripIDs)
+}
 
-	shapePoints, err := utils.QueryInBatches(ctx, shapeIDs, ts.manager.GtfsDB.Queries.GetShapePointsByIDs)
-	if err != nil {
-		return nil, err
+// shareShift records tripIDs as the shift of every trip in it, so that a sibling
+// doesn't look it up again.
+func (bs *blocks) shareShift(tripIDs []string, serviceDate time.Time) {
+	for _, id := range tripIDs {
+		bs.shiftTripIDs[blockShiftKey{tripID: id, serviceDateUnix: serviceDate.UnixNano()}] = tripIDs
 	}
-	for _, point := range shapePoints {
-		byID[point.ShapeID] = append(byID[point.ShapeID], gtfs.ShapePoint{
-			Latitude:  point.Lat,
-			Longitude: point.Lon,
+}
+
+func (bs *blocks) loadBlockShiftTripIDs(ctx context.Context, targetTripID string, serviceDate time.Time) ([]string, bool) {
+	rawTripIDs := bs.blockTripIDsForServiceDate(ctx, targetTripID, serviceDate)
+	if len(rawTripIDs) <= 1 {
+		return rawTripIDs, true
+	}
+	rows, err := bs.manager.GtfsDB.Queries.GetTripTimeBoundsByIDs(ctx, rawTripIDs)
+	if err != nil {
+		logging.WarnIfRealDBError(err, "blockShiftTripIDsSortedByStartTime: GetTripTimeBoundsByIDs failed, falling back to unfiltered sort",
+			slog.Int("trip_count", len(rawTripIDs)))
+		return bs.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
+	}
+	// Build minimal blockTripData rows — keepShiftContainingTrip needs only
+	// id, firstSeconds, lastSeconds. Any trip missing a cached bound is
+	// skipped from the shift resolution but retained in the output so the
+	// deviation picker still considers it (matches
+	// blockTripIDsSortedByStartTime's degraded-mode behaviour).
+	minimal := make([]blockTripData, 0, len(rows))
+	for _, r := range rows {
+		if !r.MinArrivalTime.Valid || !r.MaxDepartureTime.Valid {
+			continue
+		}
+		minimal = append(minimal, blockTripData{
+			id:           r.ID,
+			firstSeconds: r.MinArrivalTime.Int64 / int64(time.Second),
+			lastSeconds:  r.MaxDepartureTime.Int64 / int64(time.Second),
 		})
 	}
-	return byID, nil
+	// Missing a bound anywhere → the shift split would exclude those trips
+	// silently. Per-ID membership check (instead of len(minimal) <
+	// len(rawTripIDs)) makes intent explicit and stays correct if
+	// GetTripTimeBoundsByIDs ever returns extra or duplicate rows.
+	presentIDs := make(map[string]struct{}, len(minimal))
+	for _, m := range minimal {
+		presentIDs[m.id] = struct{}{}
+	}
+	for _, id := range rawTripIDs {
+		if _, ok := presentIDs[id]; !ok {
+			return bs.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
+		}
+	}
+	slices.SortFunc(minimal, func(a, b blockTripData) int {
+		return cmp.Compare(a.firstSeconds, b.firstSeconds)
+	})
+	shift := keepShiftContainingTrip(minimal, targetTripID)
+	if len(shift) == 0 {
+		// Target isn't in the block-trip list (shouldn't happen — target's
+		// own trip drives the lookup — but keepShiftContainingTrip returns
+		// nil rather than panic if it slips). Preserve current behaviour.
+		return bs.blockTripIDsSortedByStartTime(ctx, rawTripIDs), false
+	}
+	out := make([]string, len(shift))
+	for i, t := range shift {
+		out[i] = t.id
+	}
+	return out, true
+}
+
+// calculateBlockTripSequence calculates the index of a trip within its block's ordered trip sequence
+// for trips that are active on the given service date.
+// Returns 0 when the sequence is unavailable, for callers that treat 0 as "no data".
+func (bs *blocks) calculateBlockTripSequence(ctx context.Context, tripID string, serviceDate time.Time) int {
+	seq, ok := bs.blockTripSequence(ctx, tripID, serviceDate)
+	if !ok {
+		return 0
+	}
+	return seq
+}
+
+// activeTripBlockSequence is calculateBlockTripSequence, memoized for the
+// request.
+func (bs *blocks) activeTripBlockSequence(ctx context.Context, tripID string, serviceDate time.Time) int {
+	key := activeTripSequenceKey{tripID: tripID, serviceDateUnix: serviceDate.UnixNano()}
+	if sequence, ok := bs.activeTripSequences[key]; ok {
+		return sequence
+	}
+	sequence := bs.calculateBlockTripSequence(ctx, tripID, serviceDate)
+	bs.activeTripSequences[key] = sequence
+	return sequence
+}
+
+// blockTripSequence returns the zero-based index of a trip within its block's
+// ordered sequence for the given service date, and whether it was resolved.
+// Uses GetBlockTripSequence with ROW_NUMBER() window function instead of fetching all trips and looping.
+func (bs *blocks) blockTripSequence(ctx context.Context, tripID string, serviceDate time.Time) (int, bool) {
+	trip, err := bs.manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("blockTripSequence: failed to get trip",
+				slog.String("trip_id", tripID),
+				slog.String("error", err.Error()))
+		}
+		return 0, false
+	}
+
+	if !trip.BlockID.Valid {
+		return 0, false
+	}
+
+	// Map local-midnight/Start instants back to the intended service date on
+	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
+	// of the previous calendar day).
+	formattedDate := servicedate.FromInstant(serviceDate, serviceDate.Location()).String()
+	activeServiceIDs, err := bs.manager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, formattedDate)
+	if err != nil {
+		slog.Warn("blockTripSequence: failed to get active service IDs",
+			slog.String("trip_id", tripID),
+			slog.String("date", formattedDate),
+			slog.String("error", err.Error()))
+		return 0, false
+	}
+	if len(activeServiceIDs) == 0 {
+		return 0, false
+	}
+
+	// Use optimized query with ROW_NUMBER() window function
+	seq, err := bs.manager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
+		TripID:     tripID,
+		BlockID:    trip.BlockID,
+		ServiceIds: activeServiceIDs,
+	})
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("blockTripSequence: failed to get block trip sequence",
+				slog.String("trip_id", tripID),
+				slog.String("block_id", nulls.StringOrEmpty(trip.BlockID)),
+				slog.String("error", err.Error()))
+		}
+		return 0, false
+	}
+
+	return int(seq), true
 }
