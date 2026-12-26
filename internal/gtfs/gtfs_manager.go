@@ -48,7 +48,7 @@ type Manager struct {
 	// under realTimeMutex, which still guards the per-feed maps below; readers
 	// load it without any lock. See mergedRealtime in realtime.go.
 	merged            atomic.Pointer[mergedRealtime]
-	staticUpdateMutex sync.Mutex // Protects against concurrent ReloadStatic calls
+	staticUpdateMutex sync.Mutex // Protects ReloadStatic and staticFeedValidator
 	config            Config
 	shutdownChan      chan struct{}
 	shutdownCancel    context.CancelFunc
@@ -56,6 +56,8 @@ type Manager struct {
 	shutdownOnce      sync.Once
 	shutdownErr       error
 	isReady           atomic.Bool // Tracks whether initial data loading is complete
+
+	staticFeedValidator staticFeedValidator
 
 	staticMutex  sync.RWMutex
 	regionBounds map[string]*RegionBounds

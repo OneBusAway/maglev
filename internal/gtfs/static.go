@@ -223,26 +223,59 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	return changed, nil
 }
 
+// staticFeedValidator describes the last remote response that the manager
+// verified the database holds. Access it under staticUpdateMutex.
+type staticFeedValidator struct {
+	etag        string
+	contentHash string
+	identity    gtfsdb.FeedIdentity
+}
+
+// fetchConfiguredFeed returns nil when an origin's 304 matches the imported
+// bundle. If the database has changed, fall back to downloading the full ZIP.
+func (manager *Manager) fetchConfiguredFeed(ctx context.Context) (*feedFile, error) {
+	validator := manager.staticFeedValidator
+	config := manager.config
+	if validator.etag != "" && validator.identity.Source == config.GtfsURL &&
+		validator.identity.Hash == feedHash(validator.contentHash, config) {
+		feed, err := downloadFeedFileWithETag(ctx, config, validator.etag)
+		if err != nil || !feed.notModified {
+			return feed, err
+		}
+		unchanged, err := manager.GtfsDB.SkipIfImported(ctx, validator.identity)
+		if err != nil || unchanged {
+			return nil, err
+		}
+	}
+	return fetchFeedFile(ctx, config)
+}
+
 // storeConfiguredFeed fetches the configured feed and, unless the database
 // already holds it, parses and stores it. The parsed feed is reachable only
 // from here, so it can be freed as soon as this returns. It reports whether
 // the database changed.
 func (manager *Manager) storeConfiguredFeed(ctx context.Context, logger *slog.Logger) (bool, error) {
-	feed, err := fetchFeedFile(ctx, manager.config)
+	feed, err := manager.fetchConfiguredFeed(ctx)
 	if err != nil {
 		logging.LogError(logger, "Error loading GTFS data", err,
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 		return false, err
 	}
+	if feed == nil {
+		return false, nil
+	}
 	defer feed.close()
 
-	skipped, err := manager.GtfsDB.SkipIfImported(ctx, feed.identity(manager.config))
+	identity := feed.identity(manager.config)
+	validator := staticFeedValidator{etag: feed.originETag, contentHash: feed.contentHash, identity: identity}
+	skipped, err := manager.GtfsDB.SkipIfImported(ctx, identity)
 	if err != nil {
 		logging.LogError(logger, "Error checking whether GTFS data is already imported", err,
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 		return false, err
 	}
 	if skipped {
+		manager.staticFeedValidator = validator
 		return false, nil
 	}
 
@@ -262,6 +295,7 @@ func (manager *Manager) storeConfiguredFeed(ctx context.Context, logger *slog.Lo
 		logging.LogError(logger, "Error importing GTFS data", err)
 		return false, err
 	}
+	manager.staticFeedValidator = validator
 	return changed, nil
 }
 
