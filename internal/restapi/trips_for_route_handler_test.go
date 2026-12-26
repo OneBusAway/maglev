@@ -80,6 +80,13 @@ const (
 // boilerplate across the various per-scenario fixture builders.
 func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, files map[string]string, feeds ...internalgtfs.RTFeedConfig) *RestAPI {
 	t.Helper()
+	return createTestApiWithGTFSFixtureAt(t, c, ":memory:", zipName, files, feeds...)
+}
+
+// createTestApiWithGTFSFixtureAt is createTestApiWithGTFSFixture with the
+// database at dbPath, so that two APIs can share one database file.
+func createTestApiWithGTFSFixtureAt(t *testing.T, c clock.Clock, dbPath, zipName string, files map[string]string, feeds ...internalgtfs.RTFeedConfig) *RestAPI {
+	t.Helper()
 	ctx := context.Background()
 
 	var buf bytes.Buffer
@@ -95,7 +102,7 @@ func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, f
 	zipPath := filepath.Join(t.TempDir(), zipName)
 	require.NoError(t, os.WriteFile(zipPath, buf.Bytes(), 0600))
 
-	gtfsConfig := internalgtfs.Config{GtfsURL: zipPath, GTFSDataPath: ":memory:", RTFeeds: feeds}
+	gtfsConfig := internalgtfs.Config{GtfsURL: zipPath, GTFSDataPath: dbPath, RTFeeds: feeds}
 	gtfsManager, err := internalgtfs.InitGTFSManager(ctx, gtfsConfig)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = gtfsManager.Shutdown(context.Background()) })

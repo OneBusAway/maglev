@@ -855,16 +855,17 @@ func earliestServiceDayOffset(queryDate servicedate.Date, location *time.Locatio
 }
 
 // firstServiceDayOffset returns earliestServiceDayOffset for the stops. It
-// first tries the feed's latest trip departure, cached at load: when even the
+// first tries the feed's latest trip departure, an index lookup: when even the
 // longest trip cannot reach the window from before yesterday, no trip at these
-// stops can either, so the per-stop query is skipped. Only feeds with trips
-// running more than a day past their service date, or whose bound is
-// unknown, pay for that query.
+// stops can either, so the per-stop query is skipped. That query runs only on
+// feeds with trips running more than a day past their service date, or when the
+// feed lookup fails.
 func (api *RestAPI) firstServiceDayOffset(ctx context.Context, queryDate servicedate.Date, location *time.Location, windowStart time.Time, stopIDs []string) int {
-	feedLatest, feedLatestKnown := api.GtfsManager.LatestTripDeparture()
-	feedEndsByYesterday := feedLatestKnown &&
-		earliestServiceDayOffset(queryDate, location, windowStart, feedLatest) == yesterdayOffset
-	if feedEndsByYesterday {
+	feedLatest, err := api.GtfsManager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
+	if err != nil {
+		logging.ForComponent(ctx, "http_server").Warn("failed to query latest trip departure, reading the stops' own instead",
+			slog.Any("error", err))
+	} else if earliestServiceDayOffset(queryDate, location, windowStart, time.Duration(feedLatest)) == yesterdayOffset {
 		return yesterdayOffset
 	}
 	return earliestServiceDayOffset(queryDate, location, windowStart, api.latestDepartureForStops(ctx, stopIDs))
