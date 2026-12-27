@@ -17,6 +17,7 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -115,7 +116,7 @@ func TestVehicleForTrip_LibraryTripUpdateVehicle(t *testing.T) {
 			api.GtfsManager.MockSetAgencyVehicles("_test", "dp-agency", []gtfs.Vehicle{libraryVehicle})
 			api.GtfsManager.MockAddFullTripUpdate(tripUpdate)
 
-			vehicle := api.vehicleForTrip(context.Background(), tripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate)
 
 			if !tt.wantVehicle {
 				assert.Nil(t, vehicle)
@@ -274,6 +275,81 @@ func TestStatusBlockSnapshot_BeforeStartUsesWallClock(t *testing.T) {
 				"UPDATE stop_times SET arrival_time = arrival_time + ?, departure_time = departure_time + ? WHERE trip_id = ?",
 				shift, shift, tripID)
 			require.NoError(t, err)
+
+			status := &models.TripStatus{}
+			snap := api.statusBlockSnapshot(t.Context(), status, tripStatusInput{
+				agencyID: "dp-agency", tripID: tripID, dbTripID: tripID,
+				serviceDate: serviceDate, currentTime: now,
+			}, vehicleRecord{}, 0)
+
+			require.NotNil(t, snap)
+			assert.True(t, snap.InRange, "held snapshot must be at the first stop, not before it")
+			assert.Equal(t, tripID, snap.ActiveTripID)
+			assert.Zero(t, snap.DistanceAlongBlock)
+			assert.Zero(t, snap.NextStopIndex, "held snapshot must not advance past the first stop")
+			assert.Equal(t, utils.FormCombinedID("dp-agency", firstStopID), status.NextStop)
+			assert.Equal(t, status.NextStop, status.ClosestStop)
+			assert.Equal(t, 30*60, status.NextStopTimeOffset)
+			assert.Equal(t, status.NextStopTimeOffset, status.ClosestStopTimeOffset)
+			_, stopsAway, ok := snap.metricsForStop(tripID, 5)
+			assert.True(t, ok, "pre-start hold must support downstream arrival metrics")
+			assert.Equal(t, 1, stopsAway)
+		})
+	}
+}
+
+func TestStatusBlockSnapshot_BeforeStartResolvesServiceDate(t *testing.T) {
+	tests := []struct {
+		name      string
+		tz        string
+		date      servicedate.Date
+		useStart  bool
+		firstStop time.Duration
+	}{
+		{
+			name:      "Havana skipped midnight spring forward",
+			tz:        "America/Havana",
+			date:      servicedate.New(2026, time.March, 8),
+			useStart:  false,
+			firstStop: 90 * time.Minute,
+		},
+		{
+			name:      "Havana Start on spring forward",
+			tz:        "America/Havana",
+			date:      servicedate.New(2026, time.March, 8),
+			useStart:  true,
+			firstStop: 8 * time.Hour,
+		},
+		{
+			name:      "Los Angeles Start on spring forward",
+			tz:        "America/Los_Angeles",
+			date:      servicedate.New(2026, time.March, 8),
+			useStart:  true,
+			firstStop: 90 * time.Minute,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			location, err := time.LoadLocation(tt.tz)
+			require.NoError(t, err)
+
+			serviceDate := tt.date.Midnight(location)
+			if tt.useStart {
+				serviceDate = tt.date.Start(location)
+			}
+			now := time.Date(tt.date.Year, tt.date.Month, tt.date.Day, 0, 0, int((tt.firstStop-30*time.Minute)/time.Second), 0, location)
+
+			api := createTestApiWithClock(t, clock.NewMockClock(now))
+			defer api.Shutdown()
+			firstStopID, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+			addDownstreamStop(t, api, tripID)
+			if shift := int64(tt.firstStop - 8*time.Hour); shift != 0 {
+				_, err := api.GtfsManager.GtfsDB.DB.ExecContext(t.Context(),
+					"UPDATE stop_times SET arrival_time = arrival_time + ?, departure_time = departure_time + ? WHERE trip_id = ?",
+					shift, shift, tripID)
+				require.NoError(t, err)
+			}
 
 			status := &models.TripStatus{}
 			snap := api.statusBlockSnapshot(t.Context(), status, tripStatusInput{
@@ -545,7 +621,7 @@ func TestVehicleForTrip_DropsVehicleWithExpiredRecord(t *testing.T) {
 				})
 			}
 
-			vehicle := api.vehicleForTrip(context.Background(), tripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate)
 
 			assert.Equal(t, tt.wantVehicle, vehicle != nil)
 		})
@@ -682,7 +758,7 @@ func TestBlockTripUpdates_ExpireTogether(t *testing.T) {
 			}
 
 			tripUpdates := api.collectBlockTripUpdates([]string{firstTripID, laterTripID})
-			vehicle := api.vehicleForTrip(context.Background(), firstTripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), firstTripID, serviceDate)
 
 			if tt.wantRecord {
 				assert.Len(t, tripUpdates, 2)
@@ -1548,6 +1624,32 @@ func TestBlockShiftTripIDs_CachedPerRequest(t *testing.T) {
 	assert.Equal(t, first, again)
 }
 
+func TestBlockShiftTripIDs_SharedWithShiftSiblings(t *testing.T) {
+	serviceDate := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(serviceDate.Add(8*time.Hour)))
+	defer api.Shutdown()
+	_, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+	stopID := addDownstreamStop(t, api, tripID)
+	laterTripID := addLaterBlockTrip(t, api, stopID, tripID)
+	// Populate cached bounds (normally written by GTFS import) so shift resolution completes cleanly.
+	_, err := api.GtfsManager.GtfsDB.DB.ExecContext(context.Background(), `
+		UPDATE trips
+		SET min_arrival_time = (SELECT MIN(arrival_time) FROM stop_times WHERE stop_times.trip_id = trips.id),
+		    max_departure_time = (SELECT MAX(departure_time) FROM stop_times WHERE stop_times.trip_id = trips.id)
+		WHERE id IN (?, ?)`, tripID, laterTripID)
+	require.NoError(t, err)
+	ctx := WithSnapshotCache(context.Background(), newSnapshotCache())
+
+	first := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceDate)
+	first[0] = "mutated" // Verify returned slice is cloned.
+
+	counter := countQueries(t, api)
+	siblingResult := api.blockShiftTripIDsSortedByStartTime(ctx, laterTripID, serviceDate)
+
+	assert.Zero(t, counter.count.Load())
+	assert.Equal(t, []string{tripID, laterTripID}, siblingResult)
+}
+
 // A block's updates expire together as one record, so a trip's own stale update
 // still predicts its stops while a later update keeps the record fresh.
 func TestArrivals_StaleUpdateInFreshRecordStillPredicts(t *testing.T) {
@@ -1691,11 +1793,12 @@ func TestRequestedVehicleForTrip_AgencyIDWithUnderscore(t *testing.T) {
 
 	ctx := context.Background()
 	otherVehicleID := "busA"
-	if automatic := api.vehicleForTrip(ctx, tripID, serviceDate); automatic.ID.ID == "busA" {
+	if automatic := mustVehicleForTrip(t, api, ctx, tripID, serviceDate); automatic.ID.ID == "busA" {
 		otherVehicleID = "busB"
 	}
 
-	vehicle := api.requestedVehicleForTrip(ctx, "AGENCY_ONE_"+otherVehicleID, "AGENCY_ONE", tripID, serviceDate)
+	vehicle, err := api.requestedVehicleForTrip(ctx, "AGENCY_ONE_"+otherVehicleID, "AGENCY_ONE", tripID, serviceDate)
+	require.NoError(t, err)
 
 	require.NotNil(t, vehicle)
 	assert.Equal(t, otherVehicleID, vehicle.ID.ID)
@@ -1794,7 +1897,8 @@ func TestBuildTripStatus_PassedVehicleWithExpiredRecord(t *testing.T) {
 			api.GtfsManager.MockAddVehicleWithOptions("bus", tripID, "dp-route", internalgtfs.MockVehicleOptions{
 				Timestamp: &now, Position: &gtfs.Position{Latitude: &lat, Longitude: &lon}, ScheduleRelationship: tt.relationship,
 			})
-			vehicle := api.GtfsManager.GetVehicleForTrip(context.Background(), tripID)
+			vehicle, err := api.GtfsManager.GetVehicleForTrip(context.Background(), tripID)
+			require.NoError(t, err)
 			require.NotNil(t, vehicle)
 			recordTime, delay := now.Add(-tt.recordAge), 10*time.Minute
 			update := gtfs.Trip{
@@ -1823,7 +1927,7 @@ func TestBuildTripStatus_PassedVehicleWithExpiredRecord(t *testing.T) {
 				assert.Equal(t, "in_progress", status.Phase)
 				require.NotNil(t, status.LastKnownLocation)
 				assert.Equal(t, float64(lat), status.LastKnownLocation.Lat)
-				assert.Nil(t, api.vehicleForTrip(context.Background(), tripID, serviceDate), "automatic lookup must still reject the expired record")
+				assert.Nil(t, mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate), "automatic lookup must still reject the expired record")
 			}
 			assert.Equal(t, tt.relationship, vehicle.Trip.ID.ScheduleRelationship, "do not mutate the shared vehicle")
 		})
@@ -1985,7 +2089,7 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 				api.GtfsManager.MockAddVehicleWithOptions("bus", tripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
 			}
 
-			vehicle := api.vehicleForTrip(context.Background(), tripID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, context.Background(), tripID, serviceDate)
 			if !tt.wantVehicle {
 				require.Nil(t, vehicle)
 			} else {
@@ -1996,7 +2100,7 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVehicle, extras.record.present)
 			assert.Equal(t, tt.wantVehicle, status.Predicted)
-			_, _, predicted := api.getPredictedTimes(context.Background(), tripID, serviceDate, stopID, 5,
+			_, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, serviceDate, stopID, 5,
 				serviceDate.Add(9*time.Hour), serviceDate.Add(9*time.Hour+5*time.Minute))
 			assert.Equal(t, tt.wantVehicle, predicted, "arrival predictions must use the same record expiry")
 			if tt.wantVehicle {
@@ -2051,7 +2155,7 @@ func TestVehicleRecordOwnership_OnePositionVehiclePerBlock(t *testing.T) {
 				}
 			}
 			for _, id := range []string{firstID, nextID} {
-				vehicle := api.vehicleForTrip(ctx, id, serviceDate)
+				vehicle := mustVehicleForTrip(t, api, ctx, id, serviceDate)
 				require.NotNil(t, vehicle)
 				wantID := "next-bus"
 				if id == firstID && !anonymousFirst {
@@ -2196,7 +2300,7 @@ func TestArrivals_AnonymousBlockUpdatesKeepPositionVehicle(t *testing.T) {
 				Timestamp: &gpsTime, Position: &gtfs.Position{Latitude: &lat, Longitude: &lon},
 			})
 
-			vehicle := api.vehicleForTrip(t.Context(), nextID, serviceDate)
+			vehicle := mustVehicleForTrip(t, api, t.Context(), nextID, serviceDate)
 			if tt.wantID == "" {
 				require.Nil(t, vehicle)
 			} else {
@@ -2402,4 +2506,13 @@ func TestSingularArrival_RealBusReportsRecordTime(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	entry := body.Data.(map[string]any)["entry"].(map[string]any)
 	assert.EqualValues(t, recordTime.UnixMilli(), entry["lastUpdateTime"])
+}
+
+// mustVehicleForTrip returns api.vehicleForTrip's vehicle, failing the test if
+// the lookup returns an error.
+func mustVehicleForTrip(t *testing.T, api *RestAPI, ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+	t.Helper()
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceDate)
+	require.NoError(t, err)
+	return vehicle
 }

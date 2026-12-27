@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
@@ -18,20 +17,25 @@ import (
 
 // tripForVehicleHandler returns trip details for the trip currently being served by a given vehicle.
 func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request) {
-	// A trip-update vehicle positions its block several times: to find the
-	// active trip, its service date, and its status. They share snapshots.
-	r = r.WithContext(WithSnapshotCache(r.Context(), newSnapshotCache()))
-	includeReferences, referenceErrors := ShouldIncludeReferences(r, nil)
-	if len(referenceErrors) > 0 {
-		api.validationErrorResponse(w, r, referenceErrors)
-		return
-	}
-
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 	agencyID, vehicleID, ok := api.extractAndValidateAgencyCodeID(w, r)
 	if !ok {
 		return
 	}
+
+	// Format errors do not need the agency timezone. Catch them before getVehicleTripIDOr404 so
+	// an unknown ID still returns a field error instead of 404. Localized parse
+	// stays after the lookup, where loc is available.
+	_, fieldErrors := api.parseTripParams(r, TripParamDefaults{})
+	includeReferences, fieldErrors := ShouldIncludeReferences(r, fieldErrors)
+	if len(fieldErrors) > 0 {
+		api.validationErrorResponse(w, r, fieldErrors)
+		return
+	}
+
+	// A trip-update vehicle positions its block several times: to find the
+	// active trip, its service date, and its status. They share snapshots.
+	r = r.WithContext(WithSnapshotCache(r.Context(), newSnapshotCache()))
 
 	resolved, ok := api.getVehicleTripOr404(w, r, agencyID, vehicleID)
 	if !ok {
@@ -69,7 +73,11 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	if params.ServiceDate != nil {
 		date = servicedate.FromInstant(*params.ServiceDate, loc)
 	} else {
-		date = api.tripUpdateVehicleServiceDate(ctx, tripID, currentTime, loc)
+		date, err = api.vehicleServiceDate(ctx, resolved.positionVehicle, tripID, currentTime, loc)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 	}
 	serviceDate := date.Midnight(loc)
 	serviceStart := date.Start(loc)
@@ -95,7 +103,11 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var statusExtras *tripStatusExtras
 	if params.IncludeStatus {
 		if vehicle == nil {
-			vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
+			vehicle, err = api.vehicleForTrip(ctx, tripID, serviceDate)
+			if err != nil {
+				api.dbErrorResponse(w, r, err)
+				return
+			}
 		}
 		var statusErr error
 		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
@@ -118,7 +130,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var schedule *models.Schedule
 	if params.IncludeSchedule {
 		var scheduleErr error
-		schedule, scheduleErr = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc)
+		schedule, scheduleErr = api.BuildTripSchedule(ctx, agencyID, serviceDate, &trip, loc, currentTime)
 		if scheduleErr != nil {
 			api.serverErrorResponse(w, r, scheduleErr)
 			return
@@ -216,17 +228,18 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 			utils.FormCombinedID(agencyID, trip.ServiceID),
 			nulls.StringOrEmpty(trip.TripHeadsign),
 			nulls.StringOrEmpty(trip.TripShortName),
-			strconv.FormatInt(trip.DirectionID.Int64, 10),
+			nulls.DirectionIDString(trip.DirectionID),
 			utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 		)
+		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 
 	{
 		linkedTripIDs := scheduleLinkedTripIDs(schedule)
 		if len(linkedTripIDs) > 0 {
-			linkedTrips, err := api.buildReferencedTrips(ctx, agencyID, linkedTripIDs, trip)
+			linkedTrips, err := api.buildReferencedTrips(ctx, agencyID, linkedTripIDs)
 			if err != nil {
 				return nil, err
 			}

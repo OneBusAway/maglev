@@ -76,6 +76,8 @@ func TestBulkInsertStopTimes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	batchSize := client.config.SafeBatchSize(len(stopTimeInsert.columns))
+
 	// Test with various batch sizes
 	testCases := []struct {
 		name  string
@@ -84,9 +86,9 @@ func TestBulkInsertStopTimes(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single record", 1},
 		{"Small batch", 50},
-		{"Exact batch size", 1000},
-		{"Just over batch size", 1001},
-		{"Multiple batches", 2500},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -149,6 +151,8 @@ func TestBulkInsertShapes(t *testing.T) {
 
 	ctx := context.Background()
 
+	batchSize := client.config.SafeBatchSize(len(shapeInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -156,9 +160,9 @@ func TestBulkInsertShapes(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single point", 1},
 		{"Small batch", 100},
-		{"Exact batch size", 1000},
-		{"Just over batch size", 1001},
-		{"Multiple batches", 3000},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -371,6 +375,8 @@ func TestBulkInsertStops(t *testing.T) {
 
 	ctx := context.Background()
 
+	batchSize := client.config.SafeBatchSize(len(stopInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -378,7 +384,9 @@ func TestBulkInsertStops(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single stop", 1},
 		{"Small batch", 50},
-		{"Multiple stops", 150},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -504,6 +512,8 @@ func TestBulkInsertTrips(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	batchSize := client.config.SafeBatchSize(len(tripInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -511,7 +521,9 @@ func TestBulkInsertTrips(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single trip", 1},
 		{"Small batch", 50},
-		{"Multiple trips", 200},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -608,6 +620,8 @@ func TestBulkInsertCalendarDates(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	batchSize := client.config.SafeBatchSize(len(calendarDateInsert.columns))
+
 	testCases := []struct {
 		name  string
 		count int
@@ -615,7 +629,9 @@ func TestBulkInsertCalendarDates(t *testing.T) {
 		{"Empty batch", 0},
 		{"Single date", 1},
 		{"Small batch", 100},
-		{"Multiple dates", 700},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
 	}
 
 	for _, tc := range testCases {
@@ -664,4 +680,80 @@ func TestBulkInsertCalendarDates(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), exceptionType, "Should have replaced with second exception_type")
 	})
+}
+
+func TestBulkInsertTranslations(t *testing.T) {
+	config := Config{
+		DBPath: ":memory:",
+		Env:    appconf.Test,
+	}
+
+	client, err := NewClient(config)
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	ctx := context.Background()
+
+	batchSize := client.config.SafeBatchSize(len(translationInsert.columns))
+
+	testCases := []struct {
+		name  string
+		count int
+	}{
+		{"Empty batch", 0},
+		{"Single record", 1},
+		{"Small batch", 50},
+		{"Exact batch size", batchSize},
+		{"Just over batch size", batchSize + 1},
+		{"Multiple batches", batchSize * 3},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.DB.ExecContext(ctx, "DELETE FROM translations")
+			require.NoError(t, err)
+
+			translations := make([]CreateTranslationParams, tc.count)
+			for i := 0; i < tc.count; i++ {
+				recordID := sql.NullString{String: fmt.Sprintf("stop_%d", i), Valid: true}
+				var fieldValue sql.NullString
+				if i%2 == 1 {
+					recordID = sql.NullString{}
+					fieldValue = sql.NullString{String: fmt.Sprintf("Stop Name %d", i), Valid: true}
+				}
+
+				translations[i] = CreateTranslationParams{
+					TableName:   "stops",
+					FieldName:   "stop_name",
+					Language:    "nl",
+					Translation: fmt.Sprintf("Vertaling %d", i),
+					RecordID:    recordID,
+					RecordSubID: sql.NullString{},
+					FieldValue:  fieldValue,
+				}
+			}
+
+			err = client.bulkInsertTranslations(ctx, slices.Values(translations), nil)
+			require.NoError(t, err, "Bulk insert should succeed")
+
+			var count int
+			err = client.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM translations").Scan(&count)
+			require.NoError(t, err)
+			assert.Equal(t, tc.count, count, "Should insert exactly %d records", tc.count)
+
+			if tc.count > 0 {
+				var firstTranslation string
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT translation FROM translations ORDER BY id ASC LIMIT 1").Scan(&firstTranslation)
+				require.NoError(t, err)
+				assert.Equal(t, "Vertaling 0", firstTranslation, "First record should match index 0")
+
+				var lastTranslation string
+				err = client.DB.QueryRowContext(ctx,
+					"SELECT translation FROM translations ORDER BY id DESC LIMIT 1").Scan(&lastTranslation)
+				require.NoError(t, err)
+				assert.Equal(t, fmt.Sprintf("Vertaling %d", tc.count-1), lastTranslation, "Last record should match last index")
+			}
+		})
+	}
 }

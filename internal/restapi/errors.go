@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -88,8 +90,10 @@ func (api *RestAPI) validationErrorResponse(w http.ResponseWriter, r *http.Reque
 	reqLogger := logging.ForComponent(r.Context(), "http_server")
 
 	errorText := "validation error"
-	for _, errs := range fieldErrors {
-		if len(errs) > 0 {
+	// Iterate fields in sorted order so the top-level text is deterministic
+	// instead of depending on map iteration order.
+	for _, field := range slices.Sorted(maps.Keys(fieldErrors)) {
+		if errs := fieldErrors[field]; len(errs) > 0 {
 			errorText = errs[0]
 			break
 		}
@@ -171,4 +175,14 @@ func (api *RestAPI) clientCanceledResponse(w http.ResponseWriter, r *http.Reques
 			"method", r.Method,
 		)
 	}
+}
+
+// canceledOrServerErrorResponse distinguishes the client hanging up from a
+// genuine server-side failure, so a cancelled request is not reported as a 500.
+func (api *RestAPI) canceledOrServerErrorResponse(w http.ResponseWriter, r *http.Request, ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		api.clientCanceledResponse(w, r, ctx.Err())
+		return
+	}
+	api.serverErrorResponse(w, r, err)
 }

@@ -9,8 +9,9 @@ import (
 )
 
 func TestParseMinutesValue(t *testing.T) {
+	// Kept independent of maxArrivalWindowMinutes so capped cases still check the numeric ceiling.
+	const expectedMaxArrivalWindowMinutes = 35791
 	fallback := 35 * time.Minute
-	maxWindow := 24 * time.Hour // 1440 minutes
 
 	tests := []struct {
 		name         string
@@ -50,55 +51,61 @@ func TestParseMinutesValue(t *testing.T) {
 			expected: 0,
 		},
 		{
-			name:     "accepts value at maxWindow",
+			name:     "accepts value at 1440 minutes",
 			params:   url.Values{"minutesAfter": {"1440"}},
 			key:      "minutesAfter",
-			expected: maxWindow,
+			expected: 1440 * time.Minute,
 		},
 		{
-			name:     "bounds first value above maxWindow",
-			params:   url.Values{"minutesAfter": {"1441"}},
-			key:      "minutesAfter",
-			expected: maxWindow,
-		},
-		{
-			name:     "bounds value at maxWindow when input exceeds limit",
+			name:     "accepts value above 1440 minutes",
 			params:   url.Values{"minutesAfter": {"2000"}},
 			key:      "minutesAfter",
-			expected: maxWindow,
+			expected: 2000 * time.Minute,
+		},
+		{
+			name:     "accepts value at maxArrivalWindowMinutes (35791)",
+			params:   url.Values{"minutesAfter": {"35791"}},
+			key:      "minutesAfter",
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
+		},
+		{
+			name:     "bounds value above maxArrivalWindowMinutes to 35791",
+			params:   url.Values{"minutesAfter": {"36000"}},
+			key:      "minutesAfter",
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
 			name:     "bounds huge integer before time.Duration conversion to prevent overflow",
 			params:   url.Values{"minutesAfter": {"153722868"}},
 			key:      "minutesAfter",
-			expected: maxWindow,
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
-			name:     "bounds max int32 at maxWindow",
+			name:     "bounds max int32 at maxArrivalWindowMinutes",
 			params:   url.Values{"minutesAfter": {"2147483647"}},
 			key:      "minutesAfter",
-			expected: maxWindow,
+			expected: expectedMaxArrivalWindowMinutes * time.Minute,
 		},
 		{
 			name:         "reports error on int32 overflow 2147483648 and returns fallback",
 			params:       url.Values{"minutesAfter": {"2147483648"}},
 			key:          "minutesAfter",
 			expected:     fallback,
-			expectErrMsg: "must be a valid integer",
+			expectErrMsg: `Invalid field value for field "minutesAfter".`,
 		},
 		{
 			name:         "reports error on 64-bit integer overflow and returns fallback",
 			params:       url.Values{"minutesAfter": {"99999999999"}},
 			key:          "minutesAfter",
 			expected:     fallback,
-			expectErrMsg: "must be a valid integer",
+			expectErrMsg: `Invalid field value for field "minutesAfter".`,
 		},
 		{
 			name:         "reports error on int32 underflow and returns fallback",
 			params:       url.Values{"minutesAfter": {"-2147483649"}},
 			key:          "minutesAfter",
 			expected:     fallback,
-			expectErrMsg: "must be a valid integer",
+			expectErrMsg: `Invalid field value for field "minutesAfter".`,
 		},
 		{
 			name:         "reports error on negative integer and returns fallback",
@@ -112,14 +119,28 @@ func TestParseMinutesValue(t *testing.T) {
 			params:       url.Values{"minutesBefore": {"abc"}},
 			key:          "minutesBefore",
 			expected:     fallback,
-			expectErrMsg: "must be a valid integer",
+			expectErrMsg: `Invalid field value for field "minutesBefore".`,
 		},
 		{
 			name:         "reports error on floating point input and returns fallback",
 			params:       url.Values{"minutesBefore": {"15.5"}},
 			key:          "minutesBefore",
 			expected:     fallback,
-			expectErrMsg: "must be a valid integer",
+			expectErrMsg: `Invalid field value for field "minutesBefore".`,
+		},
+		{
+			name:         "reports Java-worded error for frequencyMinutesBefore",
+			params:       url.Values{"frequencyMinutesBefore": {"abc"}},
+			key:          "frequencyMinutesBefore",
+			expected:     fallback,
+			expectErrMsg: `Invalid field value for field "frequencyMinutesBefore".`,
+		},
+		{
+			name:         "reports Java-worded error for frequencyMinutesAfter",
+			params:       url.Values{"frequencyMinutesAfter": {"abc"}},
+			key:          "frequencyMinutesAfter",
+			expected:     fallback,
+			expectErrMsg: `Invalid field value for field "frequencyMinutesAfter".`,
 		},
 	}
 
@@ -131,7 +152,7 @@ func TestParseMinutesValue(t *testing.T) {
 				recordedMsg = msg
 			}
 
-			result := parseMinutesValue(tc.params, tc.key, fallback, maxWindow, addError)
+			result := parseMinutesValue(tc.params, tc.key, fallback, addError)
 			assert.Equal(t, tc.expected, result)
 
 			if tc.expectErrMsg != "" {

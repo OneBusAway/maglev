@@ -81,10 +81,11 @@ OR REPLACE INTO stops (
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 )
 VALUES
-    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: CreateCalendar :one
 INSERT
@@ -331,7 +332,8 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
@@ -340,6 +342,8 @@ LIMIT
     1;
 
 -- name: GetStopsByCode :many
+-- A stop without a code is shown with its id as the code, so match the id
+-- for those stops too, as Java's stop search index does.
 SELECT
     id,
     code,
@@ -354,11 +358,13 @@ SELECT
     wheelchair_boarding,
     platform_code,
     direction,
-    parent_station
+    parent_station,
+    tts_stop_name
 FROM
     stops
 WHERE
-    code = ?
+    code = sqlc.arg(code)
+    OR (COALESCE(code, '') = '' AND id = sqlc.arg(code))
 ORDER BY
     id
 LIMIT
@@ -380,7 +386,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stops
     JOIN stop_times ON stops.id = stop_times.stop_id
@@ -535,6 +542,7 @@ ORDER BY
 -- name: GetScheduleForStopOnDate :many
 SELECT
     st.trip_id,
+    st.stop_sequence,
     st.arrival_time,
     st.departure_time,
     st.stop_headsign,
@@ -545,7 +553,9 @@ SELECT
     t.max_departure_time,
     t.direction_id,
     r.id as route_id,
-    r.agency_id
+    r.agency_id,
+    CAST((SELECT MIN(first_st.stop_sequence) FROM stop_times first_st WHERE first_st.trip_id = st.trip_id) AS INTEGER) AS min_stop_sequence,
+    CAST((SELECT MAX(last_st.stop_sequence) FROM stop_times last_st WHERE last_st.trip_id = st.trip_id) AS INTEGER) AS max_stop_sequence
 FROM
     stop_times st
     JOIN trips t ON st.trip_id = t.id
@@ -797,7 +807,8 @@ SELECT DISTINCT
     stops.timezone,
     stops.wheelchair_boarding,
     stops.platform_code,
-    stops.direction
+    stops.direction,
+    stops.tts_stop_name
 FROM
     stop_times
     JOIN trips ON stop_times.trip_id = trips.id
@@ -840,7 +851,7 @@ SELECT
 FROM trips t
 WHERE t.block_id = ?
   AND t.service_id IN (sqlc.slice('service_ids'))
-ORDER BY t.min_arrival_time;
+ORDER BY t.min_arrival_time, t.id;
 
 -- name: GetStopsByIDs :many
 SELECT
@@ -929,18 +940,6 @@ WHERE
 ORDER BY
     t.id, st.stop_sequence;
 
--- name: GetTripIDsForStops :many
--- GetTripIDsForStops returns the IDs of the trips serving any of these stops.
--- DISTINCT on trip_id alone so the existing (stop_id, trip_id) index covers it:
--- the caller only needs to know which trips touch these stops, and the stop set
--- can be every stop inside a 20 km box.
-SELECT DISTINCT
-    trip_id
-FROM
-    stop_times
-WHERE
-    stop_id IN (sqlc.slice('stop_ids'));
-
 -- name: GetInServiceTripIDsForStops :many
 -- Blockless trips that serve one of the given stops, run on one of the given
 -- services, and whose scheduled span overlaps [window_start, window_end] --
@@ -996,7 +995,8 @@ WHERE
     AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY
     t.block_id ASC,
-    t.min_arrival_time ASC;
+    t.min_arrival_time ASC,
+    t.id ASC;
 
 -- name: ListTrips :many
 SELECT
@@ -1032,11 +1032,10 @@ SELECT COUNT(*) FROM trips;
 -- block_layover table) doesn't require consecutive trips to share a stop.
 -- block_id is optional in GTFS, so trips.id is substituted for trips with no
 -- block_id, matching them 1:1 to their own "block" rather than dropping them.
--- The importer stores a missing block_id as '' rather than NULL, hence NULLIF.
--- Callers run this once for today's service (at the current time-of-day) and
--- once for yesterday's service (the same instant shifted +24h) to catch
--- after-midnight trips, mirroring the today/yesterday pattern in
--- trips_for_route_handler.go.
+-- The importer stores NULL for missing block_id, but NULLIF handles legacy '' rows.
+-- Callers measure the query instant from each service date's own GTFS start
+-- (local noon minus twelve elapsed hours), including yesterday's overnight
+-- service and tomorrow's service if its start already falls on today's date.
 -- The slice param must come last so the other params keep stable ?N
 -- numbers once sqlc expands it (see GetActiveLayoverBlockIDsForRoute). `at`
 -- is only needed in HAVING, after the slice, so it is bound up front in FROM.
@@ -1126,6 +1125,18 @@ WHERE st.stop_id = @stop_id
   AND st.departure_time >= @window_start_nanos
   AND st.arrival_time <= @window_end_nanos
 ORDER BY st.arrival_time;
+
+-- name: GetLatestTripDeparture :one
+SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips;
+
+-- name: GetLatestDepartureForStops :one
+-- The latest departure offset served at any of the stops. Trips that run for
+-- several days stop past 48:00:00, so arrivals use this to decide how many
+-- service days back a trip can still reach the stops.
+SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM stop_times
+WHERE stop_id IN (sqlc.slice('stop_ids'));
 
 -- name: GetStopTimesForStopsInWindow :many
 SELECT
@@ -1274,7 +1285,7 @@ WHERE t.route_id = sqlc.arg('route_id')
   AND t.max_departure_time >= sqlc.arg('from_time')
   AND bte.block_trip_index_id IN (sqlc.slice('index_ids'))
   AND bte.service_id IN (sqlc.slice('service_ids'))
-ORDER BY t.min_arrival_time DESC
+ORDER BY t.min_arrival_time DESC, t.id DESC
 LIMIT 1;
 
 -- name: GetBlockTripIndexIDsForBlocks :many
@@ -1361,6 +1372,16 @@ SELECT trip_id, stop_id FROM stop_times
 WHERE trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY trip_id ASC, stop_sequence ASC;
 
+-- name: GetFirstStopDepartureTimesForTrips :many
+SELECT st.trip_id, st.departure_time
+FROM stop_times st
+WHERE st.trip_id IN (sqlc.slice('trip_ids'))
+  AND st.stop_sequence = (
+      SELECT MIN(st2.stop_sequence)
+      FROM stop_times st2
+      WHERE st2.trip_id = st.trip_id
+  );
+
 -- name: GetTripsByBlockIDs :many
 SELECT
     t.id,
@@ -1420,95 +1441,51 @@ WHERE stop_id = ?
 ORDER BY created_at DESC;
 
 
+-- Only services referenced by trips can extend expiry. Rows with no weekday
+-- flags provide no regular service, and type-1 exceptions add service dates.
 -- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) FILTER (WHERE calendar.id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar
+    WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
+    SELECT MAX(date) FILTER (WHERE calendar_dates.service_id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar_dates
+    WHERE exception_type = 1
 );
 
--- name: RouteHasFutureService :one
--- Returns 1 if the given route has at least one EFFECTIVE service date strictly
--- after the given date (YYYYMMDD), 0 otherwise. "Effective" means: the date
--- falls within a calendar row's [start_date, end_date] on an enabled weekday
--- and is not removed by a calendar_dates exception (type=2), OR the date has
--- a calendar_dates addition (type=1) for one of this route's services.
---
--- Used to distinguish ServiceDateOutOfRange from NoServiceThatDay in the
--- schedule-for-route error path. Bounded to 2 years past the LATER of
--- ref_date and today (anchoring to today matters for historical ref_date
--- queries -- e.g. ref_date=1970 against a feed whose service starts in
--- 2024 -- so the check still reaches "today's" feed span).
---
--- Implementation: two indexed range checks against calendar and
--- calendar_dates -- no day-by-day enumeration. Part 1 asks "is there any
--- exception_type=1 addition in the window?", Part 2 asks "does any
--- calendar row overlap the window on an enabled weekday?".
---
--- Part 2 is a mild over-approximation: it does not verify that the
--- calendar row's intersection with the window actually contains an
--- enabled weekday, nor that every regular day in that intersection is
--- cancelled by an exception_type=2 row. Given the 2-year horizon, the
--- intersection is almost always >=7 days so every weekday appears; the
--- rare edge cases where this over-reports would only flip the caller's
--- error message from ServiceDateOutOfRange to NoServiceThatDay -- both
--- surface an empty schedule, so the miscategorization is benign.
-WITH
-    -- Parse ref_date once; horizon = 2 years past MAX(ref_date, today).
-    -- CAST(... AS TEXT) once so sqlc infers RefDate as string, not
-    -- interface{}. YYYYMMDD strings sort lexicographically, so string
-    -- comparisons below are correct without any date() round-trip.
-    ref(ref_ymd, horizon_ymd) AS (
-        SELECT
-            ymd,
-            strftime('%Y%m%d', date(MAX(iso, date('now')), '+2 years'))
-        FROM (
-            SELECT
-                CAST(sqlc.arg(ref_date) AS TEXT) AS ymd,
-                substr(CAST(sqlc.arg(ref_date) AS TEXT), 1, 4) || '-' ||
-                substr(CAST(sqlc.arg(ref_date) AS TEXT), 5, 2) || '-' ||
-                substr(CAST(sqlc.arg(ref_date) AS TEXT), 7, 2) AS iso
-        )
-    )
--- CAST(... AS INTEGER) so sqlc infers int64 for has_future_service
--- instead of interface{}; callers rely on `== 0` / `== 1` comparisons.
-SELECT CAST((
-    -- Part 1: an exception-added service day strictly after ref_date,
-    -- within the horizon. Indexed via idx_calendar_dates_service_id.
-    EXISTS (
-        SELECT 1
-        FROM trips t
-        JOIN calendar_dates cd ON cd.service_id = t.service_id
-        WHERE t.route_id = sqlc.arg(route_id)
-          AND cd.exception_type = 1
-          AND cd.date > (SELECT ref_ymd FROM ref)
-          AND cd.date <= (SELECT horizon_ymd FROM ref)
-    )
-    OR
-    -- Part 2: a calendar row for this route overlaps (ref_date, horizon]
-    -- with at least one enabled weekday. Indexed via
-    -- idx_trips_route_service; cal.end_date > ref_ymd preserves strict
-    -- ref_date exclusivity, cal.start_date <= horizon_ymd preserves the
-    -- upper bound.
-    EXISTS (
-        SELECT 1
-        FROM trips t
-        JOIN calendar cal ON cal.id = t.service_id
-        WHERE t.route_id = sqlc.arg(route_id)
-          AND cal.end_date > (SELECT ref_ymd FROM ref)
-          AND cal.start_date <= (SELECT horizon_ymd FROM ref)
-          AND (cal.sunday + cal.monday + cal.tuesday + cal.wednesday
-             + cal.thursday + cal.friday + cal.saturday) > 0
-    )
-) AS INTEGER) AS has_future_service;
-
-
+-- name: GetRouteServiceSpan :one
+-- Planned [first,last] YYYYMMDD service dates for a route. Used by
+-- schedule-for-route to distinguish ServiceDateOutOfRange (outside the
+-- span) from NoServiceThatDay (inside the span, no trips that day).
+-- Weekday-all-zero calendars are excluded (they plan no regular days);
+-- type-1 calendar_dates still expand the span. Type-2 removals do not
+-- shrink it. Empty first/last means the route has no planned span.
+WITH svc AS (
+    SELECT DISTINCT service_id
+    FROM trips
+    WHERE route_id = sqlc.arg(route_id)
+)
+SELECT
+    COALESCE(CAST(MIN(first_date) AS TEXT), '') AS first_date,
+    COALESCE(CAST(MAX(last_date) AS TEXT), '') AS last_date
+FROM (
+    SELECT start_date AS first_date, end_date AS last_date
+    FROM calendar
+    WHERE id IN (SELECT service_id FROM svc)
+      AND (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
+    UNION ALL
+    SELECT date, date
+    FROM calendar_dates
+    WHERE exception_type = 1
+      AND service_id IN (SELECT service_id FROM svc)
+);
 
 -- name: GetBlockTripSequence :one
 -- Calculates a trip's zero-based index within its block's ordered sequence,
 WITH BlockTrips AS (
-    SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time) - 1 AS seq
+    SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
@@ -1520,8 +1497,8 @@ SELECT seq FROM BlockTrips WHERE id = @trip_id;
 WITH NavTrips AS (
     SELECT
         id,
-        LAG(id)  OVER (ORDER BY min_arrival_time) AS prev_trip_id,
-        LEAD(id) OVER (ORDER BY min_arrival_time) AS next_trip_id
+        LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
+        LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
     FROM trips
     WHERE block_id = @block_id
       AND service_id IN (sqlc.slice('service_ids'))
@@ -1536,7 +1513,7 @@ SELECT st.*
 FROM stop_times st
 WHERE st.trip_id = (
     SELECT next_trip_id FROM (
-        SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time) AS next_trip_id
+        SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
         FROM trips
         WHERE block_id = @block_id
           AND service_id IN (sqlc.slice('service_ids'))
@@ -1560,3 +1537,35 @@ FROM
     JOIN stops s ON s.id = st.stop_id
 GROUP BY
     r.agency_id;
+
+-- name: BackfillTripsBlockID :exec
+UPDATE trips SET block_id = NULL WHERE block_id = '';
+
+-- name: BackfillBlockTripEntryBlockID :exec
+UPDATE block_trip_entry SET block_id = NULL WHERE block_id = '';
+
+-- name: CreateTranslation :exec
+INSERT INTO translations (
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetAllTranslations :many
+SELECT
+    id,
+    table_name,
+    field_name,
+    language,
+    translation,
+    record_id,
+    record_sub_id,
+    field_value
+FROM translations;
+
+-- name: ClearTranslations :exec
+DELETE FROM translations;

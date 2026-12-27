@@ -18,7 +18,7 @@ func TestQueryStopsInBounds_WithRABA(t *testing.T) {
 		MinLon: -122.50, MaxLon: -122.30,
 	}
 
-	results, err := manager.queryStopsInBounds(t.Context(), bounds)
+	results, err := manager.GetActiveStopsWithinBounds(t.Context(), bounds)
 	require.NoError(t, err)
 	assert.NotEmpty(t, results, "Should find stops in the RABA service area")
 
@@ -36,7 +36,7 @@ func TestQueryStopsInBounds_SwappedLat(t *testing.T) {
 	require.NotNil(t, manager)
 	swappedLat := utils.CoordinateBounds{MinLat: 40.70, MaxLat: 40.50, MinLon: -122.50, MaxLon: -122.30}
 
-	_, err := manager.queryStopsInBounds(t.Context(), swappedLat)
+	_, err := manager.GetActiveStopsWithinBounds(t.Context(), swappedLat)
 
 	require.ErrorContains(t, err, "lat")
 }
@@ -46,7 +46,7 @@ func TestQueryStopsInBounds_SwappedLon(t *testing.T) {
 	require.NotNil(t, manager)
 	swappedLon := utils.CoordinateBounds{MinLat: 40.50, MaxLat: 40.70, MinLon: -122.30, MaxLon: -122.50}
 
-	_, err := manager.queryStopsInBounds(t.Context(), swappedLon)
+	_, err := manager.GetActiveStopsWithinBounds(t.Context(), swappedLon)
 
 	require.ErrorContains(t, err, "lon")
 }
@@ -61,7 +61,7 @@ func TestQueryStopsInBounds_NoStops(t *testing.T) {
 		MinLon: -80.00, MaxLon: -79.00,
 	}
 
-	results, err := manager.queryStopsInBounds(t.Context(), bounds)
+	results, err := manager.GetActiveStopsWithinBounds(t.Context(), bounds)
 	require.NoError(t, err)
 	assert.Empty(t, results, "Should find no stops outside service area")
 }

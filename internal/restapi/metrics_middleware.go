@@ -8,6 +8,34 @@ import (
 	"maglev.onebusaway.org/internal/metrics"
 )
 
+// otherMethodLabel is the metrics label for any request method outside
+// standardMethods.
+const otherMethodLabel = "OTHER"
+
+// standardMethods are the request methods recorded under their own metrics
+// label. Go's server accepts any token as a method, so labeling raw methods
+// would let a client create unbounded Prometheus series.
+var standardMethods = map[string]bool{
+	http.MethodGet:     true,
+	http.MethodHead:    true,
+	http.MethodPost:    true,
+	http.MethodPut:     true,
+	http.MethodPatch:   true,
+	http.MethodDelete:  true,
+	http.MethodConnect: true,
+	http.MethodOptions: true,
+	http.MethodTrace:   true,
+}
+
+// methodLabel returns the request method as a metrics label, or
+// otherMethodLabel for a non-standard method.
+func methodLabel(method string) string {
+	if standardMethods[method] {
+		return method
+	}
+	return otherMethodLabel
+}
+
 // MetricsHandler returns middleware that records HTTP metrics.
 // If m is nil, returns a pass-through middleware that does nothing.
 func MetricsHandler(m *metrics.Metrics) func(http.Handler) http.Handler {
@@ -35,9 +63,10 @@ func MetricsHandler(m *metrics.Metrics) func(http.Handler) http.Handler {
 
 			duration := time.Since(start).Seconds()
 			status := strconv.Itoa(wrapped.statusCode)
+			method := methodLabel(r.Method)
 
-			m.HTTPRequestsTotal.WithLabelValues(r.Method, path, status).Inc()
-			m.HTTPRequestDuration.WithLabelValues(r.Method, path).Observe(duration)
+			m.HTTPRequestsTotal.WithLabelValues(method, path, status).Inc()
+			m.HTTPRequestDuration.WithLabelValues(method, path).Observe(duration)
 		})
 	}
 }

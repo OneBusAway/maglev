@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/servicedate"
 )
 
 func CalculateServiceDate(currentTime time.Time) time.Time {
@@ -38,11 +40,14 @@ func CalculateSecondsSinceServiceDate(currentTime time.Time, serviceDate time.Ti
 	h, m, s := t.Clock()
 	wallSeconds := int64(h*3600 + m*60 + s)
 
+	// Resolve the service calendar date via servicedate.FromInstant because
+	// serviceDate may be a service-day Start (noon-12h, which lands on 23:00 of
+	// the previous day on spring-forward) or a skipped midnight.
 	// Normalise both calendar dates to UTC midnight so that the subtraction is
 	// purely a date difference with no DST offset interference.
-	syear, smonth, sday := serviceDate.In(loc).Date()
+	sdate := servicedate.FromInstant(serviceDate, loc)
 	tyear, tmonth, tday := t.Date()
-	sd := time.Date(syear, smonth, sday, 0, 0, 0, 0, time.UTC)
+	sd := time.Date(sdate.Year, sdate.Month, sdate.Day, 0, 0, 0, 0, time.UTC)
 	td := time.Date(tyear, tmonth, tday, 0, 0, 0, 0, time.UTC)
 	dayDiff := int64(td.Sub(sd).Hours() / 24)
 
@@ -118,6 +123,15 @@ func MapWheelchairBoarding(wheelchairBoarding gtfs.WheelchairBoarding) string {
 	default:
 		return models.UnknownValue
 	}
+}
+
+// MapTripWheelchairAccessible converts a nullable DB wheelchair_accessible value
+// to its API string, returning "" when unknown/unset so omitempty omits it.
+func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
+	if !wheelchairAccessible.Valid || wheelchairAccessible.Int64 == 0 {
+		return ""
+	}
+	return MapWheelchairBoarding(gtfs.WheelchairBoarding(wheelchairAccessible.Int64))
 }
 
 // ParseFloatParam retrieves a float64 value from the provided URL query parameters.
@@ -390,11 +404,25 @@ func PaginateSlice[T any](items []T, offset, limit int) ([]T, bool) {
 // MaxCommentLength defines the maximum allowed characters for a user comment
 const MaxCommentLength = 500
 
+// MaxReportFieldLength defines the maximum allowed characters for a problem
+// report's ID, code, date and vehicle number fields.
+const MaxReportFieldLength = 255
+
 // TruncateComment safely truncates a comment to MaxCommentLength runes.
 func TruncateComment(s string) string {
+	return truncateRunes(s, MaxCommentLength)
+}
+
+// TruncateReportField safely truncates a problem report field to
+// MaxReportFieldLength runes.
+func TruncateReportField(s string) string {
+	return truncateRunes(s, MaxReportFieldLength)
+}
+
+func truncateRunes(s string, maxRunes int) string {
 	runes := []rune(s)
-	if len(runes) > MaxCommentLength {
-		return string(runes[:MaxCommentLength])
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
 	}
 	return s
 }
@@ -422,30 +450,28 @@ func ParseEpochMillis(value string) (int64, bool) {
 	return epochMillis, true
 }
 
-// ParseDate parses date strings in YYYY-MM-DD format or as a Unix millisecond integer.
-// It returns a time.Time set to midnight (start of day) in the provided location.
-func ParseDate(date string, loc *time.Location) (time.Time, error) {
+// ParseServiceDate parses date strings in YYYY-MM-DD format or as a Unix millisecond integer.
+// It returns a servicedate.Date representing the calendar date in the provided location,
+// avoiding local midnight construction on DST transition days.
+func ParseServiceDate(date string, loc *time.Location) (servicedate.Date, error) {
 	if date == "" {
-		return time.Time{}, errors.New("date cannot be empty")
+		return servicedate.Date{}, errors.New("date cannot be empty")
 	}
 
 	// Parsing as an integer (Unix milliseconds)
 	if v, err := strconv.ParseInt(date, 10, 64); err == nil {
 		if strings.HasPrefix(date, "+") || strings.HasPrefix(date, "-") || v < minUnixMillis || v > maxUnixMillis {
-			return time.Time{}, errors.New("unix millisecond timestamp out of reasonable bounds")
+			return servicedate.Date{}, errors.New("unix millisecond timestamp out of reasonable bounds")
 		}
-		// Convert to the provided timezone and explicitly set to midnight
-		t := time.UnixMilli(v).In(loc)
-		y, m, d := t.Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, loc), nil
+		return servicedate.Of(time.UnixMilli(v).In(loc)), nil
 	}
 
 	// Parsing in YYYY-MM-DD format
-	if parsedDate, err := time.ParseInLocation("2006-01-02", date, loc); err == nil {
-		return parsedDate, nil
+	if parsedDate, err := time.Parse("2006-01-02", date); err == nil {
+		return servicedate.Of(parsedDate), nil
 	}
 
-	return time.Time{}, errors.New("invalid date format, use YYYY-MM-DD or a Unix millisecond integer")
+	return servicedate.Date{}, errors.New("invalid date format, use YYYY-MM-DD or a Unix millisecond integer")
 }
 
 // ParseRequiredStringParam retrieves a required string parameter.
@@ -492,4 +518,61 @@ func ClampRadius(radius float64) float64 {
 		return models.MaxSearchRadiusInMeters
 	}
 	return radius
+}
+
+// MaxRouteTypeTokens bounds how many routeType values one request may supply.
+const MaxRouteTypeTokens = 100
+
+// splitRouteTypeTokens splits raw "routeType" query values on commas and reports
+// whether the total token count exceeds MaxRouteTypeTokens.
+func splitRouteTypeTokens(values []string) ([]string, bool) {
+	var tokens []string
+	tokenCount := 0
+	for _, raw := range values {
+		if raw == "" {
+			continue
+		}
+		for _, token := range strings.Split(raw, ",") {
+			tokenCount++
+			if tokenCount > MaxRouteTypeTokens {
+				return nil, true
+			}
+			if trimmed := strings.TrimSpace(token); trimmed != "" {
+				tokens = append(tokens, trimmed)
+			}
+		}
+	}
+	return tokens, false
+}
+
+func setRouteTypeError(fieldErrors map[string][]string, msg string) map[string][]string {
+	if fieldErrors == nil {
+		fieldErrors = make(map[string][]string)
+	}
+	fieldErrors["routeType"] = []string{msg}
+	return fieldErrors
+}
+
+// ParseRouteTypesParam parses all "routeType" query parameters, accepting both
+// repeated parameters (e.g. routeType=0&routeType=3) and comma-separated lists
+// (e.g. routeType=0,3). Returns nil if no routeType values are present.
+func ParseRouteTypesParam(params url.Values, fieldErrors map[string][]string) ([]int, map[string][]string) {
+	tokens, tooMany := splitRouteTypeTokens(params["routeType"])
+	if tooMany {
+		msg := fmt.Sprintf("too many route types (maximum %d allowed)", MaxRouteTypeTokens)
+		return nil, setRouteTypeError(fieldErrors, msg)
+	}
+	if len(tokens) == 0 {
+		return nil, fieldErrors
+	}
+
+	routeTypes := make([]int, 0, len(tokens))
+	for _, token := range tokens {
+		rt, err := strconv.ParseInt(token, 10, 32)
+		if err != nil {
+			return nil, setRouteTypeError(fieldErrors, `Invalid field value for field "routeType".`)
+		}
+		routeTypes = append(routeTypes, int(rt))
+	}
+	return routeTypes, fieldErrors
 }

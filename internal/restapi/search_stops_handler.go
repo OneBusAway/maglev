@@ -280,6 +280,7 @@ func stopFromSearchRow(row gtfsdb.SearchStopsByNameRow) gtfsdb.Stop {
 		WheelchairBoarding: row.WheelchairBoarding,
 		Direction:          row.Direction,
 		ParentStation:      row.ParentStation,
+		TtsStopName:        row.TtsStopName,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,11 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
+	"maglev.onebusaway.org/internal/metrics"
 	"maglev.onebusaway.org/internal/restapi"
 )
 
@@ -671,6 +675,53 @@ func TestBuildApplicationWithConfigFile(t *testing.T) {
 	})
 }
 
+func TestRun_ServerStartFailureCleansUpApplication(t *testing.T) {
+	testDataPath := filepath.Join("..", "..", "testdata", "raba.zip")
+	if _, err := os.Stat(testDataPath); os.IsNotExist(err) {
+		t.Skip("Test data not available, skipping test")
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	coreApp, err := BuildApplication(context.Background(), appconf.Config{
+		Env:       appconf.Test,
+		ApiKeys:   []string{"test"},
+		RateLimit: 100,
+	}, gtfs.Config{
+		GTFSDataPath: ":memory:",
+		GtfsURL:      testDataPath,
+	}, logger)
+	require.NoError(t, err)
+	require.NotNil(t, coreApp.GtfsManager)
+	require.NotNil(t, coreApp.GtfsManager.GtfsDB)
+
+	// Keep a fallback cleanup for test failures. The production path under
+	// test should already have stopped both resources before these callbacks run.
+	t.Cleanup(func() {
+		if coreApp.Metrics != nil {
+			coreApp.Metrics.Shutdown()
+		}
+		if coreApp.GtfsManager != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), gtfsShutdownTimeout)
+			defer cancel()
+			_ = coreApp.GtfsManager.Shutdown(shutdownCtx)
+		}
+	})
+
+	// Keep the port occupied so ListenAndServe fails before it can accept
+	// requests. Run must still release the resources created by BuildApplication.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	srv := &http.Server{Addr: listener.Addr().String()}
+	err = Run(context.Background(), srv, coreApp, nil, logger)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "server failed to start")
+	require.Error(t, coreApp.GtfsManager.GtfsDB.Ping(context.Background()),
+		"the GTFS database should be closed after the server fails to start")
+}
+
 func TestRun_GracefulShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -816,7 +867,7 @@ func TestDumpConfigJSON_RedactsStaticAndRealtimeFeedURLs(t *testing.T) {
 	require.Len(t, staticFeeds, 1)
 	staticFeed, ok := staticFeeds[0].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "https://user:xxxxx@example.com/metro.zip?"+appconf.RedactedValue, staticFeed["url"])
+	assert.Equal(t, "https://xxxxx@example.com/metro.zip?"+appconf.RedactedValue, staticFeed["url"])
 
 	realtimeFeeds, ok := parsed["gtfs-rt-feeds"].([]any)
 	require.True(t, ok)
@@ -908,8 +959,9 @@ func captureDumpConfig(t *testing.T, cfg appconf.Config, gtfsCfg gtfs.Config) []
 }
 
 func TestGtfsConfigFromData_DerivesFlattenedFieldsFromFirstFeed(t *testing.T) {
+	headers := map[string]string{"Authorization": "Bearer token", "X-Custom": "val"}
 	staticFeeds := []appconf.GtfsStaticFeed{
-		{ID: "a", URL: "https://example.com/a.zip", AuthHeaderName: "X-Key", AuthHeaderValue: "secret", EnableGTFSTidy: true},
+		{ID: "a", URL: "https://example.com/a.zip", AuthHeaderName: "X-Key", AuthHeaderValue: "secret", Headers: headers, EnableGTFSTidy: true},
 		{ID: "b", URL: "https://example.com/b.zip"},
 	}
 
@@ -919,6 +971,7 @@ func TestGtfsConfigFromData_DerivesFlattenedFieldsFromFirstFeed(t *testing.T) {
 	assert.Equal(t, "https://example.com/a.zip", gtfsCfg.GtfsURL)
 	assert.Equal(t, "X-Key", gtfsCfg.StaticAuthHeaderKey)
 	assert.Equal(t, "secret", gtfsCfg.StaticAuthHeaderValue)
+	assert.Equal(t, headers, gtfsCfg.StaticHeaders)
 	assert.True(t, gtfsCfg.EnableGTFSTidy)
 }
 
@@ -1050,4 +1103,52 @@ func TestDumpConfigJSON_OmitsEmptyBundleInputsURL(t *testing.T) {
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(output, &parsed))
 	assert.NotContains(t, parsed, "gtfs-bundle-inputs-url")
+}
+
+// A recovered panic must be as observable as any other 500: its log entry
+// carries the request_id the client received, it gets an access-log line,
+// and it is counted in the request metrics.
+func TestWrapServerMiddlewareRecordsRecoveredPanic(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	// main sets the default logger too, and recovery falls back to it.
+	previous := slog.Default()
+	slog.SetDefault(logger)
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	m := metrics.New()
+	t.Cleanup(m.Shutdown)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /panic", func(http.ResponseWriter, *http.Request) { panic("boom") })
+
+	req := httptest.NewRequest(http.MethodGet, "/panic", nil)
+	req.Header.Set("X-Request-ID", "panic-request-1")
+	rec := httptest.NewRecorder()
+	wrapServerMiddleware(mux, m, logger, clock.RealClock{}).ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "panic-request-1", rec.Header().Get("X-Request-ID"))
+
+	var panicLog, accessLog map[string]any
+	for _, line := range bytes.Split(logs.Bytes(), []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal(line, &entry))
+		switch entry["msg"] {
+		case "handler panic recovered":
+			panicLog = entry
+		case "http_request":
+			accessLog = entry
+		}
+	}
+	require.NotNil(t, panicLog, "the panic must be logged")
+	assert.Equal(t, "panic-request-1", panicLog["request_id"])
+	require.NotNil(t, accessLog, "the panicking request must have an access-log line")
+	assert.Equal(t, "panic-request-1", accessLog["request_id"])
+	assert.EqualValues(t, http.StatusInternalServerError, accessLog["status"])
+
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.HTTPRequestsTotal.WithLabelValues(http.MethodGet, "GET /panic", "500")),
+		"the panicking request must be counted as a 500")
 }

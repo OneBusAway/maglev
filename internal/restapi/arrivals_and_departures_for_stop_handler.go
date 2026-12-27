@@ -14,27 +14,24 @@ import (
 
 // Define params structure for the plural handler
 type ArrivalsStopParams struct {
-	After           time.Duration
-	Before          time.Duration
-	FrequencyBefore time.Duration
-	FrequencyAfter  time.Duration
-	Time            time.Time
-	TimeParam       string
+	After             time.Duration
+	Before            time.Duration
+	FrequencyBefore   time.Duration
+	FrequencyAfter    time.Duration
+	Time              time.Time
+	TimeParam         string
+	IncludeReferences bool
 }
 
 // parseArrivalsAndDeparturesParams parses and validates parameters.
 func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsStopParams, map[string][]string) {
-	// Cap at one service day. Java doesn't cap; we do to bound per-request
-	// work — the handler iterates only ±1 day of stop_times anyway.
-	const maxBefore = 24 * time.Hour
-	const maxAfter = 24 * time.Hour
-
 	params := ArrivalsStopParams{
-		After:           35 * time.Minute, // Default
-		Before:          5 * time.Minute,  // Default
-		FrequencyBefore: defaultFrequencyBefore,
-		FrequencyAfter:  defaultFrequencyAfter,
-		Time:            api.Clock.Now(), // Default to current time
+		After:             35 * time.Minute, // Default
+		Before:            5 * time.Minute,  // Default
+		FrequencyBefore:   defaultFrequencyBefore,
+		FrequencyAfter:    defaultFrequencyAfter,
+		Time:              api.Clock.Now(), // Default to current time
+		IncludeReferences: true,            // Default
 	}
 
 	var fieldErrors map[string][]string
@@ -48,10 +45,10 @@ func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsS
 
 	query := r.URL.Query()
 
-	params.After = parseMinutesValue(query, "minutesAfter", params.After, maxAfter, addError)
-	params.Before = parseMinutesValue(query, "minutesBefore", params.Before, maxBefore, addError)
-	params.FrequencyBefore = parseMinutesValue(query, "frequencyMinutesBefore", params.FrequencyBefore, maxArrivalWindow, addError)
-	params.FrequencyAfter = parseMinutesValue(query, "frequencyMinutesAfter", params.FrequencyAfter, maxArrivalWindow, addError)
+	params.After = parseMinutesValue(query, "minutesAfter", params.After, addError)
+	params.Before = parseMinutesValue(query, "minutesBefore", params.Before, addError)
+	params.FrequencyBefore = parseMinutesValue(query, "frequencyMinutesBefore", params.FrequencyBefore, addError)
+	params.FrequencyAfter = parseMinutesValue(query, "frequencyMinutesAfter", params.FrequencyAfter, addError)
 
 	params.TimeParam, fieldErrors = utils.ParseArrivalTimeParam(query.Get("time"), fieldErrors)
 	if params.TimeParam != "" {
@@ -59,6 +56,8 @@ func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsS
 			params.Time = time.UnixMilli(ms)
 		}
 	}
+
+	params.IncludeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
 
 	return params, fieldErrors
 }
@@ -109,7 +108,6 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 
 	acc := newArrivalsAccumulator()
 	references := models.NewEmptyReferences()
-	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&agency))
 
 	result, err := api.arrivalsForStop(ctx, stopArrivalsInput{
 		StopCode:        stopCode,
@@ -122,16 +120,21 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		FrequencyAfter:  params.FrequencyAfter,
 	}, acc)
 	if err != nil {
-		if ctx.Err() != nil {
-			api.clientCanceledResponse(w, r, ctx.Err())
-		} else {
-			api.serverErrorResponse(w, r, err)
-		}
+		api.canceledOrServerErrorResponse(w, r, ctx, err)
 		return
 	}
 
 	// Sort after the arrivals are built so predicted times are already filled in.
 	sortArrivalsByBestTime(result.Arrivals)
+
+	// Entry situations stay separate from arrival-carried ones (location does
+	// the same). Java's entry list is the stop's own alerts plus alerts for
+	// routes serving it — not trip / route+stop / trip+stop refs from arrivals.
+	entrySituations := newSituationCollector()
+	if err := api.addRouteAlertsForStops(ctx, []string{stopCode}, entrySituations); err != nil {
+		api.canceledOrServerErrorResponse(w, r, ctx, err)
+		return
+	}
 
 	// Java looks up nearby stops whether or not the window has arrivals.
 	nearbyStopIDs, bareNearbyStopIDs, stopAgencies, err := getNearbyStopIDs(api, ctx, stop.Lat, stop.Lon, stopCode, stopAgencyID)
@@ -146,23 +149,21 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		acc.stopIDs[stopCode] = true
 	}
 
-	addNearbyStopRefs(acc, bareNearbyStopIDs)
+	if params.IncludeReferences {
+		addNearbyStopRefs(acc, bareNearbyStopIDs)
 
-	references, err = api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
-		fallbackAgencyID: stopAgencyID,
-		stopAgencies:     stopAgencies,
-		primaryAgency:    &agency,
-	}, acc)
-	if err != nil {
-		if ctx.Err() != nil {
-			api.clientCanceledResponse(w, r, ctx.Err())
-		} else {
-			api.serverErrorResponse(w, r, err)
+		references, err = api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
+			fallbackAgencyID: stopAgencyID,
+			stopAgencies:     stopAgencies,
+			primaryAgency:    &agency,
+		}, acc)
+		if err != nil {
+			api.canceledOrServerErrorResponse(w, r, ctx, err)
+			return
 		}
-		return
 	}
 
-	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, stopCode, stopAgencyID)
+	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID, params.IncludeReferences)
 	response := models.NewArrivalsAndDepartureResponse(result.Arrivals, *references, nearbyStopIDs, topLevelSituationIDs, stopID, api.Clock)
 	api.sendResponse(w, r, response)
 }
@@ -175,14 +176,22 @@ func addNearbyStopRefs(acc *arrivalsAccumulator, bareNearbyStopIDs []string) {
 	}
 }
 
-// addStopSituations records the stop's own and agency-wide alerts, adds every
-// collected situation to references, and returns their IDs for the entry.
-// The list covers every alert reachable from this stop, whether it was matched
-// through an arrival's trip or through the stop itself.
-func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, stopCode, stopAgencyID string) []string {
-	acc.situations.add(api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID), api.GtfsManager.FirstStaticAgencyID())
-	references.Situations = append(references.Situations, api.situationReferences(ctx, acc.situations.refs)...)
-	return situationIDsFromRefs(acc.situations.refs)
+// addStopSituations records the stop's own and agency-wide alerts onto
+// entrySituations, merges those with arrival-carried refs into
+// references.situations, and returns only the entry IDs (stop + serving-route).
+// Arrival situationIds still resolve because their refs stay in acc.situations.
+// When includeReferences is false it returns the entry IDs without touching
+// references, leaving the caller's empty references block intact.
+func (api *RestAPI) addStopSituations(ctx context.Context, references *models.ReferencesModel, acc *arrivalsAccumulator, entrySituations *situationCollector, stopCode, stopAgencyID string, includeReferences bool) []string {
+	entrySituations.add(api.GtfsManager.GetAlertsForStop(stopCode, stopAgencyID), api.GtfsManager.FirstStaticAgencyID())
+	if !includeReferences {
+		return situationIDsFromRefs(entrySituations.refs)
+	}
+	refSituations := newSituationCollector()
+	refSituations.addRefs(entrySituations.refs)
+	refSituations.addRefs(acc.situations.refs)
+	references.Situations = append(references.Situations, api.situationReferences(ctx, refSituations.refs)...)
+	return situationIDsFromRefs(entrySituations.refs)
 }
 
 // getNearbyStopIDs returns the combined IDs and bare IDs of the other stops within 100m,

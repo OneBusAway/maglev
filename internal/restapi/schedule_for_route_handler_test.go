@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/utils"
@@ -130,9 +131,9 @@ func TestScheduleForRouteHandlerDateParam(t *testing.T) {
 	})
 
 	t.Run("Epoch ms date parsed as Java OBA compatibility", func(t *testing.T) {
-		// date=0 → epoch start (1970-01-01 00:00:00 UTC) → before any RABA service → NoServiceThatDay
+		// date=0 → epoch start (1970-01-01) → before the route's planned span → ServiceDateOutOfRange
 		resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL(routeID, "0"))
-		assertScheduleErr(t, resp, model, 200, "NoServiceThatDay")
+		assertScheduleErr(t, resp, model, 200, "ServiceDateOutOfRange")
 	})
 
 	t.Run("Epoch ms for valid service date returns schedule", func(t *testing.T) {
@@ -349,9 +350,9 @@ func TestScheduleForRouteHandler_ServiceDateOutOfRange(t *testing.T) {
 	routeID := testdata.Route1.ID
 
 	t.Run("Future date beyond route service returns ServiceDateOutOfRange with partial body", func(t *testing.T) {
-		// 2099-01-01 is after all of the route's service; the route has no future
-		// service, so the reason is ServiceDateOutOfRange. Per the Implementation
-		// Decisions the body uses code 200 with an empty-schedule body.
+		// 2099-01-01 is after the route's planned service span, so the reason is
+		// ServiceDateOutOfRange. Per the Implementation Decisions the body uses
+		// code 200 with an empty-schedule body.
 		resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL(routeID, "2099-01-01"))
 		assertScheduleErr(t, resp, model, 200, "ServiceDateOutOfRange")
 
@@ -373,28 +374,40 @@ func TestScheduleForRouteHandler_ServiceDateOutOfRange(t *testing.T) {
 	})
 }
 
-func TestScheduleForRouteHandler_NoServiceThatDay(t *testing.T) {
+func TestScheduleForRouteHandler_EmptyScheduleReason(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 
+	// RABA route 25_151 services span 20240101–20251231 (issue #2190).
 	routeID := testdata.Route1.ID
 
-	t.Run("Early date before feed returns NoServiceThatDay with references", func(t *testing.T) {
-		// 1970-01-01 is before any RABA calendar data, but the route still has
-		// service on later dates, so the reason is NoServiceThatDay (body code 200).
-		resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL(routeID, "1970-01-01"))
+	tests := []struct {
+		name string
+		date string
+		want string
+	}{
+		{"day before span", "2023-12-31", "ServiceDateOutOfRange"},
+		{"day after span", "2026-01-01", "ServiceDateOutOfRange"},
+		{"early date before span", "1970-01-01", "ServiceDateOutOfRange"},
+		{"in-span Christmas removal", "2024-12-25", "NoServiceThatDay"},
+		{"in-span Sunday no weekday", "2025-06-15", "NoServiceThatDay"},
+	}
 
-		assertScheduleErr(t, resp, model, 200, "NoServiceThatDay")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL(routeID, tt.date))
+			assertScheduleErr(t, resp, model, 200, tt.want)
 
-		entry := model.Data.Entry
-		assert.NotEmpty(t, entry.RouteID, "routeId should be present in NoServiceThatDay")
-		assert.Empty(t, entry.ServiceIDs)
-		assert.Empty(t, entry.StopTripGroupings)
+			entry := model.Data.Entry
+			assert.NotEmpty(t, entry.RouteID)
+			assert.Empty(t, entry.ServiceIDs)
+			assert.Empty(t, entry.StopTripGroupings)
 
-		refs := model.Data.References
-		assert.NotEmpty(t, refs.Agencies, "references.agencies should be populated for NoServiceThatDay")
-		assert.NotEmpty(t, refs.Routes, "references.routes should be populated for NoServiceThatDay")
-	})
+			refs := model.Data.References
+			assert.NotEmpty(t, refs.Agencies)
+			assert.NotEmpty(t, refs.Routes)
+		})
+	}
 }
 
 func TestScheduleForRouteHandler_TripReferenceCombinedIDs(t *testing.T) {
@@ -540,6 +553,66 @@ func TestScheduleForRouteOrdersStopsAcrossTripVariants(t *testing.T) {
 		model.Data.Entry.StopTripGroupings[0].StopIDs)
 }
 
+func TestScheduleForRouteBoardingFollowsPickupAndDropOff(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"sfr,Schedule Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"sfr-route,sfr,SFR,Schedule Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20200101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"midnight,Midnight,37.7000,-122.4000\n" +
+			"no-pickup,No Pickup,37.7100,-122.4000\n" +
+			"no-dropoff,No Drop Off,37.7200,-122.4000\n" +
+			"arranged,Arranged,37.7300,-122.4000\n" +
+			"omitted,Omitted,37.7400,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"sfr-route,svc,t1,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n" +
+			"t1,00:00:00,00:00:00,midnight,1,0,0\n" +
+			"t1,01:00:00,01:00:00,no-pickup,2,1,0\n" +
+			"t1,02:00:00,02:00:00,no-dropoff,3,0,1\n" +
+			"t1,03:00:00,03:00:00,arranged,4,2,3\n" +
+			"t1,04:00:00,04:00:00,omitted,5,,\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(scheduleForRouteFixedClock), "schedule-route-boarding.zip", files)
+	resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL("sfr_sfr-route", "2025-06-12"))
+
+	assertScheduleOK(t, resp, model)
+	require.Len(t, model.Data.Entry.StopTripGroupings, 1)
+	require.Len(t, model.Data.Entry.StopTripGroupings[0].TripsWithStopTimes, 1)
+
+	byStop := map[string]models.RouteStopTime{}
+	for _, st := range model.Data.Entry.StopTripGroupings[0].TripsWithStopTimes[0].StopTimes {
+		byStop[st.StopID] = st
+	}
+
+	tests := []struct {
+		stopID     string
+		arrival    bool
+		departure  bool
+		arrivalSec time.Duration
+	}{
+		{stopID: "sfr_midnight", arrival: true, departure: true, arrivalSec: 0},
+		{stopID: "sfr_no-pickup", arrival: true, departure: false, arrivalSec: time.Hour},
+		{stopID: "sfr_no-dropoff", arrival: false, departure: true, arrivalSec: 2 * time.Hour},
+		{stopID: "sfr_arranged", arrival: true, departure: true, arrivalSec: 3 * time.Hour},
+		{stopID: "sfr_omitted", arrival: true, departure: true, arrivalSec: 4 * time.Hour},
+	}
+	for _, tc := range tests {
+		t.Run(tc.stopID, func(t *testing.T) {
+			st, ok := byStop[tc.stopID]
+			require.True(t, ok, "stop %s missing from schedule", tc.stopID)
+			assert.Equal(t, tc.arrival, st.ArrivalEnabled)
+			assert.Equal(t, tc.departure, st.DepartureEnabled)
+			assert.Equal(t, tc.arrivalSec, st.ArrivalTime.Duration)
+			assert.Equal(t, tc.arrivalSec, st.DepartureTime.Duration)
+		})
+	}
+}
+
 func TestScheduleForRouteKeepsStopsOfTripsWithoutDirection(t *testing.T) {
 	api := newScheduleForRouteAPI(t)
 
@@ -558,4 +631,22 @@ func TestScheduleForRouteKeepsStopsOfTripsWithoutDirection(t *testing.T) {
 	require.NotNil(t, noDirection, "expected a stop trip grouping for trips without a direction")
 	assert.Contains(t, noDirection, "25_1504")
 	assert.NotContains(t, direction0, "25_1504")
+}
+
+func TestScheduleForRouteTripReferencesLeaveRouteShortNameEmpty(t *testing.T) {
+	api := newScheduleForRouteAPI(t)
+
+	resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, scheduleForRouteURL("25_161", "2025-06-12"))
+
+	assertScheduleOK(t, resp, model)
+	require.NotEmpty(t, model.Data.References.Trips)
+
+	hasTripShortName := false
+	for _, trip := range model.Data.References.Trips {
+		assert.Equal(t, "", trip.RouteShortName, "trip %s should not copy trip_short_name into routeShortName", trip.ID)
+		if trip.TripShortName != "" {
+			hasTripShortName = true
+		}
+	}
+	assert.True(t, hasTripShortName, "expected RABA route 161 trips to have tripShortName set")
 }
