@@ -1065,13 +1065,22 @@ func TestTripForVehicleHandler_ActiveTripPreservedWhenRouteMissing(t *testing.T)
 	t.Cleanup(api.Shutdown)
 	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
-	trip := mustGetTrip(t, api)
-	const vehicleRawID = "missing-route-v1"
-	const missingRouteID = "missing-route"
+	const (
+		stubTripID     = "missing-route-trip-1"
+		missingRouteID = "missing-route"
+		vehicleRawID   = "missing-route-v1"
+	)
+
+	insertStubTrip(t, api, stubTripID, missingRouteID)
+	t.Cleanup(func() {
+		_, _ = api.GtfsManager.GtfsDB.DB.ExecContext(
+			context.Background(), `DELETE FROM trips WHERE id = ?`, stubTripID,
+		)
+	})
 
 	api.GtfsManager.MockSetAgencyVehicles("_test", testdata.Raba.ID, []gtfs.Vehicle{{
 		ID:   &gtfs.VehicleID{ID: vehicleRawID},
-		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: trip.ID, RouteID: missingRouteID}},
+		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: stubTripID, RouteID: missingRouteID}},
 	}})
 
 	params := url.Values{
@@ -1084,13 +1093,19 @@ func TestTripForVehicleHandler_ActiveTripPreservedWhenRouteMissing(t *testing.T)
 		tripForVehicleURL(utils.FormCombinedID(testdata.Raba.ID, vehicleRawID), params))
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	wantTripID := utils.FormCombinedID(testdata.Raba.ID, trip.ID)
+	wantTripID := utils.FormCombinedID(testdata.Raba.ID, stubTripID)
+	wantRouteID := utils.FormCombinedID(testdata.Raba.ID, missingRouteID)
+
 	require.NotNil(t, model.Data.Entry.Status)
 	assert.Equal(t, wantTripID, model.Data.Entry.Status.ActiveTripID)
 
-	var tripIDs []string
+	var found *models.Trip
 	for _, tr := range model.Data.References.Trips {
-		tripIDs = append(tripIDs, tr.ID)
+		if tr.ID == wantTripID {
+			found = &tr
+			break
+		}
 	}
-	assert.Contains(t, tripIDs, wantTripID)
+	require.NotNil(t, found, "expected active trip reference even when route is missing")
+	assert.Equal(t, wantRouteID, found.RouteID)
 }
