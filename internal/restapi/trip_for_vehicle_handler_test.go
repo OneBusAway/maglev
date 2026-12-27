@@ -1020,3 +1020,42 @@ func TestTripForVehicleHandler_SharedVehicleAcrossAgencies(t *testing.T) {
 	resp3, _ := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(utils.FormCombinedID(agency3, vehicleID)))
 	assert.Equal(t, http.StatusNotFound, resp3.StatusCode)
 }
+
+func TestTripForVehicleHandler_ActiveTripReferenceInBlock(t *testing.T) {
+	queryTime := time.Date(2025, 6, 12, 9, 50, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "block-seq-vehicle.zip", blockSequenceFiles())
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	const vehicleRawID = "block-v1"
+	api.GtfsManager.MockSetAgencyVehicles("_test", tripsForRouteAgencyID, []gtfs.Vehicle{{
+		ID:        &gtfs.VehicleID{ID: vehicleRawID},
+		Trip:      &gtfs.Trip{ID: gtfs.TripID{ID: "tfr-trip-1", RouteID: tripsForRouteRouteID}},
+		Timestamp: &queryTime,
+	}})
+
+	params := url.Values{
+		"time":            {fmt.Sprintf("%d", queryTime.UnixMilli())},
+		"serviceDate":     {"2025-06-12"},
+		"includeTrip":     {"false"},
+		"includeStatus":   {"true"},
+		"includeSchedule": {"false"},
+	}
+
+	resp, model := callAPIHandler[TripDetailsResponse](t, api,
+		tripForVehicleURL(utils.FormCombinedID(tripsForRouteAgencyID, vehicleRawID), params))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	activeTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-2")
+	nominalTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-1")
+
+	require.NotNil(t, model.Data.Entry.Status)
+	assert.Equal(t, activeTripID, model.Data.Entry.Status.ActiveTripID)
+
+	var tripIDs []string
+	for _, tr := range model.Data.References.Trips {
+		tripIDs = append(tripIDs, tr.ID)
+	}
+	assert.Contains(t, tripIDs, activeTripID)
+	assert.NotContains(t, tripIDs, nominalTripID)
+}
