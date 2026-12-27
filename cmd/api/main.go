@@ -52,6 +52,7 @@ func main() {
 	var envFlag string
 	var configFile string
 	var staticRefreshInterval string
+	var queueTimeoutFlag string
 	var dumpConfig bool
 
 	// CLI-only realtime feed fields (assembled into RTFeeds slice below)
@@ -72,6 +73,9 @@ func main() {
 	flag.StringVar(&exemptApiKeysFlag, "exempt-api-keys", "org.onebusaway.iphone", "Comma separated list of API keys exempt from rate limiting")
 	flag.StringVar(&protectedApiKeysFlag, "protected-api-keys", "", "Comma separated API keys for protected endpoints (default: GTFS_PROTECTED_API_KEYS, or a test key in development and test)")
 	flag.IntVar(&cfg.RateLimit, "rate-limit", 100, "Requests per second across the entire service (global shared bucket; exempt keys bypass it)")
+	flag.IntVar(&cfg.MaxInFlight, "max-in-flight", 0, "Maximum API requests executing concurrently; 0 disables admission control")
+	flag.IntVar(&cfg.MaxQueuedRequests, "max-queued-requests", 0, "Maximum API requests waiting for an in-flight slot before returning 503 (default 2x max-in-flight when admission control is enabled)")
+	flag.StringVar(&queueTimeoutFlag, "queue-timeout", appconf.DefaultAdmissionQueueTimeout.String(), "Maximum time a queued API request waits for an in-flight slot")
 	flag.StringVar(&gtfsCfg.GtfsURL, "gtfs-url", "https://www.soundtransit.org/GTFS-rail/40_gtfs.zip", "URL for a static GTFS zip file")
 	flag.StringVar(&staticRefreshInterval, "gtfs-static-refresh-interval", "", "Interval between remote static GTFS refreshes (minimum 1m, default 24h)")
 	flag.StringVar(&gtfsCfg.StaticAuthHeaderKey, "gtfs-static-auth-header-name", "", "Optional header name for static GTFS feed auth")
@@ -127,6 +131,8 @@ func main() {
 	} else {
 		// Use command-line flags for configuration
 
+		applyCLIAdmissionDefaults(&cfg)
+
 		// Pack the CLI flags into a temporary JSONConfig struct
 		// This allows us to run the exact same robust validation logic as the JSON path!
 		cliConfig := appconf.JSONConfig{
@@ -138,10 +144,13 @@ func main() {
 			ExemptApiKeys: ParseAPIKeys(exemptApiKeysFlag),
 			// Logging has no flags, and protected keys may come from the
 			// environment, so set them here before validation.
-			ProtectedApiKeys: cliProtectedAPIKeys(protectedApiKeysFlag, envFlag),
-			LogLevel:         "info",
-			LogFormat:        "text",
-			RateLimit:        cfg.RateLimit,
+			ProtectedApiKeys:  cliProtectedAPIKeys(protectedApiKeysFlag, envFlag),
+			LogLevel:          "info",
+			LogFormat:         "text",
+			RateLimit:         cfg.RateLimit,
+			MaxInFlight:       cfg.MaxInFlight,
+			MaxQueuedRequests: cfg.MaxQueuedRequests,
+			QueueTimeout:      queueTimeoutFlag,
 			GtfsStaticFeeds: []appconf.GtfsStaticFeed{{
 				URL:             gtfsCfg.GtfsURL,
 				AuthHeaderName:  gtfsCfg.StaticAuthHeaderKey,

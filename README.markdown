@@ -75,6 +75,9 @@ Run the server with command-line flags:
 | `-exempt-api-keys` | string | `"org.onebusaway.iphone"` | Comma-separated API keys exempt from rate limiting |
 | `-protected-api-keys` | string | `""` | Comma-separated protected API keys (defaults to `GTFS_PROTECTED_API_KEYS`, or `"protected-test-key"` in `development`/`test`; required in `production`) |
 | `-rate-limit` | int | `100` | Requests per second across the entire service (global shared bucket; exempt keys bypass it) |
+| `-max-in-flight` | int | `0` | Maximum API requests executing concurrently; `0` disables admission control |
+| `-max-queued-requests` | int | `0` | Maximum API requests waiting for an in-flight slot before returning 503 (defaults to twice `-max-in-flight` when admission control is enabled) |
+| `-queue-timeout` | string | `"50ms"` | Maximum wait for a queued API request before returning 503 with `Retry-After` |
 | `-gtfs-url` | string | (Sound Transit) | URL or local path for a static GTFS zip file (`https://www.soundtransit.org/GTFS-rail/40_gtfs.zip`) |
 | `-gtfs-static-auth-header-name` | string | `""` | Optional HTTP header name for static GTFS feed auth |
 | `-gtfs-static-auth-header-value` | string | `""` | Optional HTTP header value for static GTFS feed auth |
@@ -194,6 +197,9 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 | `log-level`          | string  | "info"          | Log level (debug, info, warn, error)        |
 | `log-format`         | string  | "text"          | Log format (text, json)                     |
 | `rate-limit`         | integer | 100             | Requests per second across the whole service (shared bucket; exempt keys bypass it) |
+| `max-in-flight`      | integer | 0               | Maximum API requests executing concurrently. Requests beyond this wait in a bounded queue and then shed with HTTP 503 and `Retry-After`. `0` disables admission control. |
+| `max-queued-requests`| integer | 2x `max-in-flight` | Maximum API requests waiting for an in-flight slot when admission control is enabled. Requests beyond this limit shed immediately with HTTP 503. Defaults to twice `max-in-flight` in a config file. |
+| `queue-timeout`      | duration string | `50ms` | Maximum time a queued API request waits for an in-flight slot before returning HTTP 503 with `Retry-After`. |
 | `gtfs-static-feeds`  | array   | (Sound Transit) | Static GTFS feeds, in load order (only the first is imported for now) |
 | `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
 | `gtfs-static-refresh-interval` | duration string | `24h` | Time between remote static feed refreshes. Use a duration of at least one minute, such as `6h` in JSON or pass `-gtfs-static-refresh-interval 6h` on the command line. Local feeds load at startup. |

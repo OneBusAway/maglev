@@ -33,6 +33,24 @@ func parseStaticRefreshInterval(value string) (time.Duration, error) {
 	return interval, nil
 }
 
+// DefaultAdmissionQueueTimeout mirrors internal/restapi's default without
+// importing the REST package from configuration.
+const DefaultAdmissionQueueTimeout = 50 * time.Millisecond
+
+func parseAdmissionQueueTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+	timeout, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("queue-timeout must be a duration such as 50ms, got %q", value)
+	}
+	if timeout <= 0 {
+		return 0, fmt.Errorf("queue-timeout must be positive, got %q", value)
+	}
+	return timeout, nil
+}
+
 // GtfsStaticFeed represents one static GTFS feed configuration
 type GtfsStaticFeed struct {
 	ID               string            `json:"id,omitempty"`
@@ -301,14 +319,17 @@ func (feed GtfsRtFeed) validate() error {
 
 // JSONConfig represents the JSON configuration file structure
 type JSONConfig struct {
-	Role             string   `json:"role"`
-	Port             int      `json:"port"`
-	Host             string   `json:"host"`
-	Env              string   `json:"env"`
-	ApiKeys          []string `json:"api-keys"`
-	ProtectedApiKeys []string `json:"protected-api-keys"`
-	ExemptApiKeys    []string `json:"exempt-api-keys"`
-	RateLimit        int      `json:"rate-limit"`
+	Role              string   `json:"role"`
+	Port              int      `json:"port"`
+	Host              string   `json:"host"`
+	Env               string   `json:"env"`
+	ApiKeys           []string `json:"api-keys"`
+	ProtectedApiKeys  []string `json:"protected-api-keys"`
+	ExemptApiKeys     []string `json:"exempt-api-keys"`
+	RateLimit         int      `json:"rate-limit"`
+	MaxInFlight       int      `json:"max-in-flight,omitempty"`
+	MaxQueuedRequests int      `json:"max-queued-requests,omitempty"`
+	QueueTimeout      string   `json:"queue-timeout,omitempty"`
 	// GtfsStaticFeed is the legacy single-feed key. It is a pointer so an
 	// absent key can be told apart from an empty one.
 	GtfsStaticFeed *GtfsStaticFeed `json:"gtfs-static-feed"`
@@ -419,6 +440,7 @@ func (j *JSONConfig) setDefaults() {
 	if j.RateLimit == 0 {
 		j.RateLimit = 100
 	}
+	j.setAdmissionDefaults()
 	j.setStaticFeedDefaults()
 	if len(j.GtfsRtFeeds) == 0 {
 		j.GtfsRtFeeds = []GtfsRtFeed{
@@ -436,6 +458,19 @@ func (j *JSONConfig) setDefaults() {
 	}
 	if j.LogFormat == "" {
 		j.LogFormat = "text"
+	}
+}
+
+// setAdmissionDefaults applies queue defaults when admission control is enabled.
+func (j *JSONConfig) setAdmissionDefaults() {
+	if j.MaxInFlight <= 0 {
+		return
+	}
+	if j.MaxQueuedRequests == 0 {
+		j.MaxQueuedRequests = j.MaxInFlight * 2
+	}
+	if j.QueueTimeout == "" {
+		j.QueueTimeout = DefaultAdmissionQueueTimeout.String()
 	}
 }
 
@@ -478,6 +513,16 @@ func (j *JSONConfig) Validate() error {
 
 	if j.RateLimit < 1 {
 		return fmt.Errorf("rate-limit must be at least 1, got %d", j.RateLimit)
+	}
+
+	if j.MaxInFlight < 0 {
+		return fmt.Errorf("max-in-flight must not be negative, got %d", j.MaxInFlight)
+	}
+	if j.MaxQueuedRequests < 0 {
+		return fmt.Errorf("max-queued-requests must not be negative, got %d", j.MaxQueuedRequests)
+	}
+	if _, err := parseAdmissionQueueTimeout(j.QueueTimeout); err != nil {
+		return err
 	}
 
 	if len(j.ApiKeys) == 0 {
@@ -686,19 +731,23 @@ func validatePath(path, fieldName string) error {
 
 // ToAppConfig converts JSONConfig to appconf.Config
 func (j *JSONConfig) ToAppConfig() Config {
+	queueTimeout, _ := parseAdmissionQueueTimeout(j.QueueTimeout)
 	return Config{
-		Role:             j.Role,
-		Port:             j.Port,
-		Host:             j.Host,
-		Env:              EnvFlagToEnvironment(j.Env),
-		ApiKeys:          j.ApiKeys,
-		ProtectedApiKeys: j.ProtectedApiKeys,
-		ExemptApiKeys:    j.ExemptApiKeys,
-		RateLimit:        j.RateLimit,
-		LogLevel:         j.LogLevel,
-		LogFormat:        j.LogFormat,
-		TLSCertPath:      j.TLSCertPath,
-		TLSKeyPath:       j.TLSKeyPath,
+		Role:              j.Role,
+		Port:              j.Port,
+		Host:              j.Host,
+		Env:               EnvFlagToEnvironment(j.Env),
+		ApiKeys:           j.ApiKeys,
+		ProtectedApiKeys:  j.ProtectedApiKeys,
+		ExemptApiKeys:     j.ExemptApiKeys,
+		RateLimit:         j.RateLimit,
+		MaxInFlight:       j.MaxInFlight,
+		MaxQueuedRequests: j.MaxQueuedRequests,
+		QueueTimeout:      queueTimeout,
+		LogLevel:          j.LogLevel,
+		LogFormat:         j.LogFormat,
+		TLSCertPath:       j.TLSCertPath,
+		TLSKeyPath:        j.TLSKeyPath,
 	}
 }
 

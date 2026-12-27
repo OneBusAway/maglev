@@ -78,6 +78,23 @@
       "default": 100,
       "minimum": 1
     },
+    "max-in-flight": {
+      "type": "integer",
+      "description": "Maximum API requests executing concurrently. Requests beyond this wait in a bounded queue and then shed with HTTP 503 and Retry-After. 0 disables admission control.",
+      "default": 0,
+      "minimum": 0
+    },
+    "max-queued-requests": {
+      "type": "integer",
+      "description": "Maximum API requests waiting for an in-flight slot when max-in-flight is enabled. Requests arriving beyond this limit shed immediately with HTTP 503. Defaults to twice max-in-flight in a config file.",
+      "default": 0,
+      "minimum": 0
+    },
+    "queue-timeout": {
+      "type": "string",
+      "description": "Maximum time a queued API request waits for an in-flight slot before returning HTTP 503 with Retry-After. Defaults to 50ms when max-in-flight is enabled.",
+      "default": "50ms"
+    },
     "gtfs-static-refresh-interval": {
       "type": "string",
       "description": "Interval between remote static GTFS refreshes as a Go duration of at least one minute, such as 6h. Empty uses the default.",

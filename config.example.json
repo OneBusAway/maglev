@@ -13,6 +13,7 @@
     "org.onebusaway.iphone"
   ],
   "rate-limit": 100,
+  "max-in-flight": 0,
   "log-level": "info",
   "log-format": "text",
   "gtfs-static-feeds": [

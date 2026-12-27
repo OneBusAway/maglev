@@ -134,6 +134,14 @@ func flagVisited(names ...string) bool {
 	return visited
 }
 
+// applyCLIAdmissionDefaults gives an enabled CLI request the same queue
+// default as a JSON config unless it explicitly sets the queue size.
+func applyCLIAdmissionDefaults(cfg *appconf.Config) {
+	if cfg.MaxInFlight > 0 && !flagVisited("max-queued-requests") {
+		cfg.MaxQueuedRequests = cfg.MaxInFlight * 2
+	}
+}
+
 // apiKeysFlagExplicit reports whether -api-keys was set on the command line.
 // The flag defaults to "test", so callers must use flag.Visit (not a non-empty
 // value check) to distinguish an explicit set from the default.
@@ -271,8 +279,12 @@ func CreateServer(coreApp *app.Application, cfg appconf.Config, logger *slog.Log
 	// Add freshness middleware
 	freshnessHandler := api.FreshnessMiddleware(compressedMux)
 
-	// Wrap with security middleware
-	secureHandler := api.WithSecurityHeaders(freshnessHandler)
+	// Admission control wraps the API handlers but sits inside security
+	// headers, the global logging/metrics middleware, and recovery, so shed
+	// requests are still observed and carry normal response headers without
+	// reaching routing or database work.
+	admission := restapi.NewAdmissionControl(cfg.MaxInFlight, cfg.MaxQueuedRequests, cfg.QueueTimeout, coreApp.Clock)
+	secureHandler := api.WithSecurityHeaders(restapi.WithAdmissionControl(admission, freshnessHandler))
 
 	srv := &http.Server{
 		Addr:           net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
@@ -398,7 +410,12 @@ func dumpConfigJSON(cfg appconf.Config, gtfsCfg gtfs.Config) {
 		"exempt-api-keys":    fmt.Sprintf("%s (%d keys)", appconf.RedactedValue, len(cfg.ExemptApiKeys)),
 		"protected-api-keys": fmt.Sprintf("%s (%d keys)", appconf.RedactedValue, len(cfg.ProtectedApiKeys)),
 		"rate-limit":         cfg.RateLimit,
+		"max-in-flight":      cfg.MaxInFlight,
 		"data-path":          gtfsCfg.GTFSDataPath,
+	}
+	if cfg.MaxInFlight > 0 {
+		jsonConfig["max-queued-requests"] = cfg.MaxQueuedRequests
+		jsonConfig["queue-timeout"] = cfg.QueueTimeout.String()
 	}
 
 	refreshInterval := gtfsCfg.StaticRefreshInterval
