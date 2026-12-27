@@ -15,20 +15,18 @@ handler used to do everything: read the request, look up the trip, choose the
 service day, find the bus, work out how late it is, collect references and write
 the response.
 
-Now the handler only deals with HTTP. It reads the request, asks one question,
-and sends the answer:
+Now the handler only says which functions to use:
 
 ```go
-request, includeReferences, ok := api.parseTripDetails(w, r)
-// ...
-description, err := api.trips().Describe(r.Context(), request)
-// ...
-api.sendEntry(w, r, description.Entry, description.Mentions, includeReferences)
+func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
+	respondWithReferences(api, w, r, api.parseTripDetails, api.trips().Describe, api.entryResponse)
+}
 ```
 
-`api.trips()` makes a new `Trips` for the request, so the handler doesn't need to know
-what one is made from. The rest moved into packages that know nothing about HTTP. Clients should see no
-difference: see [How it was checked](#how-it-was-checked).
+`respondWithReferences` is the pattern that these endpoints share: read the request, ask
+one question, build the references, send the response. `api.trips()` makes a new `Trips`
+for the request. The rest moved into packages that know nothing about HTTP. Clients
+should see no difference: see [How it was checked](#how-it-was-checked).
 
 ## The parts
 
@@ -37,7 +35,7 @@ An arrow means "uses".
 ```mermaid
 flowchart TB
     handler["tripDetailsHandler"]
-    send["sendEntry"]
+    respond["respondWithReferences"]
     trips["tripstatus.Trips"]
     trip["tripstatus.Trip"]
     run["tripstatus.Run"]
@@ -47,9 +45,9 @@ flowchart TB
     shapes["shapematch.Shape"]
     data["gtfs.Manager and gtfsdb"]
 
-    handler --> trips
-    handler --> send
-    send --> refs
+    handler --> respond
+    respond --> trips
+    respond --> refs
     trips --> trip
     trips --> run
     trips --> mentions
@@ -84,31 +82,34 @@ packages; a lowercase name is private to its package.
 
 ```mermaid
 sequenceDiagram
-    participant H as Handler
+    participant H as respondWithReferences
+    participant P as parseTripDetails
     participant S as Trips
-    participant E as sendEntry
     participant R as reference.Builder
 
-    H->>S: Describe(request)
-    S-->>H: Description: entry and mentions
-    H->>E: entry and mentions
-    E->>R: Build(mentions)
-    R-->>E: references
-    E-->>H: response sent
+    H->>P: request
+    P-->>H: question
+    H->>S: Describe(question)
+    S-->>H: entry and mentions
+    H->>R: Build(mentions)
+    R-->>H: references
+    H->>H: send the response
 ```
 
-1. The handler checks the parameters. A bad one is a 400, and nothing else runs.
-2. It asks `Trips` to describe the trip. `Trips` looks up the agency's time zone, reads
-   the client's times in it, works out the service day, and finds the trip and its
-   run. The answer is a finished entry, with a list of everything that the entry mentions.
-3. An error becomes a 404 or a 500.
-4. Otherwise the handler passes the answer to `sendEntry`. If the client wants
-   references, that builds them from the mentions. Then it sends the response.
+1. `parseTripDetails` checks the parameters. A bad one is a 400, and nothing else runs.
+2. `Trips` describes the trip. It looks up the agency's time zone, reads the client's
+   times in it, works out the service day, and finds the trip and its run. The answer is
+   a finished entry, with a list of everything that the entry mentions. If there is no
+   answer, the response is a 404 or a 500.
+3. If the client wants references, they are built from the mentions.
+4. `entryResponse` puts the entry and references in the response, and it is sent.
 
 **Why references are built last, and not by the trip.** They belong to the whole
 response. A list of trips has one `references` section, and its trips share stops and
-routes, so each trip only says what it mentions. `sendEntry` isn't specific to trips:
-any endpoint that returns an entry and its mentions can use it.
+routes, so each trip only says what it mentions.
+
+**`respondWithReferences` has no options.** An endpoint that doesn't fit calls the steps
+itself: `buildReferences`, then `sendResponse`.
 
 ## Rules
 
@@ -137,13 +138,14 @@ New code, written by hand. This is the part to read:
 | --- | --- |
 | [`restapi/trip_details_handler.go`](../../internal/restapi/trip_details_handler.go) | `tripDetailsHandler` and `parseTripDetails` |
 | [`restapi/errors.go`](../../internal/restapi/errors.go) | `lookupErrorResponse`: "not found" becomes a 404, and anything else goes to the existing server-error response |
-| [`restapi/entry_response.go`](../../internal/restapi/entry_response.go) | `sendEntry`: builds the references and sends the response |
+| [`restapi/respond.go`](../../internal/restapi/respond.go) | `respondWithReferences`, and the steps it is made from: `buildReferences` and `entryResponse` |
 | [`restapi/rest_api.go`](../../internal/restapi/rest_api.go) | `trips`: makes a `Trips` for one request |
 | [`tripstatus/tripstatus.go`](../../internal/tripstatus/tripstatus.go) | `Trips` and `Trips.Find` |
 | [`tripstatus/describe.go`](../../internal/tripstatus/describe.go) | `Trips.Describe` and `Description` |
 | [`tripstatus/trip.go`](../../internal/tripstatus/trip.go) | `Trip` |
 | [`tripstatus/run.go`](../../internal/tripstatus/run.go) | `Run` |
 | [`tripstatus/static_feed.go`](../../internal/tripstatus/static_feed.go) | The reads of the static feed that the other types make through `timetable` |
+| [`reference/described.go`](../../internal/reference/described.go) | `reference.Described`: an answer and what it mentions, kept together |
 | [`reference/mentions.go`](../../internal/reference/mentions.go), [`build.go`](../../internal/reference/build.go) | `reference.Mentions` and `reference.Builder.Build` |
 | [`situation/alerts.go`](../../internal/situation/alerts.go) | `situation.Alerts` |
 | [`shapematch/shape.go`](../../internal/shapematch/shape.go) | `Shape` |
@@ -234,6 +236,9 @@ rare cases, so each needs a commit of its own and a test that fails without it:
   live vehicles and trip updates added. Every response and query count was identical.
 - **Before and after building the current design:** the same 1,600 requests, after each
   step. Every response was identical, none made more queries, and 214 made fewer.
+- **Before and after `respondWithReferences`:** 1,828 requests, including bad parameters,
+  unknown trips and `includeReferences=false`. Every response, status code and query
+  count was identical.
 - **`restapi` tests:** six fail because of open questions about
   [how references are built](references.md#still-to-decide). Two more,
   `TestTripDetailsQueryBudget/long_block` and
@@ -257,7 +262,7 @@ and [what a closer look changed](https://github.com/chughes87/maglev/blob/archit
 
 Needed by later endpoints, and not part of this one:
 
-- `sendList`, which is `sendEntry` for a list.
+- `listResponse`, which is `entryResponse` for a list.
 - On `Trips`: `DescribeVehicle`, `DescribeRoute` and `DescribeLocation`.
 - On `Run`: `AtStop`, `Canceled` and `VehicleID`, which arrivals need.
 - Sharing one `Run` between the trips of a block, so a list works each bus out once.

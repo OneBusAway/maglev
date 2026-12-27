@@ -37,10 +37,11 @@ that answer each part of the question.
 ### `Describe(ctx, request)`
 
 This is the method for handlers. It finds the trip and its run, and returns a
-`Description`, which holds two things that are only correct together:
+`Description` (a [`reference.Described`](references.md#described)). It holds two things
+that are only correct together:
 
-- **`Entry`:** the trip's ID, service date, alerts and frequency always, and its
-  schedule and status if wanted.
+- **`Body`:** the entry. It always has the trip's ID, service date, alerts and
+  frequency, and it has the schedule and status if wanted.
 - **`Mentions`:** a [`reference.Mentions`](references.md#mentions) holding
   its stops, trips, agency and alerts. It covers only the parts that are in the entry,
   so the references can't disagree with it.

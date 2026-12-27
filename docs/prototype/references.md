@@ -45,6 +45,12 @@ from [`situation.Alerts`](situation-alerts.md).
 Adds everything in another `Mentions`. A list needs this, because each entry
 has mentions of its own but the response has one `references` section.
 
+## `Described`
+
+An answer (`Body`) with its `Mentions`. The mentions cover just what is in the body, so
+the two are only correct together. `Described[T]` works for any kind of body: a single
+trip now, and a list later.
+
 ## `Builder`
 
 There is one for the whole server. It remembers nothing between calls, so many
