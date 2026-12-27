@@ -15,12 +15,8 @@ type Parts struct {
 	Trip             bool // the trip itself, in the mentions
 }
 
-// Description is what the API says about one trip. The mentions cover just what is
-// in the entry, so the two are only correct together.
-type Description struct {
-	Entry    *models.TripDetails
-	Mentions *reference.Mentions
-}
+// Description is what the API says about one trip.
+type Description = reference.Described[*models.TripDetails]
 
 // Describe finds a trip and its run, and returns everything the API says about
 // them. This is the method for handlers. The error is ErrNotFound if there is
@@ -32,7 +28,7 @@ func (ts *Trips) Describe(ctx context.Context, r Request) (*Description, error) 
 		return nil, err
 	}
 	d := &Description{
-		Entry: &models.TripDetails{
+		Body: &models.TripDetails{
 			TripID:       trip.PublishedID(),
 			ServiceDate:  models.NewModelTime(trip.ServiceStart()),
 			SituationIDs: trip.Alerts().IDs(),
@@ -44,14 +40,14 @@ func (ts *Trips) Describe(ctx context.Context, r Request) (*Description, error) 
 	if r.Parts.Trip {
 		d.Mentions.AddTrip(trip.ID())
 	}
-	if d.Entry.Frequency, err = trip.Frequency(ctx); err != nil {
+	if d.Body.Frequency, err = trip.Frequency(ctx); err != nil {
 		return nil, err
 	}
 	if r.Parts.Schedule {
-		d.addSchedule(ctx, trip)
+		addSchedule(ctx, d, trip)
 	}
 	if r.Parts.Status {
-		if err := d.addStatus(ctx, trip, run); err != nil {
+		if err := addStatus(ctx, d, trip, run); err != nil {
 			return nil, err
 		}
 	}
@@ -60,19 +56,19 @@ func (ts *Trips) Describe(ctx context.Context, r Request) (*Description, error) 
 
 // addSchedule leaves out a schedule that can't be built, where addStatus fails.
 // That is how the trip-details endpoint has always behaved.
-func (d *Description) addSchedule(ctx context.Context, trip *Trip) {
+func addSchedule(ctx context.Context, d *Description, trip *Trip) {
 	schedule, mentions, err := trip.Schedule(ctx)
 	if err != nil {
 		logging.ForComponent(ctx, "tripstatus").Warn("leaving out schedule", "tripID", trip.ID(), "error", err)
 		return
 	}
-	d.Entry.Schedule = schedule
+	d.Body.Schedule = schedule
 	d.Mentions.Merge(mentions)
 }
 
 // addStatus leaves out the status of a trip that isn't running: nothing is tracking
 // it, and the timetable doesn't have it running now.
-func (d *Description) addStatus(ctx context.Context, trip *Trip, run *Run) error {
+func addStatus(ctx context.Context, d *Description, trip *Trip, run *Run) error {
 	status, mentions, err := run.StatusFor(ctx, trip)
 	if err != nil {
 		return err
@@ -82,7 +78,7 @@ func (d *Description) addStatus(ctx context.Context, trip *Trip, run *Run) error
 			return err
 		}
 	}
-	d.Entry.Status = status
+	d.Body.Status = status
 	d.Mentions.Merge(mentions)
 	return nil
 }

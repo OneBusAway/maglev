@@ -176,24 +176,15 @@ func (api *RestAPI) parseTripParams(r *http.Request, defaults TripParamDefaults,
 // tripDetailsHandler returns extended information for a trip, including its schedule,
 // real-time status, and optionally the full stop time sequence.
 func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
-	request, includeReferences, ok := api.parseTripDetails(w, r)
-	if !ok {
-		return
-	}
-	description, err := api.trips().Describe(r.Context(), request)
-	if err != nil {
-		api.lookupErrorResponse(w, r, err)
-		return
-	}
-	api.sendEntry(w, r, description.Entry, description.Mentions, includeReferences)
+	respondWithReferences(api, w, r, api.parseTripDetails, api.trips().Describe, api.entryResponse)
 }
 
 // parseTripDetails reads the request, or sends the error response and reports
 // false.
-func (api *RestAPI) parseTripDetails(w http.ResponseWriter, r *http.Request) (request tripstatus.Request, includeReferences, ok bool) {
+func (api *RestAPI) parseTripDetails(w http.ResponseWriter, r *http.Request) (request tripstatus.Request, ok bool) {
 	agencyID, tripID, ok := api.extractAndValidateAgencyCodeID(w, r)
 	if !ok {
-		return request, false, false
+		return request, false
 	}
 	params := r.URL.Query()
 	request = tripstatus.Request{AgencyID: agencyID, TripID: tripID, VehicleID: params.Get("vehicleId")}
@@ -208,12 +199,12 @@ func (api *RestAPI) parseTripDetails(w http.ResponseWriter, r *http.Request) (re
 	request.Parts.Trip, fieldErrors = utils.ParseBoolParam(params, "includeTrip", true, fieldErrors)
 	request.Parts.Schedule, fieldErrors = utils.ParseBoolParam(params, "includeSchedule", true, fieldErrors)
 	request.Parts.Status, fieldErrors = utils.ParseBoolParam(params, "includeStatus", true, fieldErrors)
-	includeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
+	_, fieldErrors = ShouldIncludeReferences(r, fieldErrors) // buildReferences reads the value
 	if len(fieldErrors) > 0 {
 		api.validationErrorResponse(w, r, fieldErrors)
-		return request, false, false
+		return request, false
 	}
-	return request, includeReferences, true
+	return request, true
 }
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.

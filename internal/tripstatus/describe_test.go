@@ -46,7 +46,7 @@ func TestDescribeMentionsWhatTheEntryNamesWhenAgencyIDHasUnderscore(t *testing.T
 		AgencyID: "my_agency", TripID: "t2", Parts: Parts{Status: true, Schedule: true},
 	})
 	require.NoError(t, err)
-	entry := description.Entry
+	entry := description.Body
 	require.NotNil(t, entry.Status)
 	require.NotNil(t, entry.Schedule)
 	assert.Equal(t, "my_agency_t2", entry.Status.ActiveTripID)
