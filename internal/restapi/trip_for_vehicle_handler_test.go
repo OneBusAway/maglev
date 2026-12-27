@@ -1059,3 +1059,38 @@ func TestTripForVehicleHandler_ActiveTripReferenceInBlock(t *testing.T) {
 	assert.Contains(t, tripIDs, activeTripID)
 	assert.NotContains(t, tripIDs, nominalTripID)
 }
+
+func TestTripForVehicleHandler_ActiveTripPreservedWhenRouteMissing(t *testing.T) {
+	api := createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	trip := mustGetTrip(t, api)
+	const vehicleRawID = "missing-route-v1"
+	const missingRouteID = "missing-route"
+
+	api.GtfsManager.MockSetAgencyVehicles("_test", testdata.Raba.ID, []gtfs.Vehicle{{
+		ID:   &gtfs.VehicleID{ID: vehicleRawID},
+		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: trip.ID, RouteID: missingRouteID}},
+	}})
+
+	params := url.Values{
+		"includeTrip":     {"false"},
+		"includeStatus":   {"true"},
+		"includeSchedule": {"false"},
+	}
+
+	resp, model := callAPIHandler[TripDetailsResponse](t, api,
+		tripForVehicleURL(utils.FormCombinedID(testdata.Raba.ID, vehicleRawID), params))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	wantTripID := utils.FormCombinedID(testdata.Raba.ID, trip.ID)
+	require.NotNil(t, model.Data.Entry.Status)
+	assert.Equal(t, wantTripID, model.Data.Entry.Status.ActiveTripID)
+
+	var tripIDs []string
+	for _, tr := range model.Data.References.Trips {
+		tripIDs = append(tripIDs, tr.ID)
+	}
+	assert.Contains(t, tripIDs, wantTripID)
+}

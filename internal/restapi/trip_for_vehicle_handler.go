@@ -174,8 +174,8 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 // buildTripForVehicleReferences dereferences the IDs the entry exposes: the
 // agency, the stops named by the status and schedule blocks, the routes serving
-// those stops, and — when includeTrip is set or a status block was built — the
-// scheduled trip record.
+// those stops, the active trip from status when present, and — when
+// includeTrip is set — the nominal trip record.
 func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID string, agency gtfsdb.Agency, trip gtfsdb.Trip, status *models.TripStatus, schedule *models.Schedule, includeTrip bool) (*models.ReferencesModel, error) {
 	references := models.NewEmptyReferences()
 	reqLogger := logging.ForComponent(ctx, "http_server")
