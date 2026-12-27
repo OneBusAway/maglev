@@ -1655,3 +1655,22 @@ func TestParseRouteTypesParam(t *testing.T) {
 		assert.Contains(t, errs["routeType"][0], "too many route types")
 	})
 }
+
+func TestMapTripBikesAllowed(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    sql.NullInt64
+		expected string
+	}{
+		{name: "Null", input: sql.NullInt64{}, expected: ""},
+		{name: "Zero", input: sql.NullInt64{Int64: 0, Valid: true}, expected: ""},
+		{name: "Allowed", input: sql.NullInt64{Int64: 1, Valid: true}, expected: models.Allowed},
+		{name: "Not allowed", input: sql.NullInt64{Int64: 2, Valid: true}, expected: models.NotAllowed},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, MapTripBikesAllowed(tt.input))
+		})
+	}
+}

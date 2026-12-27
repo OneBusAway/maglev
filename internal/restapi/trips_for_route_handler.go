@@ -1551,6 +1551,7 @@ func (s *tripReferenceSets) tripReferenceList(includeTrip bool) []models.Trip {
 			PeakOffPeak:          0,
 			TimeZone:             "",
 			WheelchairAccessible: trip.WheelchairAccessible,
+			BikesAllowed:         trip.BikesAllowed,
 		})
 	}
 	return tripsRefList
@@ -1577,6 +1578,7 @@ func newTripReference(trip gtfsdb.Trip) models.Trip {
 		BlockID:              nulls.StringOrEmpty(trip.BlockID),
 		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
 		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		BikesAllowed:         utils.MapTripBikesAllowed(trip.BikesAllowed),
 	}
 }
 

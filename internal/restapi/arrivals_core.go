@@ -1501,6 +1501,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
 		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+		tripRef.BikesAllowed = utils.MapTripBikesAllowed(trip.BikesAllowed)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 }
