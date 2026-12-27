@@ -169,13 +169,10 @@ type timezoneGroup struct {
 	agencies map[string]struct{}
 }
 
-// activeStopTimesForWindow collects the stop_times falling inside the request
-// window across every service day that can reach it (see
-// earliestServiceDayOffset) through tomorrow, resolving each serving agency
-// in its own timezone so trips from agencies in other timezones are not dropped.
-//
-// Agencies are grouped by distinct timezone: a stop served by five agencies in
-// one timezone costs the same six service/window queries as a single agency.
+// activeStopTimesForWindow collects stop_times across the service days reached
+// by the candidate window, resolving each agency in its own timezone.
+// Agencies sharing a timezone share one scan, with one active-service lookup
+// and at most one stop-time query per scanned service day.
 func (api *RestAPI) activeStopTimesForWindow(ctx context.Context, in stopArrivalsInput) ([]activeStopTime, error) {
 	discovery, err := api.discoverStopAgencies(ctx, in)
 	if err != nil {
@@ -299,20 +296,47 @@ func groupAgenciesByTimezone(locations map[string]*time.Location) (map[string]*t
 	return groups, slices.Sorted(maps.Keys(groups))
 }
 
-// collectGroupWindow gathers the stop_times of every service day from
-// earliestServiceDayOffset through tomorrow for one timezone group that fall
-// inside the request window. A day-0 failure in any group is returned so the
-// request fails loud instead of emitting a 200 with the most important day's
+// arrivalDayRange returns the first and last service day, as offsets from the
+// query's service day, that can have stop times inside the window. It starts one
+// day early because trips can run past midnight. GTFS days start at noon minus
+// twelve hours, so on a spring-forward date the next service day can start before
+// midnight.
+func arrivalDayRange(queryTime, windowStart, windowEnd time.Time, loc *time.Location) (int, int) {
+	queryDay := servicedate.Of(queryTime.In(loc))
+	minDay := serviceDayOffset(queryDay, servicedate.Of(windowStart.In(loc))) - 1
+	endDay := servicedate.Of(windowEnd.In(loc))
+	for next := endDay.AddDays(1); !next.Start(loc).After(windowEnd); next = endDay.AddDays(1) {
+		endDay = next
+	}
+	maxDay := serviceDayOffset(queryDay, endDay)
+	return minDay, maxDay
+}
+
+// serviceDayOffset returns the number of calendar days from reference to d.
+// It counts in UTC so DST changes do not matter.
+func serviceDayOffset(reference, d servicedate.Date) int {
+	ref := time.Date(reference.Year, reference.Month, reference.Day, 12, 0, 0, 0, time.UTC)
+	day := time.Date(d.Year, d.Month, d.Day, 12, 0, 0, 0, time.UTC)
+	return int(day.Sub(ref) / (24 * time.Hour))
+}
+
+// collectGroupWindow gathers the stop_times across the service days covering the
+// request window for one timezone group. A day-0 failure in any group is returned
+// so the request fails loud instead of emitting a 200 with the most important day's
 // arrivals missing; window-spillover days are best-effort and only log on error.
 func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput, routeAgencyMap map[string]string, group *timezoneGroup, isPrimaryGroup bool) ([]activeStopTime, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	windowStart, _ := arrivalCandidateWindow(in.QueryTime,
+	windowStart, windowEnd := arrivalCandidateWindow(in.QueryTime,
 		max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
 	queryDate := servicedate.Of(in.QueryTime.In(group.location))
-	firstDayOffset := api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode})
 
 	var groupRows []activeStopTime
-	for dayOffset := firstDayOffset; dayOffset <= 1; dayOffset++ {
+	// A trip can run for days, so look back as far as the feed needs. Always
+	// include tomorrow, whose trips can run early into the window.
+	minDay, maxDay := arrivalDayRange(in.QueryTime, windowStart, windowEnd, group.location)
+	minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode}))
+	maxDay = max(maxDay, 1)
+	for dayOffset := minDay; dayOffset <= maxDay; dayOffset++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -658,18 +682,20 @@ func groupStopsByAgency(stops []gtfsdb.Stop, agencies *stopAgencyIndex, queryTim
 	return groups
 }
 
-// loadBatchedStopTimes collects the active stop_times for every group, keeping
-// first-seen group order, ascending dayOffset (earliestServiceDayOffset through
-// tomorrow) within a group, and query-row order within a day.
+// loadBatchedStopTimes collects the active stop_times for every group across the
+// service days covering the request window, keeping first-seen group order and
+// query-row order within a day.
 func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArrivalsInput, groups []agencyGroup, activeByDate map[string]map[string]bool) ([]batchedActiveStopTime, error) {
 	var allActive []batchedActiveStopTime
 	for _, group := range groups {
-		windowStart, _ := arrivalCandidateWindow(group.queryTime,
+		windowStart, windowEnd := arrivalCandidateWindow(group.queryTime,
 			max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
 		queryDate := servicedate.Of(group.queryTime.In(group.location))
-		firstDayOffset := api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, group.stopIDs)
-
-		for dayOffset := firstDayOffset; dayOffset <= 1; dayOffset++ {
+		// Same day range as collectGroupWindow.
+		minDay, maxDay := arrivalDayRange(group.queryTime, windowStart, windowEnd, group.location)
+		minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, group.stopIDs))
+		maxDay = max(maxDay, 1)
+		for dayOffset := minDay; dayOffset <= maxDay; dayOffset++ {
 			if err := api.appendBatchedStopTimesForDay(ctx, group, dayOffset, in, activeByDate, &allActive); err != nil {
 				return nil, err
 			}
