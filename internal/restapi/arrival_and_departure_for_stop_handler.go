@@ -326,8 +326,9 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	predictedArrival, predictedDeparture, isPredicted, skipped := api.getPredictedTimes(
-		ctx, tripID, serviceMidnight, stopCode, matchedStopTime.StopSequence,
-		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime}, currentTime)
+		ctx, tripID, stopCode, matchedStopTime.StopSequence,
+		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
+		predictionClock{queryTime: currentTime, serviceDate: serviceMidnight})
 	if skipped {
 		api.sendNotFound(w, r)
 		return
@@ -655,7 +656,8 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 // already spent there. The query time is truncated to the second, matching
 // Java's whole-second schedule math. A zero queryTime is before any
 // scheduled arrival and leaves the full slack. An early bus keeps its early
-// departure. Slack from earlier stops on the block is #1875.
+// departure. Slack from earlier stops is applied separately, by
+// deviationsAfterAccumulatedSlack, when the block snapshot is available.
 func departureDeviationAtQuery(deviation time.Duration, queryTime, scheduledArrival, scheduledDeparture time.Time) time.Duration {
 	slack := scheduledDeparture.Sub(scheduledArrival)
 	if slack < 0 {
@@ -677,6 +679,53 @@ func departureDeviationAtQuery(deviation time.Duration, queryTime, scheduledArri
 		return deviation - slack
 	}
 	return deviation
+}
+
+// deviationsAfterAccumulatedSlack applies Java's calculateArrivalDeviation
+// and calculateDepartureDeviation when the block snapshot can be built.
+// Slack accumulated at earlier stops, including layovers, comes off both the
+// arrival and the departure. The stop's own dwell comes off the departure.
+// ok is false when that snapshot is unavailable or the block record was
+// discarded, and the caller then uses this stop's dwell alone.
+func (api *RestAPI) deviationsAfterAccumulatedSlack(
+	ctx context.Context,
+	tripID string,
+	targetStopSequence int64,
+	deviation time.Duration,
+	queryTime, serviceDate time.Time,
+) (arrivalDeviation, departureDeviation time.Duration, ok bool) {
+	if serviceDate.IsZero() || queryTime.IsZero() || deviation <= 0 {
+		return 0, 0, false
+	}
+	snap := api.computeScheduledBlockSnapshot(ctx, tripID, queryTime, serviceDate)
+	if snap == nil {
+		return 0, 0, false
+	}
+	target := scheduledStopKey{TripID: tripID, StopSequenceInTrip: int(targetStopSequence)}
+	if _, found := snap.StopIndex[target]; !found {
+		return 0, 0, false
+	}
+	deviationSeconds := int(deviation / time.Second)
+	// Stop seconds in the snapshot are GTFS times since midnight, and
+	// CalculateSecondsSinceServiceDate keys off the service date's calendar
+	// day. Callers pass midnight, which is that day. ServiceDate.Start can
+	// fall on the previous calendar day when the spring-forward gap moves
+	// noon-minus-12h, so it is not the base here.
+	queryTime = queryTime.Truncate(time.Second)
+	currentSeconds := utils.CalculateSecondsSinceServiceDate(queryTime, serviceDate)
+	effectiveSeconds := currentSeconds - int64(deviationSeconds)
+	blockTripIDs := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceDate)
+	blockDeviation, blockOK := api.GetScheduleDeviationForBlock(ctx, blockTripIDs, serviceDate, queryTime)
+	if !blockOK {
+		return 0, 0, false
+	}
+	blockSeconds := currentSeconds - int64(blockDeviation)
+	arrivalSeconds, departureSeconds := absorbSlack(snap, slackPosition{
+		target:                   target,
+		blockScheduleSeconds:     blockSeconds,
+		effectiveScheduleSeconds: effectiveSeconds,
+	}, deviationSeconds)
+	return time.Duration(arrivalSeconds) * time.Second, time.Duration(departureSeconds) * time.Second, true
 }
 
 // dwellAbsorbsLateness reports whether Java would run calculateDepartureDeviation
@@ -701,6 +750,20 @@ func dwellAbsorbsLateness(foundTarget bool, stuCount int, hasTripDelay, targetPa
 		return targetPastEarliestSTU
 	}
 	return stuCount >= 2
+}
+
+// predictionClock is the query instant and the service-date midnight used to
+// place that instant on the block. Grouped so getPredictedTimes stays within
+// SonarCloud's parameter limit.
+//
+// dwellOnly skips accumulated slack. The window check uses it so a block
+// snapshot is built only when the scheduled-to-predicted span can meet the
+// window. The service date is still set, so a predicted Time is measured
+// from the offset base.
+type predictionClock struct {
+	queryTime   time.Time
+	serviceDate time.Time
+	dwellOnly   bool
 }
 
 // priorStopSelection remembers the closest earlier updates. The delay is
@@ -820,21 +883,19 @@ type scheduledTimes struct {
 // vehicle can refresh it, but another vehicle's update cannot.
 func (api *RestAPI) getPredictedTimes(
 	ctx context.Context,
-	tripID string,
-	serviceDate time.Time,
-	stopCode string,
+	tripID, stopCode string,
 	targetStopSequence int64,
 	scheduled scheduledTimes,
-	queryTime time.Time,
+	clock predictionClock,
 ) (predictedArrivalTime, predictedDepartureTime time.Time, predicted, skipped bool) {
 	realTimeTrip, _ := api.GtfsManager.GetTripUpdateByID(tripID)
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
 		return time.Time{}, time.Time{}, false, false
 	}
-	if !tripUpdateOnServiceDate(*realTimeTrip, serviceDate) {
+	if !tripUpdateOnServiceDate(*realTimeTrip, clock.serviceDate) {
 		return time.Time{}, time.Time{}, false, false
 	}
-	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, serviceDate)) {
+	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, clock.serviceDate)) {
 		return time.Time{}, time.Time{}, false, false
 	}
 
@@ -900,7 +961,7 @@ func (api *RestAPI) getPredictedTimes(
 			return
 		}
 		priorResolved = true
-		if delay, ok := api.priorDelay(ctx, tripID, serviceDate, &schedule, &selection); ok {
+		if delay, ok := api.priorDelay(ctx, tripID, clock.serviceDate, &schedule, &selection); ok {
 			propagatedDelay = delay
 			havePrior = true
 		}
@@ -911,7 +972,7 @@ func (api *RestAPI) getPredictedTimes(
 	}
 	if target != nil {
 		if target.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
-			skipsVisit := realTimeTrip.ID.HasStartDate || api.undatedSkipMatchesServiceDate(ctx, *realTimeTrip, tripID, serviceDate)
+			skipsVisit := realTimeTrip.ID.HasStartDate || api.undatedSkipMatchesServiceDate(ctx, *realTimeTrip, tripID, clock.serviceDate)
 			return time.Time{}, time.Time{}, false, skipsVisit
 		}
 		foundTarget = true
@@ -984,8 +1045,18 @@ func (api *RestAPI) getPredictedTimes(
 	// A feed departure is only recorded on the target stop, and
 	// dwellAbsorbsLateness already returns false when that stop was found.
 	if dwellAbsorbsLateness(foundTarget, len(realTimeTrip.StopTimeUpdates), realTimeTrip.Delay != nil, targetPastEarliestSTU) {
-		adjusted := departureDeviationAtQuery(*arrivalOffset, queryTime, scheduled.arrival, scheduled.departure)
-		departureOffset = &adjusted
+		var arrivalDeviation, departureDeviation time.Duration
+		ok := false
+		if !clock.dwellOnly {
+			arrivalDeviation, departureDeviation, ok = api.deviationsAfterAccumulatedSlack(ctx, tripID, targetStopSequence, *arrivalOffset, clock.queryTime, clock.serviceDate)
+		}
+		if ok {
+			arrivalOffset = &arrivalDeviation
+			departureOffset = &departureDeviation
+		} else {
+			adjusted := departureDeviationAtQuery(*arrivalOffset, clock.queryTime, scheduled.arrival, scheduled.departure)
+			departureOffset = &adjusted
+		}
 	}
 
 	// Java's ±1h blockNotActive filter (GtfsRealtimeSource.java:711-752)

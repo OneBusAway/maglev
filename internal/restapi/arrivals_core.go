@@ -944,9 +944,20 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 	if inRange(arrival) || inRange(departure) {
 		return true
 	}
+	// Slack only shrinks a positive deviation, so an adjusted time stays
+	// between the scheduled time and the dwell-only prediction. The block
+	// snapshot is needed only when that span overlaps the window. The
+	// dwell-only call still carries the service date, so a predicted Time
+	// is measured from the offset base instead of a zero clock.
 	serviceMidnight := ast.ServiceDate.Midnight(location)
-	predictedArrival, predictedDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, serviceMidnight, ast.StopID, int64(ast.StopSequence),
-		scheduledTimes{arrival: arrival, departure: departure}, queryTime)
+	scheduled := scheduledTimes{arrival: arrival, departure: departure}
+	rawClock := predictionClock{queryTime: queryTime, serviceDate: serviceMidnight, dwellOnly: true}
+	rawArrival, rawDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence), scheduled, rawClock)
+	if !predicted || (!spanOverlapsWindow(arrival, rawArrival, start, end) && !spanOverlapsWindow(departure, rawDeparture, start, end)) {
+		return false
+	}
+	fullClock := predictionClock{queryTime: queryTime, serviceDate: serviceMidnight}
+	predictedArrival, predictedDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence), scheduled, fullClock)
 	if !predicted || (!inRange(predictedArrival) && !inRange(predictedDeparture)) {
 		return false
 	}
@@ -966,6 +977,19 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 		currentTime: queryTime,
 	}, api.blockShiftTripIDsSortedByStartTime(ctx, ast.TripID, serviceMidnight))
 	return !discarded
+}
+
+// spanOverlapsWindow reports whether the range from scheduled to predicted
+// intersects [start, end]. Both ends are inclusive.
+func spanOverlapsWindow(scheduled, predicted, start, end time.Time) bool {
+	if predicted.IsZero() {
+		return false
+	}
+	lo, hi := scheduled, predicted
+	if hi.Before(lo) {
+		lo, hi = hi, lo
+	}
+	return !hi.Before(start) && !lo.After(end)
 }
 
 // convertStopsInWindowRow adapts the multi-stop window row to the single-stop
@@ -1191,11 +1215,10 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	predictedArrivalTime, predictedDepartureTime, predicted, skipped := api.getPredictedTimes(
 		ctx,
 		st.TripID,
-		in.serviceDate.Midnight(in.location),
 		in.stopCode,
 		int64(st.StopSequence),
 		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
-		in.queryTime,
+		predictionClock{queryTime: in.queryTime, serviceDate: in.serviceDate.Midnight(in.location)},
 	)
 
 	if skipped {

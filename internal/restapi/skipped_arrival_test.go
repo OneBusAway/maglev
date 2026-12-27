@@ -114,7 +114,7 @@ func TestGetPredictedTimes_DelayPropagatesAcrossSkippedStop(t *testing.T) {
 
 	scheduled := serviceDate.Add(8*time.Hour + 20*time.Minute)
 	arrival, departure, predicted, skipped := api.getPredictedTimes(
-		t.Context(), "t", serviceDate, "c", 30, scheduledTimes{arrival: scheduled, departure: scheduled}, now)
+		t.Context(), "t", "c", 30, scheduledTimes{arrival: scheduled, departure: scheduled}, predictionClock{queryTime: now, serviceDate: serviceDate})
 	assert.True(t, predicted)
 	assert.False(t, skipped)
 	assert.Equal(t, scheduled.Add(delay), arrival)
@@ -123,7 +123,7 @@ func TestGetPredictedTimes_DelayPropagatesAcrossSkippedStop(t *testing.T) {
 	update.ID.StartDate = serviceDate.AddDate(0, 0, -1)
 	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{update})
 	arrival, departure, predicted, skipped = api.getPredictedTimes(
-		t.Context(), "t", serviceDate, "c", 30, scheduledTimes{arrival: scheduled, departure: scheduled}, now)
+		t.Context(), "t", "c", 30, scheduledTimes{arrival: scheduled, departure: scheduled}, predictionClock{queryTime: now, serviceDate: serviceDate})
 	assert.False(t, predicted, "a fresh update for a different service date cannot delay this visit")
 	assert.False(t, skipped)
 	assert.True(t, arrival.IsZero())
@@ -149,7 +149,7 @@ func TestGetPredictedTimes_InvalidSkippedSequenceKeepsLoopVisits(t *testing.T) {
 	for _, sequence := range []int64{20, 40} {
 		scheduled := now.Add(time.Duration(sequence-10) * time.Minute)
 		_, _, predicted, skipped := api.getPredictedTimes(
-			t.Context(), "t", serviceDate, "b", sequence, scheduledTimes{arrival: scheduled, departure: scheduled}, now)
+			t.Context(), "t", "b", sequence, scheduledTimes{arrival: scheduled, departure: scheduled}, predictionClock{queryTime: now, serviceDate: serviceDate})
 		assert.False(t, predicted)
 		assert.False(t, skipped, "invalid stop sequence cannot hide visit %d", sequence)
 	}
@@ -172,10 +172,10 @@ func TestGetPredictedTimes_UndatedSkipOnOvernightTrip(t *testing.T) {
 	}})
 
 	scheduled := now.Add(time.Minute)
-	_, _, _, skipped := api.getPredictedTimes(t.Context(), "t", serviceDate, "b", 20, scheduledTimes{arrival: scheduled, departure: scheduled}, now)
+	_, _, _, skipped := api.getPredictedTimes(t.Context(), "t", "b", 20, scheduledTimes{arrival: scheduled, departure: scheduled}, predictionClock{queryTime: now, serviceDate: serviceDate})
 	assert.True(t, skipped, "after midnight the skip still applies to the trip that started yesterday")
 	nextScheduled := scheduled.AddDate(0, 0, 1)
-	_, _, _, skipped = api.getPredictedTimes(t.Context(), "t", serviceDate.AddDate(0, 0, 1), "b", 20,
-		scheduledTimes{arrival: nextScheduled, departure: nextScheduled}, now)
+	_, _, _, skipped = api.getPredictedTimes(t.Context(), "t", "b", 20,
+		scheduledTimes{arrival: nextScheduled, departure: nextScheduled}, predictionClock{queryTime: now, serviceDate: serviceDate.AddDate(0, 0, 1)})
 	assert.False(t, skipped)
 }
