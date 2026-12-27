@@ -181,7 +181,7 @@ func TestMetadataHandler_ConfiguredFeedID(t *testing.T) {
 }
 
 func TestMetadataHandler_FeedInfoQueryFails(t *testing.T) {
-	api := createTestApi(t)
+	api := createTestApiWithFeed(t, filepath.Join("../../testdata", "raba.zip"))
 	_, err := api.GtfsManager.GtfsDB.DB.Exec("DROP TABLE feed_info")
 	require.NoError(t, err)
 

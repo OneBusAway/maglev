@@ -2,10 +2,12 @@ package restapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"time"
 
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/nulls"
 )
@@ -36,12 +38,24 @@ type FeedInfoMetadata struct {
 func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
-	if api.GtfsManager == nil {
+	if api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil {
 		writeMetadataUnavailable(w, "GTFS Manager not initialized")
 		return
 	}
 
-	freshness, err := api.dataFreshness(r.Context())
+	// Read import_metadata and feed_info from one snapshot so a concurrent
+	// static reload cannot pair an old hash with new feed_info rows.
+	tx, err := api.GtfsManager.GtfsDB.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		logging.LogError(logging.ForComponent(r.Context(), "http_server"), "starting metadata transaction failed", err)
+		writeMetadataUnavailable(w, "reading data freshness failed")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	qtx := api.GtfsManager.GtfsDB.Queries.WithTx(tx)
+
+	freshness, err := api.dataFreshnessWithQueries(r.Context(), qtx)
 	if err != nil {
 		logging.LogError(logging.ForComponent(r.Context(), "http_server"), "reading data freshness failed", err)
 		writeMetadataUnavailable(w, "reading data freshness failed")
@@ -50,7 +64,7 @@ func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Clients also read staticGtfsHash from this response, so a feed_info
 	// read failure must not hide the freshness fields.
-	feedInfo, err := api.feedInfoMetadata(r.Context())
+	feedInfo, err := feedInfoMetadata(r.Context(), qtx)
 	if err != nil {
 		logging.LogError(logging.ForComponent(r.Context(), "http_server"), "reading feed info failed", err)
 		feedInfo = []FeedInfoMetadata{}
@@ -67,8 +81,8 @@ func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 
 // feedInfoMetadata reads the stored feed_info rows. A feed without
 // feed_info.txt has no row, so the list may be empty but is never nil.
-func (api *RestAPI) feedInfoMetadata(ctx context.Context) ([]FeedInfoMetadata, error) {
-	rows, err := api.GtfsManager.GtfsDB.Queries.ListFeedInfo(ctx)
+func feedInfoMetadata(ctx context.Context, queries *gtfsdb.Queries) ([]FeedInfoMetadata, error) {
+	rows, err := queries.ListFeedInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
