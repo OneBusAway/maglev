@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,7 @@ func TestAdmissionControlRejectsWhenFullAndQueueIsZero(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/where/config.json", nil))
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
@@ -89,6 +91,49 @@ func TestAdmissionControlQueuesUntilSlotFrees(t *testing.T) {
 	<-firstDone
 	rec := <-secondDone
 	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Zero(t, ac.queued.Load())
+}
+
+func TestAdmissionControlReleasesQueueCountBeforeHandlerRuns(t *testing.T) {
+	firstEntered := make(chan struct{}, 1)
+	secondEntered := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var calls atomic.Int32
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			firstEntered <- struct{}{}
+			<-releaseFirst
+		case 2:
+			secondEntered <- struct{}{}
+			<-releaseSecond
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	ac := NewAdmissionControl(1, 1, time.Second, nil)
+	handler := ac.Middleware(next)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/where/config.json", nil))
+	}()
+	<-firstEntered
+
+	go func() {
+		defer wg.Done()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/where/config.json", nil))
+	}()
+	require.Eventually(t, func() bool { return ac.queued.Load() == 1 }, time.Second, time.Millisecond)
+
+	close(releaseFirst)
+	<-secondEntered
+	assert.Zero(t, ac.queued.Load(), "an admitted request must not keep counting against the queue while it runs")
+
+	close(releaseSecond)
+	wg.Wait()
 	assert.Zero(t, ac.queued.Load())
 }
 

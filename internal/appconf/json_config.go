@@ -330,6 +330,10 @@ type JSONConfig struct {
 	MaxInFlight       int      `json:"max-in-flight,omitempty"`
 	MaxQueuedRequests int      `json:"max-queued-requests,omitempty"`
 	QueueTimeout      string   `json:"queue-timeout,omitempty"`
+	// maxQueuedRequestsExplicit records that the JSON document contained
+	// max-queued-requests, so an explicit 0 disables waiting instead of
+	// requesting the default.
+	maxQueuedRequestsExplicit bool
 	// GtfsStaticFeed is the legacy single-feed key. It is a pointer so an
 	// absent key can be told apart from an empty one.
 	GtfsStaticFeed *GtfsStaticFeed `json:"gtfs-static-feed"`
@@ -356,6 +360,26 @@ const (
 	staticFeedListKey   = "gtfs-static-feeds"
 	bundleInputsURLKey  = "gtfs-bundle-inputs-url"
 )
+
+// UnmarshalJSON distinguishes an absent max-queued-requests key from an
+// explicit zero, which disables queueing.
+func (j *JSONConfig) UnmarshalJSON(data []byte) error {
+	type alias JSONConfig
+	aux := struct {
+		*alias
+		MaxQueuedRequests *int `json:"max-queued-requests"`
+	}{
+		alias: (*alias)(j),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	j.maxQueuedRequestsExplicit = aux.MaxQueuedRequests != nil
+	if aux.MaxQueuedRequests != nil {
+		j.MaxQueuedRequests = *aux.MaxQueuedRequests
+	}
+	return nil
+}
 
 // normalizeStaticFeeds moves the legacy gtfs-static-feed key into
 // GtfsStaticFeeds, records which key the feeds came from and fills in
@@ -466,7 +490,7 @@ func (j *JSONConfig) setAdmissionDefaults() {
 	if j.MaxInFlight <= 0 {
 		return
 	}
-	if j.MaxQueuedRequests == 0 {
+	if j.MaxQueuedRequests == 0 && !j.maxQueuedRequestsExplicit {
 		j.MaxQueuedRequests = j.MaxInFlight * 2
 	}
 	if j.QueueTimeout == "" {

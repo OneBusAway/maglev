@@ -175,6 +175,22 @@ func TestLoadFromFile_AdmissionControl(t *testing.T) {
 		assert.Equal(t, 250*time.Millisecond, appCfg.QueueTimeout)
 	})
 
+	t.Run("explicit zero queue size is kept", func(t *testing.T) {
+		path := writeConfig("admission-zero-queue.json", `{
+			"env": "development",
+			"api-keys": ["test"],
+			"max-in-flight": 32,
+			"max-queued-requests": 0
+		}`)
+		config, err := LoadFromFile(path)
+		require.NoError(t, err)
+
+		appCfg := config.ToAppConfig()
+		assert.Equal(t, 32, appCfg.MaxInFlight)
+		assert.Zero(t, appCfg.MaxQueuedRequests)
+		assert.Equal(t, 50*time.Millisecond, appCfg.QueueTimeout)
+	})
+
 	t.Run("invalid queue timeout is rejected", func(t *testing.T) {
 		path := writeConfig("admission-invalid-timeout.json", `{
 			"env": "development",

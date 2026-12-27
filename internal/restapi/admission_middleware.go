@@ -80,18 +80,35 @@ func (ac *AdmissionControl) Middleware(next http.Handler) http.Handler {
 			ac.writeOverloaded(w, r)
 			return
 		}
-		defer ac.queued.Add(-1)
 
 		timer := time.NewTimer(ac.queueTimeout)
 		defer timer.Stop()
 
 		select {
 		case ac.slots <- struct{}{}:
+			// The request has left the queue before it starts running, so later
+			// arrivals can wait behind it even while it still holds a slot.
+			ac.queued.Add(-1)
+			// The slot and the timeout/cancellation can be ready together.
+			// Recheck before entering the handler so an expired or canceled
+			// waiter never runs or keeps a slot.
+			if r.Context().Err() != nil {
+				<-ac.slots
+				w.WriteHeader(statusClientClosedRequest)
+				return
+			}
+			if !timer.Stop() {
+				<-ac.slots
+				ac.writeOverloaded(w, r)
+				return
+			}
 			defer func() { <-ac.slots }()
 			next.ServeHTTP(w, r)
 		case <-timer.C:
+			ac.queued.Add(-1)
 			ac.writeOverloaded(w, r)
 		case <-r.Context().Done():
+			ac.queued.Add(-1)
 			// The client is gone; do not occupy a slot or write a response body.
 			w.WriteHeader(statusClientClosedRequest)
 		}
@@ -102,6 +119,7 @@ const statusClientClosedRequest = 499
 
 func (ac *AdmissionControl) writeOverloaded(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", strconv.Itoa(int(admissionRetryAfter.Seconds())))
 	w.WriteHeader(http.StatusServiceUnavailable)
 
