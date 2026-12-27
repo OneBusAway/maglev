@@ -2235,7 +2235,7 @@ func TestArrivalAndDepartureForStopHandler_CrossAgencyTimezone(t *testing.T) {
 	}
 }
 
-func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(t *testing.T) {
+func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsScheduledArrival(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
@@ -2251,6 +2251,8 @@ func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(
 		ID:   &gtfs.VehicleID{ID: vehicleCode},
 		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: rawTripID}},
 	}})
+	delay := 2 * time.Minute
+	api.GtfsManager.MockAddTripUpdate(rawTripID, &delay, nil)
 
 	// 1. Positive control: same-agency prefix finds the attributed vehicle.
 	posEndpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&vehicleId=%s",
@@ -2262,13 +2264,18 @@ func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(
 	assert.Equal(t, utils.FormCombinedID("25", vehicleCode), posModel.Data.Entry.VehicleID)
 
 	// 2. Negative control: querying the same raw vehicle ID with another agency's prefix
-	// must not match agency 25's vehicle. Explicit vehicle mismatches return 404.
+	// must not match agency 25's vehicle. An unmatched vehicleId gets the scheduled arrival.
 	negEndpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&vehicleId=%s",
 		stopID, tripID, serviceDate.UnixMilli(), utils.FormCombinedID("99", vehicleCode))
 	negResp, negModel := callAPIHandler[ArrivalAndDepartureResponse](t, api, negEndpoint)
 
-	require.Equal(t, http.StatusNotFound, negResp.StatusCode)
-	require.Equal(t, http.StatusNotFound, negModel.Code)
+	require.Equal(t, http.StatusOK, negResp.StatusCode)
+	entry := negModel.Data.Entry
+	assert.Empty(t, entry.VehicleID)
+	assert.False(t, entry.Predicted)
+	assert.Nil(t, entry.TripStatus)
+	assert.False(t, entry.ScheduledArrivalTime.IsZero())
+	assert.True(t, entry.PredictedArrivalTime.IsZero())
 }
 
 // A vehicle ID the plural endpoint reports must work when a client sends it
@@ -2290,16 +2297,16 @@ func TestArrivalAndDepartureForStopHandlerVehicleFilterMatchesBlockInstance(t *t
 	combinedBusID := utils.FormCombinedID(tripsForRouteAgencyID, busID)
 
 	tests := []struct {
-		name     string
-		tripID   string
-		filter   string
-		wantCode int
+		name    string
+		tripID  string
+		filter  string
+		matched bool
 	}{
-		{name: "next trip without filter", tripID: nextTrip, wantCode: http.StatusOK},
-		{name: "next trip with reported vehicle", tripID: nextTrip, filter: busID, wantCode: http.StatusOK},
-		{name: "current trip with vehicle", tripID: activeTrip, filter: busID, wantCode: http.StatusOK},
-		{name: "different block", tripID: "other-block-trip", filter: busID, wantCode: http.StatusNotFound},
-		{name: "unknown vehicle", tripID: nextTrip, filter: "unknown", wantCode: http.StatusNotFound},
+		{name: "next trip without filter", tripID: nextTrip, matched: true},
+		{name: "next trip with reported vehicle", tripID: nextTrip, filter: busID, matched: true},
+		{name: "current trip with vehicle", tripID: activeTrip, filter: busID, matched: true},
+		{name: "different block", tripID: "other-block-trip", filter: busID},
+		{name: "unknown vehicle", tripID: nextTrip, filter: "unknown"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2322,14 +2329,17 @@ func TestArrivalAndDepartureForStopHandlerVehicleFilterMatchesBlockInstance(t *t
 				endpoint += "&vehicleId=" + utils.FormCombinedID(tripsForRouteAgencyID, tt.filter)
 			}
 			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
-			require.Equal(t, tt.wantCode, resp.StatusCode)
-			require.Equal(t, tt.wantCode, model.Code)
-			if tt.wantCode != http.StatusOK {
-				return
-			}
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, http.StatusOK, model.Code)
 
 			entry := model.Data.Entry
 			assert.Equal(t, tripID, entry.TripID)
+			if !tt.matched {
+				assert.Empty(t, entry.VehicleID)
+				assert.False(t, entry.Predicted)
+				assert.Nil(t, entry.TripStatus)
+				return
+			}
 			assert.Equal(t, combinedBusID, entry.VehicleID)
 			require.NotNil(t, entry.TripStatus)
 			assert.Equal(t, combinedBusID, entry.TripStatus.VehicleID)

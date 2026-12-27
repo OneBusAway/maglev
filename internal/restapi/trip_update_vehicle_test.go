@@ -833,11 +833,11 @@ func TestExplicitVehicleIDUsesRecordChecks(t *testing.T) {
 		wantArrivalCode int
 	}{
 		{name: "fresh", requestedID: "dp-agency_bus", wantCode: http.StatusOK},
-		{name: "expired", requestedID: "dp-agency_bus", recordAge: 20 * time.Minute, wantCode: http.StatusNotFound},
+		{name: "expired", requestedID: "dp-agency_bus", recordAge: 20 * time.Minute, wantCode: http.StatusNotFound, wantArrivalCode: http.StatusOK},
 		{name: "canceled", requestedID: "dp-agency_bus", canceled: true, wantCode: http.StatusOK, wantArrivalCode: http.StatusNotFound},
-		{name: "wrong vehicle", requestedID: "dp-agency_other", wantCode: http.StatusNotFound},
-		{name: "wrong agency", requestedID: "other_bus", wantCode: http.StatusNotFound},
-		{name: "canceled wrong vehicle", requestedID: "dp-agency_other", canceled: true, wantCode: http.StatusNotFound},
+		{name: "wrong vehicle", requestedID: "dp-agency_other", wantCode: http.StatusNotFound, wantArrivalCode: http.StatusOK},
+		{name: "wrong agency", requestedID: "other_bus", wantCode: http.StatusNotFound, wantArrivalCode: http.StatusOK},
+		{name: "canceled wrong vehicle", requestedID: "dp-agency_other", canceled: true, wantCode: http.StatusNotFound, wantArrivalCode: http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -868,6 +868,8 @@ func TestExplicitVehicleIDUsesRecordChecks(t *testing.T) {
 			require.Equal(t, tt.wantCode, detailsResp.StatusCode)
 			require.Equal(t, wantArrivalCode, arrivalResp.StatusCode)
 			if tt.wantCode != http.StatusOK {
+				assert.Empty(t, arrival.Data.Entry.VehicleID)
+				assert.Nil(t, arrival.Data.Entry.TripStatus)
 				return
 			}
 			require.NotNil(t, details.Data.Entry.Status)
@@ -1592,8 +1594,11 @@ func TestExplicitVehicleIDForSecondVehicleOnTrip(t *testing.T) {
 				fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?%s&tripId=%s&stopSequence=1", stopID, query, combinedTripID))
 
 			require.Equal(t, tt.wantCode, detailsResp.StatusCode)
-			require.Equal(t, tt.wantCode, arrivalResp.StatusCode)
+			// An unmatched vehicleId still gets the scheduled arrival.
+			require.Equal(t, http.StatusOK, arrivalResp.StatusCode)
 			if tt.wantCode != http.StatusOK {
+				assert.Empty(t, arrival.Data.Entry.VehicleID)
+				assert.Nil(t, arrival.Data.Entry.TripStatus)
 				return
 			}
 			require.NotNil(t, details.Data.Entry.Status)
