@@ -197,12 +197,12 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 	for stopID := range stopIDs {
 		stopIDsArr = append(stopIDsArr, stopID)
 	}
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+	agency, err := api.GtfsManager.GetAgency(ctx, agencyID)
 	if err != nil {
 		return models.ReferencesModel{}, err
 	}
 
-	routesArr, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDsArr)
+	routesArr, err := api.GtfsManager.GetRoutesForStops(ctx, stopIDsArr)
 
 	if err != nil {
 		return models.ReferencesModel{}, err
@@ -228,7 +228,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 	}
 
 	// batch fetch
-	batchedStops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDsArr)
+	batchedStops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDsArr)
 	if err != nil {
 		return models.ReferencesModel{}, err
 	}
@@ -254,7 +254,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 		tripIDsArr = append(tripIDsArr, tid)
 	}
 
-	batchedTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, tripIDsArr)
+	batchedTrips, err := api.GtfsManager.GetTripsByIDs(ctx, tripIDsArr)
 	if err != nil {
 		return models.ReferencesModel{}, err
 	}

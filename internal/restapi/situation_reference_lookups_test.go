@@ -87,6 +87,7 @@ func TestSituationReferenceLookupFailures(t *testing.T) {
 			{failCall: 5, wantStop: "25_1056", wantTrip: "fallback_" + trip, wantUnknown: "25_missing", wantCalls: wantCalls},
 		} {
 			t.Run(failure.name+"/"+strconv.Itoa(stage.failCall), func(t *testing.T) {
+				api.GtfsManager.InvalidateStaticReadCacheForTest()
 				probe := &situationLookupDB{DBTX: db.DB, failCall: stage.failCall, failWith: failure.err}
 				db.Queries = gtfsdb.New(probe)
 				var logs bytes.Buffer
@@ -214,6 +215,7 @@ func TestSituationReferencesLaterBatchFailure(t *testing.T) {
 	}
 	for _, failCall := range []int{0, 3} {
 		t.Run(strconv.Itoa(failCall), func(t *testing.T) {
+			api.GtfsManager.InvalidateStaticReadCacheForTest()
 			probe := &situationLookupDB{DBTX: db.DB, failCall: failCall, failWith: errors.New("second route batch failed")}
 			db.Queries = gtfsdb.New(probe)
 			got := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", []gtfs.Alert{{InformedEntities: entities}}))

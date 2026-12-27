@@ -23,7 +23,7 @@ func (api *RestAPI) routeHandler(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GetRoute(ctx, routeID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -48,7 +48,7 @@ func (api *RestAPI) routeHandler(w http.ResponseWriter, r *http.Request) {
 	references := models.NewEmptyReferences()
 
 	if includeReferences {
-		agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+		agency, err := api.GtfsManager.GetAgency(ctx, agencyID)
 		if err != nil {
 			api.dbErrorResponse(w, r, err)
 			return

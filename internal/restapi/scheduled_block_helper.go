@@ -822,9 +822,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
 	// the right behaviour for the not-found cases — it just shouldn't be
 	// reached on real DB errors without a warning.
-	q := api.GtfsManager.GtfsDB.Queries.Memo(ctx)
-
-	trip, err := q.GetTrip(ctx, targetTripID)
+	trip, err := api.GtfsManager.GetTrip(ctx, targetTripID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
@@ -835,7 +833,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 	if blockIDStr == "" {
 		return fallback
 	}
-	blockTrips, err := q.GetTripsByBlockID(ctx, trip.BlockID)
+	blockTrips, err := api.GtfsManager.GetTripsByBlockID(ctx, trip.BlockID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
@@ -844,7 +842,7 @@ func (api *RestAPI) blockTripsForServiceDate(
 	if len(blockTrips) == 0 {
 		return fallback
 	}
-	activeServiceIDs, err := q.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
+	activeServiceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, serviceDate.Format("20060102"))
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetActiveServiceIDsForDate failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID), slog.String("date", serviceDate.Format("20060102")))
@@ -881,13 +879,12 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 	if len(blockTrips) == 0 {
 		return nil
 	}
-	q := api.GtfsManager.GtfsDB.Queries
 	tripIDs := make([]string, len(blockTrips))
 	for i, blockTrip := range blockTrips {
 		tripIDs[i] = blockTrip.id
 	}
 
-	stopTimeRows, err := q.GetBlockStopTimesForTripIDs(ctx, tripIDs)
+	stopTimeRows, err := api.GtfsManager.GetBlockStopTimesForTripIDs(ctx, tripIDs)
 	if err != nil {
 		return nil
 	}
@@ -992,7 +989,7 @@ func (api *RestAPI) fetchStopCoords(
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	stops, err := utils.QueryInBatches(ctx, ids, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, ids)
 	if err != nil {
 		slog.Warn("fetchStopCoords: GetStopsByIDs failed",
 			slog.Int("stop_count", len(ids)), slog.String("error", err.Error()))

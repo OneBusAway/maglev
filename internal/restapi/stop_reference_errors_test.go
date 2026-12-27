@@ -96,6 +96,7 @@ func TestStopRouteLookupErrorsReturnSingleErrorResponse(t *testing.T) {
 			baseline, _ := serveRouteReferenceEndpoint(t, api, endpoint)
 			require.Equal(t, http.StatusOK, baseline.Code, "the fixture must reach stop-reference construction")
 
+			api.GtfsManager.InvalidateStaticReadCacheForTest()
 			failingDB := &routeIDsForStopsFailingDB{DBTX: api.GtfsManager.GtfsDB.DB}
 			api.GtfsManager.GtfsDB.Queries = gtfsdb.New(failingDB)
 

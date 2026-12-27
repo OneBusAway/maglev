@@ -203,13 +203,13 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GetTrip(ctx, tripID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, trip.RouteID)
+	route, err := api.GtfsManager.GetRoute(ctx, trip.RouteID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -219,7 +219,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
+	agency, err := api.GtfsManager.GetAgency(ctx, route.AgencyID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -286,7 +286,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch the trip's frequency rows once and share them with the status builder.
-	freqRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+	freqRows, err := api.GtfsManager.GetFrequenciesForTrip(ctx, tripID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -437,7 +437,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 // serviceActiveOn reports whether serviceID runs on serviceDate.
 func (api *RestAPI) serviceActiveOn(ctx context.Context, serviceID string, serviceDate servicedate.Date) (bool, error) {
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDate.String())
+	activeServiceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, serviceDate.String())
 	if err != nil {
 		return false, err
 	}
@@ -520,7 +520,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 	}
 
 	// batch fetch
-	batchedTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, uniqueTripIDs)
+	batchedTrips, err := api.GtfsManager.GetTripsByIDs(ctx, uniqueTripIDs)
 	if err != nil {
 		return referencedTrips, fmt.Errorf("batch fetch trips: %w", err)
 	}
@@ -538,7 +538,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 		routeIDs = append(routeIDs, rid)
 	}
 
-	batchedRoutes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, routeIDs)
+	batchedRoutes, err := api.GtfsManager.GetRoutesByIDs(ctx, routeIDs)
 	if err != nil {
 		return referencedTrips, fmt.Errorf("batch fetch routes: %w", err)
 	}

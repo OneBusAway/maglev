@@ -50,7 +50,7 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+	agency, err := api.GtfsManager.GetAgency(ctx, agencyID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -83,13 +83,13 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 	weekday := strings.ToLower(serviceDay.Weekday().String())
 
 	// Verify stop exists
-	stop, err := api.GtfsManager.GtfsDB.Queries.GetStop(ctx, stopID)
+	stop, err := api.GtfsManager.GetStop(ctx, stopID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	routesForStop, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStop(ctx, stopID)
+	routesForStop, err := api.GtfsManager.GetRoutesForStop(ctx, stopID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -136,7 +136,7 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	if len(uniqueBlockIDs) > 0 {
-		activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, targetDate)
+		activeServiceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, targetDate)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return

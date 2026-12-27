@@ -10,7 +10,6 @@ import (
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
-	"maglev.onebusaway.org/internal/utils"
 )
 
 type situationEntityIDs struct {
@@ -87,7 +86,7 @@ func (api *RestAPI) loadSituationKnownAgencies(ctx context.Context, agencies map
 // after every batch succeeds, leaving the existing map intact on failure.
 func (api *RestAPI) loadSituationRouteAgencies(ctx context.Context, ids []string, agencies map[string]string, purpose string) {
 	slices.Sort(ids)
-	routes, err := utils.QueryInBatches(ctx, slices.Compact(ids), api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+	routes, err := api.GtfsManager.GetRoutesByIDs(ctx, slices.Compact(ids))
 	if err != nil {
 		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch "+purpose+" for situation reference", err)
 		return
@@ -101,7 +100,7 @@ func (api *RestAPI) loadSituationRouteAgencies(ctx context.Context, ids []string
 // GetAgenciesForStops orders those rows by agency ID.
 func (api *RestAPI) loadSituationStopAgencies(ctx context.Context, ids []string, agencies map[string]string) {
 	slices.Sort(ids)
-	rows, err := utils.QueryInBatches(ctx, slices.Compact(ids), api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops)
+	rows, err := api.GtfsManager.GetAgenciesForStops(ctx, slices.Compact(ids))
 	if err != nil {
 		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch stops for situation reference", err)
 		return
@@ -117,7 +116,7 @@ func (api *RestAPI) loadSituationStopAgencies(ctx context.Context, ids []string,
 // candidates, retaining already resolved trip agencies if that lookup fails.
 func (api *RestAPI) loadSituationTripAgencies(ctx context.Context, ids []string, agencies situationAgencyLookup) {
 	slices.Sort(ids)
-	trips, err := utils.QueryInBatches(ctx, slices.Compact(ids), api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	trips, err := api.GtfsManager.GetTripsByIDs(ctx, slices.Compact(ids))
 	if err != nil {
 		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch trips for situation reference", err)
 		return

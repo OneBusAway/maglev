@@ -81,7 +81,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 		visibleTripIDs = append(visibleTripIDs, tripID)
 	}
 
-	trips, err := utils.QueryInBatches(ctx, visibleTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	trips, err := api.GtfsManager.GetTripsByIDs(ctx, visibleTripIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -96,7 +96,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	var routes []gtfsdb.Route
 	if len(routeIDs) > 0 {
-		routes, err = utils.QueryInBatches(ctx, routeIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+		routes, err = api.GtfsManager.GetRoutesByIDs(ctx, routeIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -297,7 +297,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 		return nil, err
 	}
 
-	trips, err := utils.QueryInBatches(ctx, candidateIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	trips, err := api.GtfsManager.GetTripsByIDs(ctx, candidateIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +654,7 @@ func (api *RestAPI) activeTripInBoundsForAnchor(
 }
 
 func (api *RestAPI) stopTimesByTrip(ctx context.Context, tripIDs []string) (map[string][]gtfsdb.StopTime, error) {
-	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
+	stopTimes, err := api.GtfsManager.GetStopTimesForTripIDs(ctx, tripIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +693,7 @@ func (api *RestAPI) shapePointsByShapeIDs(ctx context.Context, shapeIDs []string
 		return byID, nil
 	}
 
-	shapePoints, err := utils.QueryInBatches(ctx, shapeIDs, api.GtfsManager.GtfsDB.Queries.GetShapePointsByIDs)
+	shapePoints, err := api.GtfsManager.GetShapePointsByIDs(ctx, shapeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +838,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	var allStopIDs []string
 
 	if request.IncludeSchedule {
-		stopTimesRaw, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, validVehicleTrips)
+		stopTimesRaw, err := api.GtfsManager.GetStopTimesForTripIDs(ctx, validVehicleTrips)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return nil, nil
@@ -868,7 +868,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 					}
 				}
 				if len(missingRouteIDs) > 0 {
-					routes, routeErr := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, missingRouteIDs)
+					routes, routeErr := api.GtfsManager.GetRoutesByIDs(ctx, missingRouteIDs)
 					if routeErr != nil {
 						reqLogger.Warn("failed to fetch block trip routes", "agency_id", agencyID, "error", routeErr)
 						continue
@@ -891,7 +891,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 
 	stopCoords := make(map[string]struct{ lat, lon float64 })
 	if len(allStopIDs) > 0 {
-		stopsRaw, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, allStopIDs)
+		stopsRaw, err := api.GtfsManager.GetStopsByIDs(ctx, allStopIDs)
 		if err == nil {
 			for _, s := range stopsRaw {
 				stopCoords[s.ID] = struct{ lat, lon float64 }{lat: s.Lat, lon: s.Lon}
@@ -1071,7 +1071,7 @@ func (api *RestAPI) buildScheduleForTrip(
 		shapePoints = shapeRowsToPoints(shapeRows)
 	}
 
-	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GetTrip(ctx, tripID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -1108,7 +1108,7 @@ func buildStopTimesList(api *RestAPI, ctx context.Context, stopTimes []gtfsdb.St
 		stopIDs[i] = st.StopID
 	}
 
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDs)
 
 	// Create a map for quick stop coordinate lookup
 	stopCoords := make(map[string]struct{ lat, lon float64 })
@@ -1242,7 +1242,7 @@ func (rb *referenceBuilder) enrichTripsData() error {
 		return nil
 	}
 
-	trips, err := rb.api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(rb.ctx, tripIDs)
+	trips, err := rb.api.GtfsManager.GetTripsByIDs(rb.ctx, tripIDs)
 	if err != nil {
 		return fmt.Errorf("failed to batch fetch trips for references: %w", err)
 	}
@@ -1284,7 +1284,7 @@ func (rb *referenceBuilder) collectAgenciesAndRoutes() error {
 		return nil
 	}
 
-	routes, err := rb.api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(rb.ctx, routeIDs)
+	routes, err := rb.api.GtfsManager.GetRoutesByIDs(rb.ctx, routeIDs)
 	if err != nil {
 		return err
 	}

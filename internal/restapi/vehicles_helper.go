@@ -166,7 +166,7 @@ func (api *RestAPI) BuildVehicleStatus(
 // a trip running late.
 func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) (string, servicedate.Date) {
 	serviceDay := servicedate.Of(referenceTime)
-	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, nominalTripID)
+	nominalTrip, err := api.GtfsManager.GetTrip(ctx, nominalTripID)
 	if err != nil {
 		return nominalTripID, serviceDay
 	}
@@ -206,7 +206,7 @@ func (api *RestAPI) nominalTripServiceDate(ctx context.Context, trip gtfsdb.Trip
 // activeTripInBlockAt returns the block trip whose scheduled window contains
 // offsetNs on serviceDay's active services, if any.
 func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay servicedate.Date, offsetNs int64) (string, bool) {
-	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
+	serviceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 	if err != nil || len(serviceIDs) == 0 {
 		return "", false
 	}

@@ -159,14 +159,14 @@ func (api *RestAPI) searchStopsHandler(w http.ResponseWriter, r *http.Request) {
 		stopIDs[i] = s.ID
 	}
 
-	routesRows, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDs)
+	routesRows, err := api.GtfsManager.GetRoutesForStops(ctx, stopIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, fmt.Errorf("failed to fetch routes for stops: %w", err))
 		return
 	}
 	utils.SortRoutesForStopsRowsByName(routesRows)
 
-	agencyRows, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, stopIDs)
+	agencyRows, err := api.GtfsManager.GetAgenciesForStops(ctx, stopIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, fmt.Errorf("failed to fetch agencies for stops: %w", err))
 		return

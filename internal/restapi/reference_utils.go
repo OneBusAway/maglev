@@ -39,7 +39,7 @@ func (api *RestAPI) BuildRouteReferences(ctx context.Context, agencyID string, s
 		return []models.Route{}, nil
 	}
 
-	routes, err := utils.QueryInBatches(ctx, originalRouteIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+	routes, err := api.GtfsManager.GetRoutesByIDs(ctx, originalRouteIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func buildRouteModels(ctx context.Context, agencyID string, routes []gtfsdb.Rout
 // its bare (agency-less) route ID. The reference is labelled with the route's own
 // agency, which need not be the agency of the entity that referenced it.
 func (api *RestAPI) routeReferenceByID(ctx context.Context, routeID string) (models.Route, error) {
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GetRoute(ctx, routeID)
 	if err != nil {
 		return models.Route{}, err
 	}
@@ -283,7 +283,7 @@ func (api *RestAPI) appendTripRouteReferences(ctx context.Context, references *m
 		return nil
 	}
 
-	routes, err := utils.QueryInBatches(ctx, candidateIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+	routes, err := api.GtfsManager.GetRoutesByIDs(ctx, candidateIDs)
 	if err != nil {
 		return err
 	}
@@ -323,7 +323,7 @@ func (api *RestAPI) appendRouteAgencyReference(ctx context.Context, references *
 	}
 
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	routeAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, routeAgencyID)
+	routeAgency, err := api.GtfsManager.GetAgency(ctx, routeAgencyID)
 	if err != nil {
 		reqLogger.Warn("failed to fetch route agency for reference",
 			"agencyID", routeAgencyID, "error", err)
@@ -564,7 +564,7 @@ func stopModelsByIDs(api *RestAPI, ctx context.Context, agencyID string, stopIDs
 
 	uniqueStopIDs := dedupeStrings(stopIDs)
 
-	stopsDB, err := utils.QueryInBatches(ctx, uniqueStopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stopsDB, err := api.GtfsManager.GetStopsByIDs(ctx, uniqueStopIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -573,7 +573,7 @@ func stopModelsByIDs(api *RestAPI, ctx context.Context, agencyID string, stopIDs
 		stopMap[stop.ID] = stop
 	}
 
-	allRoutes, err := utils.QueryInBatches(ctx, uniqueStopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
+	allRoutes, err := api.GtfsManager.GetRoutesForStops(ctx, uniqueStopIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -829,7 +829,7 @@ func (api *RestAPI) routeIDsForStops(ctx context.Context, stops []gtfsdb.Stop) (
 		stopIDs[i] = stop.ID
 	}
 
-	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops)
+	rows, err := api.GtfsManager.GetRouteIDsForStops(ctx, stopIDs)
 	if err != nil {
 		return nil, fmt.Errorf("fetch routes for stop references: %w", err)
 	}
@@ -1043,7 +1043,7 @@ func (api *RestAPI) stopsReferencedBySchedulesAndStatuses(ctx context.Context, s
 		bareIDs = append(bareIDs, bareID)
 	}
 
-	stops, err := utils.QueryInBatches(ctx, bareIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, bareIDs)
 	return stops, stopIDsByBareID, err
 }
 

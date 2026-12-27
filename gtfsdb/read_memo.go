@@ -48,6 +48,133 @@ func WithReadMemo(ctx context.Context) context.Context {
 	})
 }
 
+// RememberTrip stores a Trip already read outside MemoReader in the request's
+// read memo, when ctx carries one. Cross-request caches use it so a caller
+// reading the row again later in the same request stays memo-only.
+func RememberTrip(ctx context.Context, trip Trip) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.trips[trip.ID] = trip
+	}
+}
+
+// RememberRoute stores a Route already read outside MemoReader in the
+// request's read memo, when ctx carries one.
+func RememberRoute(ctx context.Context, route Route) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.routes[route.ID] = route
+	}
+}
+
+// RememberActiveServiceIDs stores active service IDs for a date in the
+// request's read memo, when ctx carries one.
+func RememberActiveServiceIDs(ctx context.Context, date string, ids []string) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.activeServiceIDs[date] = slices.Clip(ids)
+	}
+}
+
+// RememberTripsByBlockID stores the trips of a block in the request's read
+// memo, when ctx carries one.
+func RememberTripsByBlockID(ctx context.Context, blockID sql.NullString, rows []GetTripsByBlockIDRow) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.tripsByBlockID[blockID] = slices.Clip(rows)
+	}
+}
+
+// RememberStopTimesForTrip stores a trip's stop times in the request's read
+// memo, when ctx carries one.
+func RememberStopTimesForTrip(ctx context.Context, tripID string, rows []StopTime) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.stopTimesByTripID[tripID] = slices.Clip(rows)
+	}
+}
+
+// RememberShapePointsByTripID stores a trip's shape points in the request's
+// read memo, when ctx carries one.
+func RememberShapePointsByTripID(ctx context.Context, tripID string, rows []GetShapePointsByTripIDRow) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.shapePointsByTrip[tripID] = slices.Clip(rows)
+	}
+}
+
+// RememberFrequenciesForTrip stores a trip's frequencies in the request's
+// read memo, when ctx carries one.
+func RememberFrequenciesForTrip(ctx context.Context, tripID string, rows []Frequency) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		memo.frequenciesByTrip[tripID] = slices.Clip(rows)
+	}
+}
+
+// LookupMemoTrip returns a trip already present in the request's read memo.
+// It never queries the database.
+func LookupMemoTrip(ctx context.Context, id string) (Trip, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		trip, ok := memo.trips[id]
+		return trip, ok
+	}
+	return Trip{}, false
+}
+
+// LookupMemoRoute returns a route already present in the request's read memo.
+// It never queries the database.
+func LookupMemoRoute(ctx context.Context, id string) (Route, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		route, ok := memo.routes[id]
+		return route, ok
+	}
+	return Route{}, false
+}
+
+// LookupMemoActiveServiceIDs returns active service IDs already present in the
+// request's read memo. It never queries the database.
+func LookupMemoActiveServiceIDs(ctx context.Context, date string) ([]string, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		ids, ok := memo.activeServiceIDs[date]
+		return slices.Clip(ids), ok
+	}
+	return nil, false
+}
+
+// LookupMemoTripsByBlockID returns block trips already present in the request's
+// read memo. It never queries the database.
+func LookupMemoTripsByBlockID(ctx context.Context, blockID sql.NullString) ([]GetTripsByBlockIDRow, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		rows, ok := memo.tripsByBlockID[blockID]
+		return slices.Clip(rows), ok
+	}
+	return nil, false
+}
+
+// LookupMemoStopTimesForTrip returns a trip's stop times already present in the
+// request's read memo. It never queries the database.
+func LookupMemoStopTimesForTrip(ctx context.Context, tripID string) ([]StopTime, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		rows, ok := memo.stopTimesByTripID[tripID]
+		return slices.Clip(rows), ok
+	}
+	return nil, false
+}
+
+// LookupMemoShapePointsByTripID returns a trip's shape points already present
+// in the request's read memo. It never queries the database.
+func LookupMemoShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		rows, ok := memo.shapePointsByTrip[id]
+		return slices.Clip(rows), ok
+	}
+	return nil, false
+}
+
+// LookupMemoFrequenciesForTrip returns a trip's frequencies already present in
+// the request's read memo. It never queries the database.
+func LookupMemoFrequenciesForTrip(ctx context.Context, tripID string) ([]Frequency, bool) {
+	if memo := readMemoFrom(ctx); memo != nil {
+		rows, ok := memo.frequenciesByTrip[tripID]
+		return slices.Clip(rows), ok
+	}
+	return nil, false
+}
+
 func readMemoFrom(ctx context.Context) *readMemo {
 	memo, _ := ctx.Value(readMemoKey{}).(*readMemo)
 	return memo

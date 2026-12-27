@@ -49,7 +49,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	currentAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+	currentAgency, err := api.GtfsManager.GetAgency(ctx, agencyID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			references := models.NewEmptyReferences()
@@ -78,7 +78,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	// still finds the row and the handler would return that agency's trips. An
 	// unknown route falls through to the empty 200 below: this endpoint does not
 	// 404 a missing route.
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GetRoute(ctx, routeID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -179,7 +179,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 
 	var fetchedTrips []gtfsdb.Trip
 	if len(tripIDs) > 0 {
-		fetchedTrips, err = api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, tripIDs)
+		fetchedTrips, err = api.GtfsManager.GetTripsByIDs(ctx, tripIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -208,7 +208,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			routeIDs = append(routeIDs, id)
 		}
 
-		routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, routeIDs)
+		routes, err := api.GtfsManager.GetRoutesByIDs(ctx, routeIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -1107,7 +1107,7 @@ func (api *RestAPI) routeZones(
 	for _, trip := range trips {
 		routeIDs[trip.RouteID] = struct{}{}
 	}
-	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, slices.Collect(maps.Keys(routeIDs)))
+	routes, err := api.GtfsManager.GetRoutesByIDs(ctx, slices.Collect(maps.Keys(routeIDs)))
 	if err != nil {
 		return nil, fmt.Errorf("fetch routes of block trips: %w", err)
 	}
@@ -1243,7 +1243,7 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 	if len(tripIDs) == 0 {
 		return nil, nil
 	}
-	trips, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	trips, err := api.GtfsManager.GetTripsByIDs(ctx, tripIDs)
 	if err != nil {
 		return nil, fmt.Errorf("fetch null-block trips: %w", err)
 	}
@@ -1446,7 +1446,7 @@ func (api *RestAPI) fillMissingTrips(ctx context.Context, sets *tripReferenceSet
 		missingIDs = append(missingIDs, id)
 	}
 
-	trips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, missingIDs)
+	trips, err := api.GtfsManager.GetTripsByIDs(ctx, missingIDs)
 	if err != nil {
 		logging.LogError(reqLogger, "failed to fetch trips for references", err)
 		return
@@ -1467,7 +1467,7 @@ func (api *RestAPI) fillRoutesAndAgencies(ctx context.Context, sets *tripReferen
 		return
 	}
 
-	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, routeIDs)
+	routes, err := api.GtfsManager.GetRoutesByIDs(ctx, routeIDs)
 	if err != nil {
 		logging.LogError(reqLogger, "failed to fetch routes for references", err)
 		return
@@ -1590,7 +1590,7 @@ func newTripReference(trip gtfsdb.Trip) models.Trip {
 // worse than keeping the unresolvable one the feed sent. A zero trip row
 // signals that neither lookup found a static trip.
 func (api *RestAPI) resolveDuplicatedBaseTrip(ctx context.Context, dupTripID string) (string, gtfsdb.Trip, error) {
-	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, dupTripID)
+	trip, err := api.GtfsManager.GetTrip(ctx, dupTripID)
 	if err == nil {
 		return dupTripID, trip, nil
 	}
@@ -1603,7 +1603,7 @@ func (api *RestAPI) resolveDuplicatedBaseTrip(ctx context.Context, dupTripID str
 		return dupTripID, gtfsdb.Trip{}, nil
 	}
 
-	strippedTrip, strippedErr := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, stripped)
+	strippedTrip, strippedErr := api.GtfsManager.GetTrip(ctx, stripped)
 	if strippedErr != nil {
 		if !errors.Is(strippedErr, sql.ErrNoRows) {
 			return "", gtfsdb.Trip{}, strippedErr

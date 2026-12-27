@@ -37,7 +37,7 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	currentAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+	currentAgency, err := api.GtfsManager.GetAgency(ctx, agencyID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -65,14 +65,14 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			api.validationErrorResponse(w, r, fieldErrors)
 			return
 		}
-		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
+		serviceIDs, err = api.GtfsManager.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
 	}
 
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GetRoute(ctx, routeID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -119,7 +119,7 @@ func (api *RestAPI) processRouteStops(ctx context.Context, agencyID string, rout
 	var shapePoints map[string][]coordPoint
 	if includePolylines {
 		shapeIDs = distinctShapeIDs(effectiveTrips)
-		rows, err := utils.QueryInBatches(ctx, shapeIDs, api.GtfsManager.GtfsDB.Queries.GetShapePointsByIDs)
+		rows, err := api.GtfsManager.GetShapePointsByIDs(ctx, shapeIDs)
 		if err != nil {
 			return models.RouteEntry{}, nil, err
 		}
@@ -188,7 +188,7 @@ func (api *RestAPI) loadRouteStopSequences(ctx context.Context, trips []gtfsdb.T
 		}
 	}
 
-	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDs)
 	if err != nil {
 		return routeStopSequences{}, nil, err
 	}
@@ -204,7 +204,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 		stopIDs = append(stopIDs, stop.ID)
 	}
 
-	routeRows, err := api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops(ctx, stopIDs)
+	routeRows, err := api.GtfsManager.GetRouteIDsForStops(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -20,6 +20,7 @@ func rebuildStopIndexes(t *testing.T, api *RestAPI) {
 	require.NoError(t, queries.BuildStopRoutes(ctx))
 	require.NoError(t, queries.ClearStopAgencies(ctx))
 	require.NoError(t, queries.BuildStopAgencies(ctx))
+	api.GtfsManager.InvalidateStaticReadCacheForTest()
 }
 
 // registerStopFixtureCleanup is registerFixtureCleanup for fixtures that add stops:

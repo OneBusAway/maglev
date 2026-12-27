@@ -527,7 +527,7 @@ func (api *RestAPI) nearbyStopsForLocation(
 		return nil, err
 	}
 
-	nearbyStops, err := utils.QueryInBatches(ctx, bareIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	nearbyStops, err := api.GtfsManager.GetStopsByIDs(ctx, bareIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -617,7 +617,7 @@ func nearbyCandidateIDs(ctx context.Context, candidates []gtfsdb.Stop, boxes []n
 // timezone instead of the matched stops' fallback.
 func (api *RestAPI) combinedIDsForNearbyStops(ctx context.Context, bareIDs []string, agencies *stopAgencyIndex) (map[string]string, error) {
 	combinedByBare := make(map[string]string, len(bareIDs))
-	agencyRows, err := utils.QueryInBatches(ctx, bareIDs, api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops)
+	agencyRows, err := api.GtfsManager.GetAgenciesForStops(ctx, bareIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -700,7 +700,8 @@ func groupStopsByLocation(ctx context.Context, stopIDs []string, agencies *stopA
 // collectActiveRoutesForGroup records the routes serving one timezone
 // bucket on its local service date.
 func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.Location, ids []string, queryTime time.Time, active stopRouteSets) error {
-	serviceIDs, err := api.activeServiceIDsForLocation(ctx, loc, queryTime)
+	dateStr := queryTime.In(loc).Format("20060102")
+	serviceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, dateStr)
 	if err != nil {
 		return err
 	}
@@ -708,16 +709,7 @@ func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.L
 		return nil
 	}
 
-	// service_ids + interval_end are reserved so stop_id batches stay under
-	// SQLite's bind limit when both slices are large.
-	rows, err := utils.QueryInBatchesReserving(ctx, ids, len(serviceIDs)+1,
-		func(ctx context.Context, batch []string) ([]gtfsdb.GetActiveRouteIDsForStopsInIntervalRow, error) {
-			return api.GtfsManager.GtfsDB.Queries.GetActiveRouteIDsForStopsInInterval(ctx, gtfsdb.GetActiveRouteIDsForStopsInIntervalParams{
-				StopIds:     batch,
-				ServiceIds:  serviceIDs,
-				IntervalEnd: int64(defaultServiceIntervalEnd),
-			})
-		})
+	rows, err := api.GtfsManager.GetActiveRouteIDsForStopsInInterval(ctx, dateStr, int64(defaultServiceIntervalEnd), ids)
 	if err != nil {
 		return err
 	}
@@ -731,7 +723,7 @@ func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.L
 // query date in the given agency timezone.
 func (api *RestAPI) activeServiceIDsForLocation(ctx context.Context, loc *time.Location, queryTime time.Time) ([]string, error) {
 	dateStr := queryTime.In(loc).Format("20060102")
-	return api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, dateStr)
+	return api.GtfsManager.GetActiveServiceIDsForDate(ctx, dateStr)
 }
 
 func recordStopRoute(routesByStop stopRouteSets, stopID, routeID string) {
@@ -748,7 +740,7 @@ func (api *RestAPI) filterLocationRoutesByType(ctx context.Context, stopIDs []st
 		return intervalRoutes, nil
 	}
 
-	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
+	rows, err := api.GtfsManager.GetRoutesForStops(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -834,7 +826,7 @@ func (api *RestAPI) agenciesForStops(ctx context.Context, stops []gtfsdb.Stop) (
 		byStopID[stop.ID] = ""
 	}
 
-	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops)
+	rows, err := api.GtfsManager.GetAgenciesForStops(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}

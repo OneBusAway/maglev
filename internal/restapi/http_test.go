@@ -95,6 +95,11 @@ func createTestApiWithClock(t testing.TB, c clock.Clock) *RestAPI {
 		GTFSDataPath: testDbPath,
 	}
 
+	// The shared test manager keeps its static cache across tests while tests
+	// add and delete fixture rows directly, so each test starts from a fresh
+	// cache generation.
+	testGtfsManager.InvalidateStaticReadCacheForTest()
+
 	application := &app.Application{
 		Config: appconf.Config{
 			Env:              appconf.EnvFlagToEnvironment("test"),
@@ -234,6 +239,7 @@ func createTestApiWithFeedAndClock(t testing.TB, feedPath string, c clock.Clock)
 
 	gtfsManager, err := gtfs.InitGTFSManager(context.Background(), gtfsConfig)
 	require.NoError(t, err)
+	gtfsManager.InvalidateStaticReadCacheForTest()
 
 	application := &app.Application{
 		Config: appconf.Config{

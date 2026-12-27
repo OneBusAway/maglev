@@ -195,6 +195,10 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 		logging.LogOperation(logger, "gtfs_static_data_unchanged",
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 	}
+	// Every successful reload can write static rows or refresh import
+	// metadata, including unchanged-feed expiry refreshes and the stop
+	// directions precomputed above. Replace the cache only after all writes.
+	manager.invalidateStaticReadCaches()
 
 	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
 	if boundsErr != nil {

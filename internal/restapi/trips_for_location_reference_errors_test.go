@@ -52,9 +52,10 @@ func TestTripsForLocationHandler_ReferenceBuildErrorsReturnSingleErrorResponse(t
 		{
 			name:       "trip enrichment lookup",
 			queryMatch: "-- name: GetTripsByIDs",
-			// The handler fetches visible trips first; reference enrichment is
-			// the next GetTripsByIDs call.
-			failOnCall: 2,
+			// The static read cache serves the reference enrichment's trip rows
+			// from the handler's earlier lookup, so a trip query failure must
+			// happen on that first lookup to exercise the error response.
+			failOnCall: 1,
 		},
 		{
 			name:       "agency reference lookup",
@@ -78,6 +79,7 @@ func TestTripsForLocationHandler_ReferenceBuildErrorsReturnSingleErrorResponse(t
 			require.NotEmpty(t, baseline.Data.List, "fixture must produce trips to build references for")
 
 			injectedErr := errors.New("injected reference lookup failure")
+			api.GtfsManager.InvalidateStaticReadCacheForTest()
 			failingDB := &tripsForLocationReferenceFailureDB{
 				DBTX:        api.GtfsManager.GtfsDB.DB,
 				queryMarker: tt.queryMatch,

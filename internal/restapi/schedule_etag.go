@@ -42,7 +42,7 @@ func (api *RestAPI) currentServiceDay(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(r.Context(), agencyID)
+	agency, err := api.GtfsManager.GetAgency(r.Context(), agencyID)
 	if err != nil {
 		return "", err
 	}

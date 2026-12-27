@@ -131,7 +131,7 @@ func (api *RestAPI) buildStopsListForAgency(ctx context.Context, agencyID string
 	}
 
 	// Batch fetch all stops
-	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func (api *RestAPI) buildStopsListForAgency(ctx context.Context, agencyID string
 	})
 
 	// Batch fetch all route IDs for these stops
-	routeIDsRows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops)
+	routeIDsRows, err := api.GtfsManager.GetRouteIDsForStops(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}

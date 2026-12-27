@@ -167,13 +167,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		return
 	}
 
-	stop, err := api.GtfsManager.GtfsDB.Queries.GetStop(ctx, stopCode)
+	stop, err := api.GtfsManager.GetStop(ctx, stopCode)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	stopAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, stopAgencyID)
+	stopAgency, err := api.GtfsManager.GetAgency(ctx, stopAgencyID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -190,13 +190,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		params.Time = &resolved
 	}
 
-	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GetTrip(ctx, tripID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, trip.RouteID)
+	route, err := api.GtfsManager.GetRoute(ctx, trip.RouteID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -212,7 +212,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// A lookup failure here must not silently fall back to the stop agency's timezone:
 	// that returns 200 with times computed from the wrong midnight.
 	if route.AgencyID != "" && route.AgencyID != stopAgency.ID {
-		routeAgency, agencyErr := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
+		routeAgency, agencyErr := api.GtfsManager.GetAgency(ctx, route.AgencyID)
 		if agencyErr != nil {
 			api.dbErrorResponse(w, r, agencyErr)
 			return
@@ -260,7 +260,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	serviceStart := serviceDate.Start(loc)
 
-	orderedStopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, tripID)
+	orderedStopTimes, err := api.GtfsManager.GetStopTimesForTrip(ctx, tripID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -340,7 +340,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	// Fetch the trip's frequency rows once and share them with BuildTripStatus.
-	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+	freqRows, freqErr := api.GtfsManager.GetFrequenciesForTrip(ctx, tripID)
 	if freqErr != nil {
 		api.serverErrorResponse(w, r, freqErr)
 		return
@@ -479,9 +479,9 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if tripStatus != nil && tripStatus.ActiveTripID != "" {
 		_, activeTripID, err := utils.ExtractAgencyIDAndCodeID(tripStatus.ActiveTripID)
 		if err == nil && activeTripID != tripID {
-			activeTrip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, activeTripID)
+			activeTrip, err := api.GtfsManager.GetTrip(ctx, activeTripID)
 			if err == nil {
-				activeRoute, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, activeTrip.RouteID)
+				activeRoute, err := api.GtfsManager.GetRoute(ctx, activeTrip.RouteID)
 				if err != nil {
 					reqLogger.Warn("failed to fetch route for active trip reference", "tripID", activeTripID, "error", err)
 				} else {
@@ -534,7 +534,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		stopIDsSlice = append(stopIDsSlice, sid)
 	}
 
-	batchedStops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDsSlice)
+	batchedStops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDsSlice)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch stops for references", "error", err)
 		batchedStops = nil
@@ -545,7 +545,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		stopDataMap[s.ID] = s
 	}
 
-	batchedRoutesForStops, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDsSlice)
+	batchedRoutesForStops, err := api.GtfsManager.GetRoutesForStops(ctx, stopIDsSlice)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch routes for stops", "error", err)
 		batchedRoutesForStops = nil
@@ -812,7 +812,7 @@ func (api *RestAPI) getPredictedTimes(
 // Resolve an undated skip to the trip's running service date, including trips
 // that continue past midnight, before removing a scheduled visit.
 func (api *RestAPI) undatedSkipMatchesServiceDate(ctx context.Context, update gtfs.Trip, tripID string, serviceDate time.Time) bool {
-	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	trip, err := api.GtfsManager.GetTrip(ctx, tripID)
 	if err != nil {
 		return false
 	}

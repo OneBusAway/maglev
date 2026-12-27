@@ -90,20 +90,20 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	currentDate := api.queryTimeForStops(ctx, queryParams.Get("time"), allAgencies).Format("20060102")
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, currentDate)
+	activeServiceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, currentDate)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
 	}
 
-	stopRouteIDs, err := api.routeIDsByStop(ctx, stopIDs, query, activeServiceIDs)
+	stopRouteIDs, err := api.routeIDsByStop(ctx, stopIDs, query, currentDate, activeServiceIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
 	}
 
 	// Batch query to get agencies for all stops
-	agenciesForStops, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, stopIDs)
+	agenciesForStops, err := api.GtfsManager.GetAgenciesForStops(ctx, stopIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -245,7 +245,7 @@ func (api *RestAPI) parentStationReferences(
 	}
 
 	bareParentIDs := slices.Sorted(maps.Keys(parentIDsByBareID))
-	parents, err := utils.QueryInBatches(ctx, bareParentIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	parents, err := api.GtfsManager.GetStopsByIDs(ctx, bareParentIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -297,7 +297,7 @@ func (api *RestAPI) queryTimeForStops(ctx context.Context, timeParam string, age
 func (api *RestAPI) routeIDsByStop(
 	ctx context.Context,
 	stopIDs []string,
-	stopCodeQuery string,
+	stopCodeQuery, currentDate string,
 	activeServiceIDs []string,
 ) (map[string][]stopRoute, error) {
 	byStop := make(map[string][]stopRoute)
@@ -306,7 +306,7 @@ func (api *RestAPI) routeIDsByStop(
 	}
 
 	if stopCodeQuery != "" {
-		rows, err := api.GtfsManager.GtfsDB.Queries.GetRouteIDsForStops(ctx, stopIDs)
+		rows, err := api.GtfsManager.GetRouteIDsForStops(ctx, stopIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -321,10 +321,7 @@ func (api *RestAPI) routeIDsByStop(
 		return byStop, nil
 	}
 
-	rows, err := api.GtfsManager.GtfsDB.Queries.GetActiveRouteIDsForStopsOnDate(ctx, gtfsdb.GetActiveRouteIDsForStopsOnDateParams{
-		StopIds:    stopIDs,
-		ServiceIds: activeServiceIDs,
-	})
+	rows, err := api.GtfsManager.GetActiveRouteIDsForStopsOnDate(ctx, currentDate, stopIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -37,7 +37,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, routeID)
+	route, err := api.GtfsManager.GetRoute(ctx, routeID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -47,7 +47,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+	agency, err := api.GtfsManager.GetAgency(ctx, agencyID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -77,7 +77,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		nulls.StringOrEmpty(route.Color),
 		nulls.StringOrEmpty(route.TextColor))
 
-	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, targetDate)
+	serviceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, targetDate)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -168,7 +168,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			rawTripIDs = append(rawTripIDs, trip.ID)
 		}
 
-		allStopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, rawTripIDs)
+		allStopTimes, err := api.GtfsManager.GetStopTimesForTripIDs(ctx, rawTripIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -210,7 +210,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if len(fallbackStopIDs) > 0 {
-			lastStops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, fallbackStopIDs)
+			lastStops, err := api.GtfsManager.GetStopsByIDs(ctx, fallbackStopIDs)
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
@@ -286,7 +286,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	if len(tripIDs) > 0 {
-		tripRows, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(ctx, tripIDs)
+		tripRows, err := api.GtfsManager.GetTripsByIDs(ctx, tripIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -393,7 +393,7 @@ func (api *RestAPI) orderGroupStops(ctx context.Context, trips []gtfsdb.Trip, st
 		sequences = append(sequences, sequence)
 	}
 
-	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDs)
 	if err != nil {
 		return nil, err
 	}

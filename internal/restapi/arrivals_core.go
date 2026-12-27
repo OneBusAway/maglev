@@ -230,7 +230,7 @@ func (api *RestAPI) discoverStopAgencies(ctx context.Context, in stopArrivalsInp
 		locations:   make(map[string]*time.Location),
 	}
 
-	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStop(ctx, in.StopCode)
+	routes, err := api.GtfsManager.GetRoutesForStop(ctx, in.StopCode)
 	if err != nil {
 		return stopAgencyDiscovery{}, fmt.Errorf("fetch routes for stop %s: %w", in.StopCode, err)
 	}
@@ -266,7 +266,7 @@ func (api *RestAPI) discoverStopAgencies(ctx context.Context, in stopArrivalsInp
 // is missing (sql.ErrNoRows), it returns (nil, nil) so the agency can be skipped.
 // Real database or timezone loading errors are returned.
 func (api *RestAPI) resolveAgencyLocation(ctx context.Context, agencyID string) (*time.Location, error) {
-	ag, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
+	ag, err := api.GtfsManager.GetAgency(ctx, agencyID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -378,7 +378,7 @@ func (api *RestAPI) stopTimesForGroupServiceDay(
 	serviceStart := serviceDate.Start(agencyLoc)
 	serviceDateStr := serviceDate.String()
 
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDateStr)
+	activeServiceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, serviceDateStr)
 	if err != nil {
 		return nil, fmt.Errorf("query active service IDs for %s: %w", serviceDateStr, err)
 	}
@@ -626,7 +626,7 @@ func (api *RestAPI) addRouteAlertsForStops(ctx context.Context, stopCodes []stri
 		return nil
 	}
 
-	rows, err := utils.QueryInBatches(ctx, stopCodes, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
+	rows, err := api.GtfsManager.GetRoutesForStops(ctx, stopCodes)
 	if err != nil {
 		return err
 	}
@@ -776,7 +776,7 @@ func (api *RestAPI) activeServicesForDate(ctx context.Context, serviceDateStr st
 		return set, nil
 	}
 
-	activeServiceIDs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, serviceDateStr)
+	activeServiceIDs, err := api.GtfsManager.GetActiveServiceIDsForDate(ctx, serviceDateStr)
 	if err != nil {
 		if dayOffset == 0 {
 			return nil, fmt.Errorf("query active service IDs for %s: %w", serviceDateStr, err)
@@ -965,12 +965,12 @@ func (api *RestAPI) batchArrivalEntities(ctx context.Context, allActiveStopTimes
 ) {
 	uniqueRouteIDs, uniqueTripIDs := uniqueRouteAndTripIDs(allActiveStopTimes)
 
-	allRoutes, err := utils.QueryInBatches(ctx, uniqueRouteIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+	allRoutes, err := api.GtfsManager.GetRoutesByIDs(ctx, uniqueRouteIDs)
 	if err != nil {
 		return nil, nil, tripStopIndex{}, nil, err
 	}
 
-	allTrips, err := utils.QueryInBatches(ctx, uniqueTripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	allTrips, err := api.GtfsManager.GetTripsByIDs(ctx, uniqueTripIDs)
 	if err != nil {
 		return nil, nil, tripStopIndex{}, nil, err
 	}
@@ -1088,7 +1088,7 @@ func (api *RestAPI) buildTripStopIndex(ctx context.Context, tripIDs []string) (t
 
 	// Ordered by (trip_id, stop_sequence), so each trip's running count is also
 	// the next row's position within that trip.
-	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
+	stopTimes, err := api.GtfsManager.GetStopTimesForTripIDs(ctx, tripIDs)
 	if err != nil {
 		return tripStopIndex{}, fmt.Errorf("query stop times for trip index: %w", err)
 	}
@@ -1406,7 +1406,7 @@ func (api *RestAPI) recordTripStatusReferences(ctx context.Context, status *mode
 		return
 	}
 
-	activeTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, activeTripID)
+	activeTrip, err := api.GtfsManager.GetTrip(ctx, activeTripID)
 	if err != nil {
 		reqLogger.Debug("skipping active trip reference: trip not found",
 			slog.String("activeTripID", activeTripID),
@@ -1416,7 +1416,7 @@ func (api *RestAPI) recordTripStatusReferences(ctx context.Context, status *mode
 	}
 	acc.trips[activeTrip.ID] = &activeTrip
 
-	activeRoute, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, activeTrip.RouteID)
+	activeRoute, err := api.GtfsManager.GetRoute(ctx, activeTrip.RouteID)
 	if err != nil {
 		reqLogger.Warn("failed to fetch route for active trip reference",
 			"tripID", activeTripID, "routeID", activeTrip.RouteID, "error", err)
@@ -1480,7 +1480,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 		// Get the route to determine the correct agency for trip/route IDs
 		route, ok := acc.routes[trip.RouteID]
 		if !ok {
-			fetchedRoute, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, trip.RouteID)
+			fetchedRoute, err := api.GtfsManager.GetRoute(ctx, trip.RouteID)
 			if err != nil {
 				reqLogger.Warn("failed to fetch route for trip reference", "tripID", trip.ID, "routeID", trip.RouteID, "error", err)
 				continue // Skip instead of falling back to the stop's agency
@@ -1612,7 +1612,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 	error,
 ) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
-	stops, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetStopsByIDs)
+	stops, err := api.GtfsManager.GetStopsByIDs(ctx, stopIDs)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch stop references", slog.Any("error", err))
 		stops = nil
@@ -1624,7 +1624,7 @@ func (api *RestAPI) loadStopReferenceData(ctx context.Context, stopIDs []string)
 	}
 
 	routesByStop := make(map[string][]gtfsdb.GetRoutesForStopsRow)
-	routeRows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
+	routeRows, err := api.GtfsManager.GetRoutesForStops(ctx, stopIDs)
 	if err != nil {
 		reqLogger.Warn("failed to batch fetch routes for stop references", slog.Any("error", err))
 		return stopsByID, routesByStop, nil
@@ -1670,7 +1670,7 @@ func (api *RestAPI) appendRouteReferences(ctx context.Context, references *model
 
 		// Add route agency to references if not already added
 		if !addedAgencyIDs[route.AgencyID] {
-			routeAgency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
+			routeAgency, err := api.GtfsManager.GetAgency(ctx, route.AgencyID)
 			if err != nil {
 				reqLogger.Warn("failed to fetch route agency for reference", "agencyID", route.AgencyID, "error", err)
 				continue

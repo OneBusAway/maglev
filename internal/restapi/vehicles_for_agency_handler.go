@@ -120,7 +120,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	for routeID := range routeIDSet {
 		routeIDs = append(routeIDs, routeID)
 	}
-	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs(ctx, routeIDs)
+	routes, err := api.GtfsManager.GetRoutesByIDs(ctx, routeIDs)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -261,7 +261,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			// For interlining, also add the active trip and its route to references.
 			if activeTripID != vehicle.Trip.ID.ID {
-				if activeTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, activeTripID); err == nil {
+				if activeTrip, err := api.GtfsManager.GetTrip(ctx, activeTripID); err == nil {
 					activeRouteID = activeTrip.RouteID
 					tripRefs[activeTripID] = models.Trip{
 						ID:      utils.FormCombinedID(id, activeTripID),
@@ -269,7 +269,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 					}
 					activeRoute, ok := routeByID[activeTrip.RouteID]
 					if !ok {
-						if fetched, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, activeTrip.RouteID); err == nil {
+						if fetched, err := api.GtfsManager.GetRoute(ctx, activeTrip.RouteID); err == nil {
 							activeRoute, ok = fetched, true
 							// Cache it so the situation lookup below stays free of queries.
 							routeByID[activeTrip.RouteID] = fetched

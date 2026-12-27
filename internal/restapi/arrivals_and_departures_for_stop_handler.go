@@ -85,13 +85,13 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		return
 	}
 
-	stop, err := api.GtfsManager.GtfsDB.Queries.GetStop(ctx, stopCode)
+	stop, err := api.GtfsManager.GetStop(ctx, stopCode)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, stopAgencyID)
+	agency, err := api.GtfsManager.GetAgency(ctx, stopAgencyID)
 	if err != nil {
 		// Unknown agency (e.g. wrong-case agency in the URL) is a client
 		// error — surface 404 instead of 500.
@@ -228,7 +228,7 @@ func getNearbyStopIDs(api *RestAPI, ctx context.Context, lat, lon float64, stopI
 	// Batch-resolve the owning agency for each nearby stop so that
 	// multi-agency feeds produce correct combined IDs.
 	stopAgencyMap := make(map[string]string, len(candidateIDs))
-	agencyRows, err := api.GtfsManager.GtfsDB.Queries.GetAgenciesForStops(ctx, candidateIDs)
+	agencyRows, err := api.GtfsManager.GetAgenciesForStops(ctx, candidateIDs)
 	if err != nil {
 		reqLogger.Warn("failed to resolve agencies for nearby stops, using fallback",
 			"error", err, "fallbackAgencyID", fallbackAgencyID)

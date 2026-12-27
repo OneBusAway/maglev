@@ -62,6 +62,7 @@ func TestArrivalsStopIndexQueryFailure(t *testing.T) {
 				{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout, "gateway timeout"},
 			} {
 				t.Run(failure.name, func(t *testing.T) {
+					api.GtfsManager.InvalidateStaticReadCacheForTest()
 					failingDB := &stopSearchFailureDB{
 						DBTX:       api.GtfsManager.GtfsDB.DB,
 						queryMatch: "-- name: GetStopTimesForTripIDs :many",

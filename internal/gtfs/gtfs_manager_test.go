@@ -849,6 +849,7 @@ func TestGetVehicleForTrip_ReturnsBlockLookupErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			manager.GtfsDB.Queries = gtfsdb.New(&expiredQueryDB{DBTX: manager.GtfsDB.DB, failingQuery: tt.failingQuery})
+			manager.InvalidateStaticReadCacheForTest()
 
 			vehicle, err := manager.GetVehicleForTrip(context.Background(), "T2")
 

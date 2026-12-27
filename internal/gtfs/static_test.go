@@ -245,8 +245,7 @@ func TestLogFeedExpiryClassifiesFractionalDayExpiry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			before := snapshot()
-			require.NoError(t, manager.GtfsDB.Queries.UpdateFeedExpiresAt(context.Background(),
-				sql.NullInt64{Int64: testClock.Now().Add(tt.offset).Unix(), Valid: true}))
+			manager.SetFeedExpiresAtForTest(context.Background(), testClock.Now().Add(tt.offset))
 			manager.logFeedExpiry(context.Background(), slog.Default())
 			after := snapshot()
 			for _, message := range messages {

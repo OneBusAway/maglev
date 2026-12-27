@@ -50,13 +50,17 @@ func (db *failingBlockTripsDB) QueryContext(ctx context.Context, query string, a
 func failBlockTripsLookup(t *testing.T, api *RestAPI, blockID string) *failingBlockTripsDB {
 	t.Helper()
 	original := api.GtfsManager.GtfsDB.Queries
-	t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = original })
+	t.Cleanup(func() {
+		api.GtfsManager.GtfsDB.Queries = original
+		api.GtfsManager.InvalidateStaticReadCacheForTest()
+	})
 
 	failing := &failingBlockTripsDB{
 		DBTX:    api.GtfsManager.GtfsDB.DB,
 		blockID: sql.NullString{String: blockID, Valid: true},
 	}
 	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(failing)
+	api.GtfsManager.InvalidateStaticReadCacheForTest()
 	return failing
 }
 

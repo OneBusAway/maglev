@@ -23,13 +23,13 @@ func (api *RestAPI) tripHandler(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, id)
+	trip, err := api.GtfsManager.GetTrip(ctx, id)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
 
-	route, err := api.GtfsManager.GtfsDB.Queries.GetRoute(ctx, trip.RouteID)
+	route, err := api.GtfsManager.GetRoute(ctx, trip.RouteID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -41,7 +41,7 @@ func (api *RestAPI) tripHandler(w http.ResponseWriter, r *http.Request) {
 
 	// route.AgencyID was just read from the database, so a failure here is a
 	// server-side problem rather than a client asking for something absent.
-	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, route.AgencyID)
+	agency, err := api.GtfsManager.GetAgency(ctx, route.AgencyID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return

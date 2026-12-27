@@ -24,7 +24,7 @@ func (api *RestAPI) stopHandler(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	stop, err := api.GtfsManager.GtfsDB.Queries.GetStop(ctx, stopID)
+	stop, err := api.GtfsManager.GetStop(ctx, stopID)
 	if err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
@@ -34,7 +34,7 @@ func (api *RestAPI) stopHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStop(ctx, stopID)
+	routes, err := api.GtfsManager.GetRoutesForStop(ctx, stopID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -161,7 +161,7 @@ func (api *RestAPI) stopHandler(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(agencyIDs)
 
 		for _, aid := range agencyIDs {
-			agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, aid)
+			agency, err := api.GtfsManager.GetAgency(ctx, aid)
 			if err != nil {
 				api.dbErrorResponse(w, r, err)
 				return

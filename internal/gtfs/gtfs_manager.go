@@ -121,6 +121,10 @@ type Manager struct {
 	// Tracks the last stored vehicle-positions payload per feed, so vehicles
 	// age out on their own clock while sibling sub-feeds keep succeeding.
 	feedVehicleLastSuccess map[string]time.Time
+
+	// staticReadCache stores read-only query results derived from the imported
+	// static GTFS tables. A reload replaces the whole generation pointer.
+	staticReadCache atomic.Pointer[staticReadCache]
 }
 
 // clearFeedData removes stale data for a specific feed when the staleness threshold is crossed
@@ -403,7 +407,22 @@ func (manager *Manager) Shutdown(ctx context.Context) error {
 
 // GetAgencies returns all agencies from the database.
 func (manager *Manager) GetAgencies(ctx context.Context) ([]gtfsdb.Agency, error) {
-	return manager.GtfsDB.Queries.ListAgencies(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cache := manager.readCache()
+	if list := cache.agencies.Load(); list != nil {
+		return slices.Clip(*list), nil
+	}
+	agencies, err := manager.GtfsDB.Queries.ListAgencies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agencies = slices.Clip(agencies)
+	if cache.agencies.CompareAndSwap(nil, &agencies) {
+		return slices.Clip(agencies), nil
+	}
+	return slices.Clip(*cache.agencies.Load()), nil
 }
 
 // GetTrips returns up to limit trips from the database.
@@ -417,7 +436,7 @@ func (manager *Manager) GetStops(ctx context.Context) ([]gtfsdb.Stop, error) {
 
 // IMPORTANT: Caller must hold manager.RLock() before calling this method.
 func (manager *Manager) FindAgency(ctx context.Context, id string) (*gtfsdb.Agency, error) {
-	agency, err := manager.GtfsDB.Queries.GetAgency(ctx, id)
+	agency, err := manager.GetAgency(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
@@ -489,7 +508,7 @@ func (manager *Manager) GetStopsForLocation(
 			stopIDs = append(stopIDs, stop.ID)
 		}
 
-		routesForStops, err := manager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDs)
+		routesForStops, err := manager.GetRoutesForStops(ctx, stopIDs)
 		if err != nil {
 			return nil, false, fmt.Errorf("query route types for stops: %w", err)
 		}
@@ -775,7 +794,7 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	requestedTrip, err := manager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
+	requestedTrip, err := manager.GetTrip(ctx, tripID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -790,7 +809,7 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 		return nil, nil
 	}
 
-	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, requestedTrip.BlockID)
+	blockTrips, err := manager.GetTripsByBlockID(ctx, requestedTrip.BlockID)
 	if err != nil {
 		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", requestedBlockID, err)
 	}
@@ -934,7 +953,7 @@ func (manager *Manager) IsServiceActiveOnDate(ctx context.Context, serviceID str
 // because compression middleware serves the same validator for identity
 // and compressed representations.
 func (manager *Manager) GetSystemETag(ctx context.Context) string {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := manager.importMetadata(ctx)
 	if err != nil || metadata.FileHash == "" {
 		return ""
 	}
@@ -944,7 +963,7 @@ func (manager *Manager) GetSystemETag(ctx context.Context) string {
 
 // FeedExpiresAt reads the feed expiry time from the database.
 func (manager *Manager) FeedExpiresAt(ctx context.Context) time.Time {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := manager.importMetadata(ctx)
 	if err != nil || !metadata.FeedExpiresAt.Valid {
 		return time.Time{}
 	}
@@ -958,6 +977,7 @@ func (manager *Manager) SetFeedExpiresAtForTest(ctx context.Context, t time.Time
 		v = sql.NullInt64{Int64: t.Unix(), Valid: true}
 	}
 	_ = manager.GtfsDB.Queries.UpdateFeedExpiresAt(ctx, v)
+	manager.invalidateStaticReadCaches()
 }
 
 // SetRealTimeTripsForTest manually sets realtime trips for testing purposes.
@@ -990,7 +1010,7 @@ func (manager *Manager) SetRealTimeVehiclesForTest(vehicles []gtfs.Vehicle, reta
 
 // GetStaticLastUpdated reads the timestamp when static GTFS data was last loaded from the database.
 func (manager *Manager) GetStaticLastUpdated(ctx context.Context) time.Time {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := manager.importMetadata(ctx)
 	if errors.Is(err, sql.ErrNoRows) || err != nil || metadata.ImportTime == 0 {
 		return time.Time{}
 	}
@@ -1036,6 +1056,7 @@ func (manager *Manager) SetFeedUpdateTimeForTest(feedID string, t time.Time) {
 // SetStaticLastUpdatedForTest writes the static data timestamp to the database for testing purposes.
 func (manager *Manager) SetStaticLastUpdatedForTest(ctx context.Context, t time.Time) {
 	_ = manager.GtfsDB.Queries.UpdateImportTime(ctx, t.UnixNano())
+	manager.invalidateStaticReadCaches()
 }
 
 // AddAlertForTest is a helper method used ONLY for testing to inject mock alerts safely.

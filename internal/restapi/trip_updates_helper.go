@@ -419,7 +419,7 @@ func (api *RestAPI) loadScheduledForTrips(ctx context.Context, tripIDs []string)
 	if len(tripIDs) == 0 {
 		return out
 	}
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, tripIDs)
+	stopTimes, err := api.GtfsManager.GetStopTimesForTripIDs(ctx, tripIDs)
 	if err != nil {
 		return out
 	}
@@ -881,7 +881,7 @@ func sequenceIdentifiesVisit(stu gtfs.StopTimeUpdate, staticStops map[int64]stri
 // stop_id map. It returns an empty map when the lookup fails.
 func (api *RestAPI) staticStopsForTrip(ctx context.Context, tripID string) map[int64]string {
 	stops := map[int64]string{}
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, tripID)
+	stopTimes, err := api.GtfsManager.GetStopTimesForTrip(ctx, tripID)
 	if err != nil {
 		return stops
 	}
