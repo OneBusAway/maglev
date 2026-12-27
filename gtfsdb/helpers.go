@@ -1016,53 +1016,31 @@ func feedInfoDate(date *time.Time) sql.NullString {
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
-	if err := q.ClearFeedInfo(ctx); err != nil {
-		return fmt.Errorf("error clearing feed_info: %w", err)
+	steps := []struct {
+		name  string
+		clear func(context.Context) error
+	}{
+		{"feed_info", q.ClearFeedInfo},
+		{"stop_agencies", q.ClearStopAgencies},
+		{"stop_routes", q.ClearStopRoutes},
+		{"block_layover", q.ClearBlockLayovers},
+		{"block_trip_entry", q.ClearBlockTripEntries},
+		{"block_trip_index", q.ClearBlockTripIndices},
+		{"frequencies", q.ClearFrequencies},
+		{"stop_times", q.ClearStopTimes},
+		{"shapes", q.ClearShapes},
+		{"trips", q.ClearTrips},
+		{"calendar dates", q.ClearCalendarDates},
+		{"calendar", q.ClearCalendar},
+		{"stops", q.ClearStops},
+		{"routes", q.ClearRoutes},
+		{"agencies", q.ClearAgencies},
+		{"translations", q.ClearTranslations},
 	}
-	if err := q.ClearStopAgencies(ctx); err != nil {
-		return fmt.Errorf("error clearing stop_agencies: %w", err)
-	}
-	if err := q.ClearStopRoutes(ctx); err != nil {
-		return fmt.Errorf("error clearing stop_routes: %w", err)
-	}
-	if err := q.ClearBlockLayovers(ctx); err != nil {
-		return fmt.Errorf("error clearing block_layover: %w", err)
-	}
-	if err := q.ClearBlockTripEntries(ctx); err != nil {
-		return fmt.Errorf("error clearing block_trip_entry: %w", err)
-	}
-	if err := q.ClearBlockTripIndices(ctx); err != nil {
-		return fmt.Errorf("error clearing block_trip_index: %w", err)
-	}
-	if err := q.ClearFrequencies(ctx); err != nil {
-		return fmt.Errorf("error clearing frequencies: %w", err)
-	}
-	if err := q.ClearStopTimes(ctx); err != nil {
-		return fmt.Errorf("error clearing stop_times: %w", err)
-	}
-	if err := q.ClearShapes(ctx); err != nil {
-		return fmt.Errorf("error clearing shapes: %w", err)
-	}
-	if err := q.ClearTrips(ctx); err != nil {
-		return fmt.Errorf("error clearing trips: %w", err)
-	}
-	if err := q.ClearCalendarDates(ctx); err != nil {
-		return fmt.Errorf("error clearing calendar dates: %w", err)
-	}
-	if err := q.ClearCalendar(ctx); err != nil {
-		return fmt.Errorf("error clearing calendar: %w", err)
-	}
-	if err := q.ClearStops(ctx); err != nil {
-		return fmt.Errorf("error clearing stops: %w", err)
-	}
-	if err := q.ClearRoutes(ctx); err != nil {
-		return fmt.Errorf("error clearing routes: %w", err)
-	}
-	if err := q.ClearAgencies(ctx); err != nil {
-		return fmt.Errorf("error clearing agencies: %w", err)
-	}
-	if err := q.ClearTranslations(ctx); err != nil {
-		return fmt.Errorf("error clearing translations: %w", err)
+	for _, step := range steps {
+		if err := step.clear(ctx); err != nil {
+			return fmt.Errorf("error clearing %s: %w", step.name, err)
+		}
 	}
 	return nil
 }
