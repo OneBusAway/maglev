@@ -327,7 +327,8 @@ func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, ag
 	if err != nil {
 		return nil, err
 	}
-	if vehicle == nil || vehicle.ID == nil || vehicle.Trip == nil || responseVehicleID(agencyID, vehicle) != requestedID {
+	if vehicle == nil || vehicle.ID == nil || vehicle.Trip == nil || responseVehicleID(agencyID, vehicle) != requestedID ||
+		(!isTripUpdateVehicle(vehicle) && api.positionVehicleByID(requestedID, agencyID) == nil) {
 		return api.requestedPositionVehicle(ctx, requestedID, agencyID, tripID, serviceDate), nil
 	}
 	if !isTripUpdateVehicle(vehicle) && !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) {
