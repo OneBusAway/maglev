@@ -34,6 +34,8 @@ type FeedInfoMetadata struct {
 	ContactURL    string `json:"contactUrl,omitempty"`
 }
 
+const metadataFreshnessError = "reading data freshness failed"
+
 // metadataHandler returns system metadata including data freshness indicators.
 func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -48,7 +50,7 @@ func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 	tx, err := api.GtfsManager.GtfsDB.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		logging.LogError(logging.ForComponent(r.Context(), "http_server"), "starting metadata transaction failed", err)
-		writeMetadataUnavailable(w, "reading data freshness failed")
+		writeMetadataUnavailable(w, metadataFreshnessError)
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -57,8 +59,8 @@ func (api *RestAPI) metadataHandler(w http.ResponseWriter, r *http.Request) {
 
 	freshness, err := api.dataFreshnessWithQueries(r.Context(), qtx)
 	if err != nil {
-		logging.LogError(logging.ForComponent(r.Context(), "http_server"), "reading data freshness failed", err)
-		writeMetadataUnavailable(w, "reading data freshness failed")
+		logging.LogError(logging.ForComponent(r.Context(), "http_server"), metadataFreshnessError, err)
+		writeMetadataUnavailable(w, metadataFreshnessError)
 		return
 	}
 
