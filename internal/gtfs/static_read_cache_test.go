@@ -538,6 +538,70 @@ func TestStaticReadCache_DoesNotCacheErrors(t *testing.T) {
 	assert.Equal(t, 2, counter.count)
 }
 
+func TestStaticReadCache_DoesNotCacheEmptyLookups(t *testing.T) {
+	manager, counter := newStaticCacheTestManager(t)
+	ctx := context.Background()
+
+	counter.count = 0
+	for range 2 {
+		ids, err := manager.GetActiveServiceIDsForDate(ctx, "19000101")
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+	}
+	assert.Equal(t, 2, counter.count, "empty active-service results for arbitrary dates must not be cached")
+
+	counter.count = 0
+	unknownBlock := sql.NullString{String: "UNKNOWN_BLOCK", Valid: true}
+	for range 2 {
+		rows, err := manager.GetTripsByBlockID(ctx, unknownBlock)
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	}
+	assert.Equal(t, 2, counter.count, "empty trip results for unknown block IDs must not be cached")
+}
+
+func TestStaticReadCache_GetRoutesForStopReturnsIndependentCopy(t *testing.T) {
+	manager, _ := newStaticCacheTestManager(t)
+	ctx := context.Background()
+
+	first, err := manager.GetRoutesForStop(ctx, "S1")
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+	wantFirst := first[0]
+
+	first[0].ID = "mutated"
+	first[0].ShortName = sql.NullString{String: "mutated", Valid: true}
+
+	second, err := manager.GetRoutesForStop(ctx, "S1")
+	require.NoError(t, err)
+	require.NotEmpty(t, second)
+	assert.Equal(t, wantFirst, second[0], "mutating a returned slice must not alter the cached routes")
+}
+
+func TestStaticReadCache_ImportMetadataWaitHonorsContext(t *testing.T) {
+	manager, _ := newStaticCacheTestManager(t)
+	cache := manager.readCache()
+	cache.metadataLock <- struct{}{}
+	defer func() { <-cache.metadataLock }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := manager.importMetadata(ctx)
+		done <- err
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("importMetadata did not stop waiting when its context was canceled")
+	}
+}
+
 // TestStaticReadCache_InvalidationReplacesGeneration verifies a test
 // invalidation discards cached rows and reads the new database values.
 func TestStaticReadCache_InvalidationReplacesGeneration(t *testing.T) {

@@ -186,6 +186,11 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	}
 
 	if changed {
+		// The import has committed. Replace the cache before the slower
+		// direction precompute so concurrent reads do not pair cached rows from
+		// the previous feed with the new database.
+		manager.invalidateStaticReadCaches()
+
 		// The parsed feed became garbage when storeConfiguredFeed returned.
 		// Collecting it now, and returning its pages to the OS, keeps it out
 		// of the precompute's memory and out of the process's footprint.
@@ -197,7 +202,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	}
 	// Every successful reload can write static rows or refresh import
 	// metadata, including unchanged-feed expiry refreshes and the stop
-	// directions precomputed above. Replace the cache only after all writes.
+	// directions precomputed above. Replace the cache again after all writes.
 	manager.invalidateStaticReadCaches()
 
 	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)

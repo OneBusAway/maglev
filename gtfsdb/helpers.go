@@ -792,11 +792,14 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 	counts, err := c.TableCounts()
 	if err != nil {
+		// The import is already committed. Diagnostics failing must not turn a
+		// successful reload into an error, or callers would skip cache
+		// invalidation while the new feed is live.
 		logging.LogError(logger, "Error getting table counts", err)
-		return false, fmt.Errorf("failed to get table counts: %w", err)
-	}
-	for k, v := range counts {
-		logging.LogOperation(logger, "table_count", slog.String("table", k), slog.Int("count", v), slog.Bool("static_matches", v == staticCounts[k]))
+	} else {
+		for k, v := range counts {
+			logging.LogOperation(logger, "table_count", slog.String("table", k), slog.Int("count", v), slog.Bool("static_matches", v == staticCounts[k]))
+		}
 	}
 
 	return true, nil

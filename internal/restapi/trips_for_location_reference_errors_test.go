@@ -43,18 +43,18 @@ func (db *tripsForLocationReferenceFailureDB) QueryContext(
 	return db.DBTX.QueryContext(ctx, query, args...)
 }
 
-func TestTripsForLocationHandler_ReferenceBuildErrorsReturnSingleErrorResponse(t *testing.T) {
+func TestTripsForLocationHandler_QueryErrorsReturnSingleErrorResponse(t *testing.T) {
 	tests := []struct {
 		name       string
 		queryMatch string
 		failOnCall int
 	}{
 		{
-			name:       "trip enrichment lookup",
+			name:       "initial trip lookup",
 			queryMatch: "-- name: GetTripsByIDs",
 			// The static read cache serves the reference enrichment's trip rows
-			// from the handler's earlier lookup, so a trip query failure must
-			// happen on that first lookup to exercise the error response.
+			// from the handler's earlier lookup, so a trip query failure here
+			// exercises the handler's initial lookup error path.
 			failOnCall: 1,
 		},
 		{
@@ -96,7 +96,7 @@ func TestTripsForLocationHandler_ReferenceBuildErrorsReturnSingleErrorResponse(t
 			)
 			api.tripsForLocationHandler(recorder, request)
 
-			require.Equal(t, 1, failingDB.failures, "the targeted reference query must fail exactly once")
+			require.Equal(t, 1, failingDB.failures, "the targeted query must fail exactly once")
 			require.Equal(t, http.StatusInternalServerError, recorder.Code)
 
 			var response struct {
@@ -109,4 +109,35 @@ func TestTripsForLocationHandler_ReferenceBuildErrorsReturnSingleErrorResponse(t
 			require.Equal(t, "internal server error", response.Text)
 		})
 	}
+}
+
+func TestBuildReference_TripEnrichmentLookupError(t *testing.T) {
+	api := createTestApiWithFeedAndClock(
+		t,
+		models.GetFixturePath(t, "raba.zip"),
+		clock.NewMockClock(tripsForLocationServiceDayClock),
+	)
+
+	baselineResp, baseline := callAPIHandler[TripsForLocationResponse](
+		t, api, tripsForLocationURL(2.0, 3.0),
+	)
+	require.Equal(t, http.StatusOK, baselineResp.StatusCode)
+	require.NotEmpty(t, baseline.Data.List, "fixture must produce trips to build references for")
+
+	injectedErr := errors.New("injected trip enrichment failure")
+	api.GtfsManager.InvalidateStaticReadCacheForTest()
+	failingDB := &tripsForLocationReferenceFailureDB{
+		DBTX:        api.GtfsManager.GtfsDB.DB,
+		queryMarker: "-- name: GetTripsByIDs",
+		failOnCall:  1,
+		failWith:    injectedErr,
+	}
+	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(failingDB)
+
+	_, err := api.BuildReference(context.Background(), ReferenceParams{
+		IncludeTrip: true,
+		Trips:       []models.TripsForLocationListEntry{baseline.Data.List[0]},
+	})
+	require.ErrorIs(t, err, injectedErr)
+	require.Equal(t, 1, failingDB.failures, "trip enrichment must surface its query failure")
 }

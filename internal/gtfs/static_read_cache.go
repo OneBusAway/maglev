@@ -15,14 +15,14 @@ import (
 // static GTFS tables. A reload replaces the whole cache, so in-flight readers
 // keep a consistent view and no per-entry invalidation is needed.
 type staticReadCache struct {
-	metadata    atomic.Pointer[importMetadataEntry]
-	metadataMu  sync.Mutex
-	agencies    atomic.Pointer[[]gtfsdb.Agency]
-	activeDates sync.Map // service date -> []string
-	agencyByID  sync.Map // agency ID -> cachedResult[gtfsdb.Agency]
-	stopByID    sync.Map // stop ID -> cachedResult[gtfsdb.Stop]
-	routeByID   sync.Map // route ID -> cachedResult[gtfsdb.Route]
-	tripByID    sync.Map // trip ID -> cachedResult[gtfsdb.Trip]
+	metadata     atomic.Pointer[importMetadataEntry]
+	metadataLock chan struct{}
+	agencies     atomic.Pointer[[]gtfsdb.Agency]
+	activeDates  sync.Map // service date -> []string
+	agencyByID   sync.Map // agency ID -> cachedResult[gtfsdb.Agency]
+	stopByID     sync.Map // stop ID -> cachedResult[gtfsdb.Stop]
+	routeByID    sync.Map // route ID -> cachedResult[gtfsdb.Route]
+	tripByID     sync.Map // trip ID -> cachedResult[gtfsdb.Trip]
 
 	stopsByID   sync.Map
 	routesByID  sync.Map
@@ -69,7 +69,7 @@ type blockKey struct {
 }
 
 func newStaticReadCache() *staticReadCache {
-	return &staticReadCache{}
+	return &staticReadCache{metadataLock: make(chan struct{}, 1)}
 }
 
 func (manager *Manager) readCache() *staticReadCache {
@@ -106,10 +106,17 @@ func (manager *Manager) importMetadata(ctx context.Context) (gtfsdb.ImportMetada
 		return entry.value, nil
 	}
 
-	cache.metadataMu.Lock()
-	defer cache.metadataMu.Unlock()
+	select {
+	case cache.metadataLock <- struct{}{}:
+		defer func() { <-cache.metadataLock }()
+	case <-ctx.Done():
+		return gtfsdb.ImportMetadatum{}, ctx.Err()
+	}
 	if entry := cache.metadata.Load(); entry != nil {
 		return entry.value, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return gtfsdb.ImportMetadatum{}, err
 	}
 	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
 	if err != nil {
@@ -120,13 +127,16 @@ func (manager *Manager) importMetadata(ctx context.Context) (gtfsdb.ImportMetada
 }
 
 func (manager *Manager) GetActiveServiceIDsForDate(ctx context.Context, date string) ([]string, error) {
+	return manager.getActiveServiceIDsForDate(ctx, manager.readCache(), date)
+}
+
+func (manager *Manager) getActiveServiceIDsForDate(ctx context.Context, cache *staticReadCache, date string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if ids, ok := gtfsdb.LookupMemoActiveServiceIDs(ctx, date); ok {
 		return ids, nil
 	}
-	cache := manager.readCache()
 	if value, ok := cache.activeDates.Load(date); ok {
 		ids := slices.Clip(value.([]string))
 		gtfsdb.RememberActiveServiceIDs(ctx, date, ids)
@@ -137,7 +147,11 @@ func (manager *Manager) GetActiveServiceIDsForDate(ctx context.Context, date str
 		return nil, err
 	}
 	ids = slices.Clip(ids)
-	cache.activeDates.Store(date, ids)
+	// An empty result is not cached: dates come from query parameters, and
+	// caching them would let arbitrary dates grow the cache without bound.
+	if len(ids) > 0 {
+		cache.activeDates.Store(date, ids)
+	}
 	gtfsdb.RememberActiveServiceIDs(ctx, date, ids)
 	return slices.Clip(ids), nil
 }
@@ -472,6 +486,15 @@ func collectActiveRouteGroups[K comparable, T any](
 	return out
 }
 
+func cloneSlice[T any](s []T) []T {
+	if s == nil {
+		return nil
+	}
+	out := make([]T, len(s))
+	copy(out, s)
+	return out
+}
+
 func (manager *Manager) GetActiveRouteIDsForStopsOnDate(ctx context.Context, date string, ids []string) ([]gtfsdb.GetActiveRouteIDsForStopsOnDateRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -479,14 +502,14 @@ func (manager *Manager) GetActiveRouteIDsForStopsOnDate(ctx context.Context, dat
 	if len(ids) == 0 {
 		return []gtfsdb.GetActiveRouteIDsForStopsOnDateRow{}, nil
 	}
-	activeServiceIDs, err := manager.GetActiveServiceIDsForDate(ctx, date)
+	cache := manager.readCache()
+	activeServiceIDs, err := manager.getActiveServiceIDsForDate(ctx, cache, date)
 	if err != nil {
 		return nil, err
 	}
 	if len(activeServiceIDs) == 0 {
 		return []gtfsdb.GetActiveRouteIDsForStopsOnDateRow{}, nil
 	}
-	cache := manager.readCache()
 	keyFor := func(id string) activeRouteKey {
 		return activeRouteKey{date: date, stopID: id}
 	}
@@ -518,14 +541,14 @@ func (manager *Manager) GetActiveRouteIDsForStopsInInterval(ctx context.Context,
 	if len(ids) == 0 {
 		return []gtfsdb.GetActiveRouteIDsForStopsInIntervalRow{}, nil
 	}
-	activeServiceIDs, err := manager.GetActiveServiceIDsForDate(ctx, date)
+	cache := manager.readCache()
+	activeServiceIDs, err := manager.getActiveServiceIDsForDate(ctx, cache, date)
 	if err != nil {
 		return nil, err
 	}
 	if len(activeServiceIDs) == 0 {
 		return []gtfsdb.GetActiveRouteIDsForStopsInIntervalRow{}, nil
 	}
-	cache := manager.readCache()
 	keyFor := func(id string) activeRouteIntervalKey {
 		return activeRouteIntervalKey{date: date, stopID: id, intervalEnd: intervalEnd}
 	}
@@ -667,7 +690,11 @@ func (manager *Manager) GetTripsByBlockID(ctx context.Context, blockID sql.NullS
 		return nil, err
 	}
 	rows = slices.Clip(rows)
-	cache.tripsByBlock.Store(key, rows)
+	// Unknown vehicle/block IDs reach this lookup. Do not store an empty result
+	// for them, or arbitrary IDs would grow the cache without bound.
+	if len(rows) > 0 {
+		cache.tripsByBlock.Store(key, rows)
+	}
 	gtfsdb.RememberTripsByBlockID(ctx, blockID, rows)
 	return slices.Clip(rows), nil
 }
@@ -692,7 +719,7 @@ func (manager *Manager) GetRoutesForStop(ctx context.Context, stopID string) ([]
 	}
 	cache := manager.readCache()
 	if value, ok := cache.routesForStop.Load(stopID); ok {
-		return slices.Clip(value.([]gtfsdb.GetRoutesForStopRow)), nil
+		return cloneSlice(value.([]gtfsdb.GetRoutesForStopRow)), nil
 	}
 	rows, err := manager.GtfsDB.Queries.GetRoutesForStop(ctx, stopID)
 	if err != nil {
@@ -700,5 +727,5 @@ func (manager *Manager) GetRoutesForStop(ctx context.Context, stopID string) ([]
 	}
 	rows = slices.Clip(rows)
 	cache.routesForStop.Store(stopID, rows)
-	return slices.Clip(rows), nil
+	return cloneSlice(rows), nil
 }
