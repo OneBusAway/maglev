@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,6 +109,125 @@ func TestFetchFeedFileDownload(t *testing.T) {
 	assert.Empty(t, entries, "a failed download leaves no file behind")
 }
 
+func TestDownloadFeedFileDoesNotForwardAuthHeaderAcrossOrigins(t *testing.T) {
+	const secret = "static-feed-secret"
+	sourceHeader := make(chan string, 1)
+	targetHeader := make(chan string, 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHeader <- r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("static-feed-content"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHeader <- r.Header.Get("Authorization")
+		http.Redirect(w, r, target.URL+"/feed.zip", http.StatusFound)
+	}))
+	defer source.Close()
+
+	config := Config{
+		GtfsURL:               source.URL + "/feed.zip",
+		GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticAuthHeaderKey:   "Authorization",
+		StaticAuthHeaderValue: "Bearer " + secret,
+	}
+
+	feed, err := downloadFeedFile(context.Background(), config)
+	require.NoError(t, err)
+	defer feed.close()
+
+	assert.Equal(t, "Bearer "+secret, <-sourceHeader)
+	assert.Empty(t, <-targetHeader, "static feed credentials must not cross origins")
+}
+
+func TestDownloadFeedFileStaticHeaders(t *testing.T) {
+	tests := []struct {
+		name          string
+		authKey       string
+		authValue     string
+		staticHeaders map[string]string
+		wantHeaders   map[string]string
+	}{
+		{
+			name:          "headers map only authenticates download",
+			staticHeaders: map[string]string{"Authorization": "Bearer map-token", "X-Feed": "metro"},
+			wantHeaders:   map[string]string{"Authorization": "Bearer map-token", "X-Feed": "metro"},
+		},
+		{
+			name:          "merges non-conflicting legacy auth and headers map",
+			authKey:       "X-Api-Key",
+			authValue:     "legacy-secret",
+			staticHeaders: map[string]string{"X-Feed": "metro"},
+			wantHeaders:   map[string]string{"X-Api-Key": "legacy-secret", "X-Feed": "metro"},
+		},
+		{
+			name:          "headers map wins over legacy auth on key conflict",
+			authKey:       "authorization",
+			authValue:     "Bearer legacy-token",
+			staticHeaders: map[string]string{"Authorization": "Bearer map-token"},
+			wantHeaders:   map[string]string{"Authorization": "Bearer map-token"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotHeaders http.Header
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHeaders = r.Header.Clone()
+				_, _ = w.Write([]byte("static-feed-content"))
+			}))
+			defer server.Close()
+
+			config := Config{
+				GtfsURL:               server.URL + "/feed.zip",
+				GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+				StaticAuthHeaderKey:   tt.authKey,
+				StaticAuthHeaderValue: tt.authValue,
+				StaticHeaders:         tt.staticHeaders,
+			}
+
+			feed, err := downloadFeedFile(context.Background(), config)
+			require.NoError(t, err)
+			defer feed.close()
+
+			for key, want := range tt.wantHeaders {
+				assert.Equal(t, want, gotHeaders.Get(key))
+			}
+		})
+	}
+}
+
+func TestDownloadFeedFileDoesNotForwardStaticHeadersAcrossOrigins(t *testing.T) {
+	sourceHeader := make(chan string, 1)
+	targetHeader := make(chan string, 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHeader <- r.Header.Get("X-Feed-Token")
+		_, _ = w.Write([]byte("static-feed-content"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHeader <- r.Header.Get("X-Feed-Token")
+		http.Redirect(w, r, target.URL+"/feed.zip", http.StatusFound)
+	}))
+	defer source.Close()
+
+	config := Config{
+		GtfsURL:       source.URL + "/feed.zip",
+		GTFSDataPath:  filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticHeaders: map[string]string{"X-Feed-Token": "secret-map-token"},
+	}
+
+	feed, err := downloadFeedFile(context.Background(), config)
+	require.NoError(t, err)
+	defer feed.close()
+
+	assert.Equal(t, "secret-map-token", <-sourceHeader)
+	assert.Empty(t, <-targetHeader, "static feed headers must not cross origins")
+}
+
 func TestFeedHashIncludesGTFSTidy(t *testing.T) {
 	assert.Equal(t, "abc", feedHash("abc", Config{}))
 	assert.Equal(t, "abc+gtfstidy", feedHash("abc", Config{EnableGTFSTidy: true}))
@@ -168,6 +290,9 @@ func TestNewDownloadLocation(t *testing.T) {
 		{"relative database file", "gtfs.db", downloadLocation{".", "gtfs-static-gtfs.db-"}},
 		{"database URI", "file:/data/gtfs.db?cache=shared", downloadLocation{"/data", "gtfs-static-gtfs.db-"}},
 		{"relative database URI", "file:data/gtfs.db", downloadLocation{"data", "gtfs-static-gtfs.db-"}},
+		{"escaped relative database URI", "file:transit%20data/feed.db?cache=private", downloadLocation{"transit data", "gtfs-static-feed.db-"}},
+		{"literal plus and escaped percent in relative URI", "file:a+b/feed%2520.db", downloadLocation{"a+b", "gtfs-static-feed%20.db-"}},
+		{"invalid escape in relative URI", "file:transit%2Gdata/feed.db", inMemory},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -385,6 +510,46 @@ func TestReloadStaticSkipsParseWhenTidyFails(t *testing.T) {
 	assert.Equal(t, 1, counter.count("parsing_gtfs_data"), "a feed whose tidy failed must not be parsed again")
 }
 
+// TestParseTidiedDoesNotFallbackOnCanceledContext checks that context
+// cancellation aborts parseTidied instead of falling back to parseFile, while
+// an ordinary gtfstidy error still falls back.
+func TestParseTidiedDoesNotFallbackOnCanceledContext(t *testing.T) {
+	t.Run("canceled context", func(t *testing.T) {
+		installFakeGTFSTidy(t)
+		config := Config{
+			GtfsURL:        models.GetFixturePath(t, "raba.zip"),
+			GTFSDataPath:   filepath.Join(t.TempDir(), "gtfs.db"),
+			EnableGTFSTidy: true,
+		}
+		feed, err := fetchFeedFile(context.Background(), config)
+		require.NoError(t, err)
+		defer feed.close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		data, err := feed.parse(ctx, config)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, data)
+	})
+
+	t.Run("ordinary tidy failure", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		config := Config{
+			GtfsURL:        models.GetFixturePath(t, "raba.zip"),
+			GTFSDataPath:   filepath.Join(t.TempDir(), "gtfs.db"),
+			EnableGTFSTidy: true,
+		}
+		feed, err := fetchFeedFile(context.Background(), config)
+		require.NoError(t, err)
+		defer feed.close()
+
+		data, err := feed.parse(context.Background(), config)
+		require.NoError(t, err)
+		assert.Equal(t, rabaContentHash(t)+"+gtfstidy", data.Hash)
+	})
+}
+
 // TestParsedFeedFileIsClosedAndRemoved checks that the import streams from the
 // copy it already holds open, and that close closes and removes it.
 func TestParsedFeedFileIsClosedAndRemoved(t *testing.T) {
@@ -421,6 +586,31 @@ func TestFetchFeedFileDownloadErrorRedactsQuery(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "STATIC_ERROR_SECRET")
 	assert.Contains(t, err.Error(), appconf.RedactedValue)
+}
+
+func TestFetchFeedFile_RedactsMalformedRedirectLocation(t *testing.T) {
+	const sourceSecret = "STATIC_REDIRECT_SOURCE_SECRET"
+	const redirectSecret = "STATIC_REDIRECT_LOCATION_SECRET"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/bad%zz?token="+redirectSecret)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	sourceURL := server.URL + "/feed.zip?token=" + sourceSecret
+	_, err := fetchFeedFile(context.Background(), Config{GtfsURL: sourceURL})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), sourceSecret)
+	assert.NotContains(t, err.Error(), redirectSecret)
+	assert.Contains(t, err.Error(), "failed to parse Location header")
+
+	var gotURL *url.Error
+	require.ErrorAs(t, err, &gotURL)
+	require.Error(t, gotURL.Err)
+	assert.NotContains(t, gotURL.URL, sourceSecret)
+	assert.NotContains(t, gotURL.Error(), redirectSecret)
+	assert.NotContains(t, gotURL.Err.Error(), redirectSecret)
 }
 
 func TestFetchFeedFile_MalformedHTTPSourceErrorRedactsQuery(t *testing.T) {
@@ -462,4 +652,26 @@ func TestFetchFeedFileLogRedactsSource(t *testing.T) {
 	require.Contains(t, output, `"msg":"reading_gtfs_data"`)
 	assert.Contains(t, output, server.URL+"/feed.zip?"+appconf.RedactedValue)
 	assert.NotContains(t, output, secret)
+}
+
+func TestRemoteStaticRefreshUsesConfiguredInterval(t *testing.T) {
+	raba, err := os.ReadFile(models.GetFixturePath(t, "raba.zip"))
+	require.NoError(t, err)
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write(raba)
+	}))
+	t.Cleanup(server.Close)
+
+	ctx := context.Background()
+	manager, err := InitGTFSManager(ctx, Config{
+		GtfsURL:               server.URL,
+		GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticRefreshInterval: 50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, manager.Shutdown(ctx)) })
+	require.Eventually(t, func() bool { return downloads.Load() >= 2 }, 5*time.Second, 10*time.Millisecond,
+		"the background worker should fetch the remote feed again using the configured interval")
 }

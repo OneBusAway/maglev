@@ -12,9 +12,8 @@ import (
 func TestVehicleStatus_JSONFields(t *testing.T) {
 
 	t.Run("required fields always present", func(t *testing.T) {
-		vs := VehicleStatus{
-			VehicleID: "40_1234",
-		}
+		vs := NewVehicleStatus()
+		vs.VehicleID = "40_1234"
 
 		data, err := json.Marshal(vs)
 		require.NoError(t, err)
@@ -25,25 +24,23 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		assert.Contains(t, jsonStr, `"lastUpdateTime"`)
 		assert.Contains(t, jsonStr, `"lastLocationUpdateTime"`)
 		assert.Contains(t, jsonStr, `"location"`)
-		assert.Contains(t, jsonStr, `"tripId"`)
-		assert.Contains(t, jsonStr, `"tripStatus"`)
 
 		// Optional fields should be absent at the top level.
 		// Unmarshal to a map to avoid false positives from nested TripStatus JSON
 		// (which has its own phase/status/occupancyStatus without omitempty).
 		var top map[string]any
 		require.NoError(t, json.Unmarshal(data, &top))
-		assert.Equal(t, float64(0), top["occupancyCapacity"])
-		assert.Equal(t, float64(0), top["occupancyCount"])
+		assert.Equal(t, float64(-1), top["occupancyCapacity"])
+		assert.Equal(t, float64(-1), top["occupancyCount"])
 		assert.NotContains(t, top, "occupancyStatus")
 		assert.NotContains(t, top, "phase")
 		assert.NotContains(t, top, "status")
+		assert.NotContains(t, top, "tripId")
+		assert.NotContains(t, top, "tripStatus")
 
 		assert.Equal(t, float64(0), top["lastUpdateTime"], "lastUpdateTime must serialize as 0 when not set")
 		assert.Equal(t, float64(0), top["lastLocationUpdateTime"], "lastLocationUpdateTime must serialize as 0 when not set")
 		assert.Nil(t, top["location"], "location must serialize as JSON null when not set")
-		assert.Nil(t, top["tripStatus"], "tripStatus must serialize as JSON null when not set")
-		assert.Equal(t, "", top["tripId"], "tripId must serialize as empty string when not set")
 	})
 
 	t.Run("optional fields appear only when set", func(t *testing.T) {
@@ -82,8 +79,8 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		// Optional fields should be absent at the top level.
 		// Unmarshal to a map to avoid false positives from nested TripStatus JSON
 		// (which has its own phase/status/occupancyStatus without omitempty).
-		vs.OccupancyCapacity = 0
-		vs.OccupancyCount = 0
+		vs.OccupancyCapacity = -1
+		vs.OccupancyCount = -1
 		vs.OccupancyStatus = ""
 		vs.Phase = ""
 		vs.Status = ""
@@ -94,10 +91,12 @@ func TestVehicleStatus_JSONFields(t *testing.T) {
 		var top map[string]any
 		require.NoError(t, json.Unmarshal(data, &top))
 
-		assert.Equal(t, float64(0), top["occupancyCapacity"])
-		assert.Equal(t, float64(0), top["occupancyCount"])
+		assert.Equal(t, float64(-1), top["occupancyCapacity"])
+		assert.Equal(t, float64(-1), top["occupancyCount"])
 		assert.NotContains(t, top, "occupancyStatus")
 		assert.NotContains(t, top, "phase")
 		assert.NotContains(t, top, "status")
+		assert.Equal(t, "trip_1", top["tripId"])
+		assert.NotNil(t, top["tripStatus"])
 	})
 }

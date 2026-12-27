@@ -31,7 +31,7 @@ func (api *RestAPI) routeSearchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	routes, err := api.GtfsManager.SearchRoutes(ctx, query, maxCount+1)
+	routes, err := api.GtfsManager.SearchRoutesByPhrase(ctx, query, maxCount+1)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return

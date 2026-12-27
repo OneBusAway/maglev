@@ -18,6 +18,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/compass"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/nulls"
 )
@@ -165,17 +166,118 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
+// Version 6 reimports cached feeds to restore explicit agency IDs.
+const schemaVersion = 6
+
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
-	statements := strings.Split(ddl, "-- migrate") // Split DDL into individual statements
-	for _, stmt := range statements {
-		trimmedStmt := strings.TrimSpace(stmt)
-		if trimmedStmt == "" {
-			continue // Skip empty statements
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin migration transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var currentVersion int
+	err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&currentVersion)
+	if err != nil {
+		return fmt.Errorf("failed to get current schema version: %w", err)
+	}
+
+	// Do not attempt to downgrade a newer database.
+	if currentVersion > schemaVersion {
+		return fmt.Errorf(
+			"database schema version (%d) is newer than supported version (%d)",
+			currentVersion,
+			schemaVersion,
+		)
+	}
+
+	if currentVersion < schemaVersion {
+		// CREATE ... IF NOT EXISTS keeps an existing table's old tokenizer, so
+		// drop the search indexes here and refill them after the DDL.
+		var searchIndexes int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('routes_fts', 'stops_fts')`,
+		).Scan(&searchIndexes); err != nil {
+			return fmt.Errorf("failed to inspect search indexes: %w", err)
 		}
-		if _, err := db.ExecContext(ctx, trimmedStmt); err != nil {
-			return fmt.Errorf("error executing DDL statement [%s]: %w", trimmedStmt, err)
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS routes_fts; DROP TABLE IF EXISTS stops_fts`); err != nil {
+			return fmt.Errorf("failed to drop search indexes: %w", err)
+		}
+
+		statements := strings.Split(ddl, "-- migrate")
+
+		for _, stmt := range statements {
+			trimmedStmt := strings.TrimSpace(stmt)
+			if trimmedStmt == "" {
+				continue
+			}
+
+			if _, err := tx.ExecContext(ctx, trimmedStmt); err != nil {
+				return fmt.Errorf(
+					"error executing DDL statement [%s]: %w",
+					trimmedStmt,
+					err,
+				)
+			}
+		}
+
+		if searchIndexes > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO routes_fts (routes_fts) VALUES ('rebuild');
+				INSERT INTO stops_fts (rowid, id, stop_name) SELECT rowid, id, name FROM stops;
+			`); err != nil {
+				return fmt.Errorf("failed to rebuild search indexes: %w", err)
+			}
+		}
+
+		var hasTTSStopName int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+		).Scan(&hasTTSStopName); err != nil {
+			return fmt.Errorf("failed to inspect stops schema: %w", err)
+		}
+		if hasTTSStopName == 0 {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
+				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
+			}
+			// Invalidate file_source so the next startup re-imports the feed and
+			// populates tts_stop_name, while keeping file_hash intact (reimport logs
+			// slice FileHash[:8]).
+			var hasImportMetadata int
+			if err := tx.QueryRowContext(
+				ctx,
+				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
+			).Scan(&hasImportMetadata); err != nil {
+				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+			}
+			if hasImportMetadata > 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
+				}
+			}
+		}
+
+		if currentVersion > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE import_metadata SET file_hash = ''"); err != nil {
+				return fmt.Errorf("failed to invalidate metadata table: %w", err)
+			}
+		}
+
+		_, err = tx.ExecContext(
+			ctx,
+			fmt.Sprintf("PRAGMA user_version = %d", schemaVersion),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to update schema version: %w", err)
 		}
 	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit database migration: %w", err)
+	}
+
 	return nil
 }
 
@@ -303,8 +405,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 	// Clear the old data inside the same transaction so the import is atomic
 	if hasExisting {
+		hashPrefix := existingMetadata.FileHash
+		if len(hashPrefix) > 8 {
+			hashPrefix = hashPrefix[:8]
+		}
 		logging.LogOperation(logger, "gtfs_data_changed_reimporting",
-			slog.String("old_hash", existingMetadata.FileHash[:8]),
+			slog.String("old_hash", hashPrefix),
 			slog.String("new_hash", data.Hash[:8]))
 		if err := c.clearAllGTFSDataWithQueries(ctx, qtx); err != nil {
 			return false, fmt.Errorf("error clearing existing GTFS data: %w", err)
@@ -338,7 +444,26 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		singleAgencyID = data.Static.Agencies[0].Id
 	}
 
+	// routes.color and routes.text_color are CHECK (color IS NULL OR
+	// length(color) = 6), and SQLite counts that length in characters. A value
+	// whose character length is not six - a seven-character "E318370", a
+	// three-character "F00", or a multibyte value that passes a byte count -
+	// fails the insert and aborts the whole import, stopping Maglev from
+	// starting. A color is cosmetic, so an unusable value is stored as NULL
+	// instead, and reported once the transaction commits. storableRouteColor
+	// removes the whitespace and the leading '#' a feed may write around the
+	// digits before it checks them.
+	var droppedColors droppedRouteColors
 	for _, r := range data.Static.Routes {
+		color, colorOK := storableRouteColor(r.Color)
+		if !colorOK {
+			droppedColors.add(r.Id, "route_color", r.Color)
+		}
+		textColor, textColorOK := storableRouteColor(r.TextColor)
+		if !textColorOK {
+			droppedColors.add(r.Id, "route_text_color", r.TextColor)
+		}
+
 		route := CreateRouteParams{
 			ID:                r.Id,
 			AgencyID:          pickFirstAvailable(r.Agency.Id, singleAgencyID),
@@ -347,8 +472,8 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Desc:              nulls.String(r.Description),
 			Type:              int64(r.Type),
 			Url:               nulls.String(r.Url),
-			Color:             nulls.NonEmptyString(r.Color),
-			TextColor:         nulls.NonEmptyString(r.TextColor),
+			Color:             color,
+			TextColor:         textColor,
 			ContinuousPickup:  toNullInt64(int64(r.ContinuousPickup)),
 			ContinuousDropOff: toNullInt64(int64(r.ContinuousDropOff)),
 		}
@@ -372,12 +497,18 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		//
 		// Future: If pathways or station accessibility features are needed, consider
 		// making lat/lon nullable in the schema and updating handlers accordingly.
-		if s.Latitude == nil || s.Longitude == nil {
+		if !stopHasCoordinates(&s) {
 			continue
 		}
 		parentStation := ""
+		boarding := s.WheelchairBoarding
 		if s.Parent != nil {
 			parentStation = s.Parent.Id
+			if boarding == gtfs.WheelchairBoarding_NotSpecified &&
+				s.Parent.Type == gtfs.StopType_Station &&
+				(s.Type == gtfs.StopType_Stop || s.Type == gtfs.StopType_EntranceOrExit) {
+				boarding = s.Parent.WheelchairBoarding
+			}
 		}
 		params := CreateStopParams{
 			ID: s.Id,
@@ -393,10 +524,11 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Url:                nulls.String(s.Url),
 			LocationType:       toNullInt64(int64(s.Type)),
 			Timezone:           nulls.String(s.Timezone),
-			WheelchairBoarding: toNullInt64(int64(s.WheelchairBoarding)),
+			WheelchairBoarding: toNullInt64(int64(boarding)),
 			PlatformCode:       nulls.String(s.PlatformCode),
-			Direction:          sql.NullString{}, // Will be computed later
+			Direction:          nulls.NonEmptyString(compass.FromStopDirection(s.Direction)), // stops.txt direction, translated; NULL lets the precomputer use shapes
 			ParentStation:      nulls.NonEmptyString(parentStation),
+			TtsStopName:        nulls.NonEmptyString(s.TtsName),
 		}
 
 		allStopParams = append(allStopParams, params)
@@ -405,13 +537,40 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to create stops: %w", err)
 	}
 
+	var allTranslationParams []CreateTranslationParams
+	for _, t := range data.Static.Translations {
+		params := CreateTranslationParams{
+			TableName:   t.TableName,
+			FieldName:   t.FieldName,
+			Language:    t.Language,
+			Translation: t.Translation,
+			RecordID:    nulls.NonEmptyString(t.RecordId),
+			RecordSubID: nulls.NonEmptyString(t.RecordSubId),
+			FieldValue:  nulls.NonEmptyString(t.FieldValue),
+		}
+
+		allTranslationParams = append(allTranslationParams, params)
+	}
+	if err := c.bulkInsertTranslations(ctx, slices.Values(allTranslationParams), tx); err != nil {
+		return false, fmt.Errorf("unable to create translations: %w", err)
+	}
+
 	logging.LogOperation(logger, "agencies_and_routes_inserted",
 		slog.Int("agencies", len(data.Static.Agencies)),
 		slog.Int("routes", len(data.Static.Routes)))
 	logging.LogOperation(logger, "inserting_calendar",
 		slog.Int("count", len(data.Static.Services)))
 
+	// calendar is CHECK (start_date <= end_date). A feed with a row the other
+	// way round used to abort the whole import, taking every valid service with
+	// it. Java gives that service no regular days and keeps serving the rest of
+	// the feed, so the row is normalized instead: every weekday flag is cleared
+	// and the dates collapse to the original end_date. Trips and calendar_dates
+	// rows reference the service by id, so the row itself has to stay.
+	var invertedServices invertedCalendarRows
 	for _, s := range data.Static.Services {
+		startDate := s.StartDate.Format("20060102")
+		endDate := s.EndDate.Format("20060102")
 		params := CreateCalendarParams{
 			ID:        s.Id,
 			Monday:    boolToInt(s.Monday),
@@ -421,8 +580,23 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			Friday:    boolToInt(s.Friday),
 			Saturday:  boolToInt(s.Saturday),
 			Sunday:    boolToInt(s.Sunday),
-			StartDate: s.StartDate.Format("20060102"),
-			EndDate:   s.EndDate.Format("20060102"),
+			StartDate: startDate,
+			EndDate:   endDate,
+		}
+
+		if startDate > endDate {
+			// A service with no weekday flags is how a calendar_dates-only
+			// service is already stored, so no new kind of row appears, and the
+			// add-exceptions in calendar_dates still apply to it.
+			params.Monday = 0
+			params.Tuesday = 0
+			params.Wednesday = 0
+			params.Thursday = 0
+			params.Friday = 0
+			params.Saturday = 0
+			params.Sunday = 0
+			params.StartDate = endDate
+			invertedServices.add(s.Id, startDate, endDate)
 		}
 
 		_, err := qtx.CreateCalendar(ctx, params)
@@ -449,7 +623,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			TripHeadsign:         nulls.String(t.Headsign),
 			TripShortName:        nulls.String(t.ShortName),
 			DirectionID:          gtfsDirectionIDToDB(t.DirectionId),
-			BlockID:              nulls.String(t.BlockID),
+			BlockID:              nulls.NonEmptyString(t.BlockID),
 			ShapeID:              nulls.NonEmptyString(shapeID),
 			WheelchairAccessible: toNullInt64(int64(t.WheelchairAccessible)),
 			BikesAllowed:         toNullInt64(int64(t.BikesAllowed)),
@@ -468,8 +642,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to read stop times: %w", err)
 	}
 
-	// Collect frequency entries from all trips
+	// Collect frequency entries from all trips. The frequencies table rejects a
+	// row whose headway is not positive, whose exact_times is not 0 or 1, or whose
+	// start is not before its end, and the insert is INSERT OR IGNORE, so such a
+	// row would otherwise disappear without a trace.
 	var allFrequencyParams []CreateFrequencyParams
+	skippedFrequencies := 0
 	for _, t := range data.Static.Trips {
 		for _, f := range t.Frequencies {
 			params := CreateFrequencyParams{
@@ -479,8 +657,29 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 				HeadwaySecs: int64(f.Headway.Seconds()),
 				ExactTimes:  int64(f.ExactTimes),
 			}
+			if reason := unstorableFrequencyReason(params); reason != "" {
+				skippedFrequencies++
+				if skippedFrequencies <= maxLoggedSkippedFrequencies {
+					logger.Warn("skipping a frequency row the frequencies table cannot store",
+						slog.String("trip_id", params.TripID),
+						slog.Int64("start_time", params.StartTime),
+						slog.Int64("end_time", params.EndTime),
+						slog.Int64("headway_secs", params.HeadwaySecs),
+						slog.Int64("exact_times", params.ExactTimes),
+						slog.String("reason", reason))
+				}
+				continue
+			}
 			allFrequencyParams = append(allFrequencyParams, params)
 		}
+	}
+	if skippedFrequencies > 0 {
+		logging.LogOperation(logger, "frequencies_skipped",
+			slog.Int("count", skippedFrequencies))
+		// LogOperation writes at debug level, so the count is also reported at
+		// warning level where a default configuration keeps it.
+		logger.Warn("skipped frequency rows the frequencies table cannot store",
+			slog.Int("count", skippedFrequencies))
 	}
 	if len(allFrequencyParams) > 0 {
 		if err := c.bulkInsertFrequencies(ctx, slices.Values(allFrequencyParams), tx); err != nil {
@@ -555,19 +754,12 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("failed to bulk update trip time bounds: %w", err)
 	}
 
-	logging.LogOperation(logger, "building_stop_agency_index")
-	if err := buildStopAgencyIndex(ctx, qtx); err != nil {
-		logging.LogError(logger, "Unable to build stop agency index", err)
+	logging.LogOperation(logger, "building_stop_indexes")
+	if err := buildStopIndexes(ctx, qtx); err != nil {
+		logging.LogError(logger, "Unable to build stop indexes", err)
 		return false, err
 	}
-	logging.LogOperation(logger, "stop_agency_index_built")
-
-	logging.LogOperation(logger, "building_stop_route_index")
-	if err := buildStopRouteIndex(ctx, qtx); err != nil {
-		logging.LogError(logger, "Unable to build stop route index", err)
-		return false, err
-	}
-	logging.LogOperation(logger, "stop_route_index_built")
+	logging.LogOperation(logger, "stop_indexes_built")
 
 	logging.LogOperation(logger, "building_block_layover_index")
 	if err := c.buildBlockLayoverIndex(ctx, allTripEnds, tx); err != nil {
@@ -585,6 +777,11 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("error committing import transaction: %w", err)
 	}
+
+	invertedServices.log(logger)
+	// Only report the dropped colors once the import is committed, so the log
+	// never claims a filter that a later rollback undid.
+	droppedColors.log(logger)
 
 	logging.LogOperation(logger, "optimizing_database")
 	if err := c.OptimizeDatabase(ctx); err != nil {
@@ -631,9 +828,19 @@ func shapePointParams(shapeID string, idx int, pt gtfs.ShapePoint) CreateShapePa
 	}
 }
 
+// buildStopIndexes rebuilds the stop indexes derived from stop_times: stop_routes, then
+// stop_agencies, which is built from it.
+func buildStopIndexes(ctx context.Context, qtx *Queries) error {
+	if err := buildStopRouteIndex(ctx, qtx); err != nil {
+		return err
+	}
+	return buildStopAgencyIndex(ctx, qtx)
+}
+
 // buildStopAgencyIndex repopulates stop_agencies from the routes currently serving each
-// stop. The table is rebuilt rather than updated in place because an import replaces the
-// whole feed, and a stop can change agency or lose its routes between feed versions.
+// stop, read from stop_routes, which must already be built. The table is rebuilt rather
+// than updated in place because an import replaces the whole feed, and a stop can change
+// agency or lose its routes between feed versions.
 func buildStopAgencyIndex(ctx context.Context, qtx *Queries) error {
 	if err := qtx.ClearStopAgencies(ctx); err != nil {
 		return fmt.Errorf("failed to clear stop agencies: %w", err)
@@ -656,6 +863,21 @@ func buildStopRouteIndex(ctx context.Context, qtx *Queries) error {
 	return nil
 }
 
+// CoalesceYYYYMMDD normalizes a sqlc interface{} SQLite TEXT date column
+// (string, []byte, or NULL) to a YYYYMMDD string. Empty means no value.
+func CoalesceYYYYMMDD(v interface{}) (string, error) {
+	switch d := v.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return d, nil
+	case []byte:
+		return string(d), nil
+	default:
+		return "", fmt.Errorf("unexpected type for YYYYMMDD column: %T", v)
+	}
+}
+
 // updateFeedExpiresAtFromCalendar persists the end of the latest service date
 // in the latest-expiring agency timezone. Call within a transaction so expiry
 // is atomic with the calendar and agency data it was derived from.
@@ -665,16 +887,9 @@ func updateFeedExpiresAtFromCalendar(ctx context.Context, qtx *Queries) error {
 		return fmt.Errorf("failed to get feed end date: %w", err)
 	}
 
-	var dateStr string
-	switch v := val.(type) {
-	case nil:
-		// No calendar data — feed_expires_at will be NULL.
-	case string:
-		dateStr = v
-	case []byte:
-		dateStr = string(v)
-	default:
-		return fmt.Errorf("unexpected type from GetFeedEndDate: %T", val)
+	dateStr, err := CoalesceYYYYMMDD(val)
+	if err != nil {
+		return fmt.Errorf("GetFeedEndDate: %w", err)
 	}
 
 	var expires sql.NullInt64
@@ -774,6 +989,9 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 	if err := q.ClearAgencies(ctx); err != nil {
 		return fmt.Errorf("error clearing agencies: %w", err)
 	}
+	if err := q.ClearTranslations(ctx); err != nil {
+		return fmt.Errorf("error clearing translations: %w", err)
+	}
 	return nil
 }
 
@@ -789,6 +1007,48 @@ func (c *Client) clearAllGTFSData(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// invertedCalendarRows collects the calendar rows an import normalized because
+// end_date came before start_date, with a bounded set of examples so the
+// warning stays readable on a feed with hundreds of them.
+type invertedCalendarRows struct {
+	total    int
+	examples []string
+}
+
+const invertedCalendarExamples = 5
+
+func (r *invertedCalendarRows) add(serviceID, startDate, endDate string) {
+	r.total++
+	if len(r.examples) < invertedCalendarExamples {
+		r.examples = append(r.examples, fmt.Sprintf("%s start_date=%s end_date=%s",
+			shortenForLog(serviceID), startDate, endDate))
+	}
+}
+
+// log reports the normalized rows once the import has committed, so a
+// rolled-back import does not warn about rows it never stored.
+func (r *invertedCalendarRows) log(logger *slog.Logger) {
+	if r == nil || r.total == 0 {
+		return
+	}
+	logger.Warn("stored calendar rows with end_date before start_date as services with no regular days",
+		slog.Int("services", r.total),
+		slog.String("examples", strings.Join(r.examples, "; ")),
+		slog.Int("examples_shown", len(r.examples)))
+}
+
+// shortenForLog bounds one field of a warning example, cutting on runes so a
+// long service id cannot make the line unreadable and no value is split into
+// invalid UTF-8.
+func shortenForLog(value string) string {
+	const maxRunes = 32
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 func boolToInt(b bool) int64 {
@@ -832,14 +1092,97 @@ func pickFirstAvailable(a, b string) string {
 	return b
 }
 
+// storableRouteColor returns the value to store in routes.color or
+// routes.text_color, and false when it is unusable. GTFS defines both as six
+// hexadecimal digits with no leading '#', and the check is that strict on
+// purpose: it is what keeps a multibyte value from passing a byte count into a
+// column that counts characters. It is stricter than the schema's length-only
+// CHECK, so a six-character value that is not hex, which the database used to
+// accept, is now stored as NULL.
+//
+// The surrounding whitespace and one leading '#' are removed before the check:
+// go-gtfs hands the cell through as written, and Java serves the trimmed value,
+// so "#E31837" and " E31837 " both store as E31837. A cell that is empty once
+// trimmed is NULL as before and is not reported as dropped. A cell that still
+// holds something after the trim is reported, so a lone "#" is dropped with a
+// warning rather than passing for an absent value.
+func storableRouteColor(value string) (stored sql.NullString, ok bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return sql.NullString{}, true
+	}
+	value = strings.TrimPrefix(value, "#")
+	if !isSixHexDigits(value) {
+		return sql.NullString{}, false
+	}
+	return sql.NullString{String: value, Valid: true}, true
+}
+
+func isSixHexDigits(value string) bool {
+	if len(value) != 6 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f':
+		case c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// droppedRouteColors collects the route colors an import could not store, with a
+// bounded set of examples so the warning stays readable on a feed with hundreds
+// of bad rows.
+type droppedRouteColors struct {
+	total    int
+	examples []string
+}
+
+const droppedRouteColorExamples = 5
+
+func (d *droppedRouteColors) add(routeID, field, value string) {
+	d.total++
+	if len(d.examples) < droppedRouteColorExamples {
+		d.examples = append(d.examples, fmt.Sprintf("%s %s=%q",
+			truncateForLog(routeID), field, truncateForLog(value)))
+	}
+}
+
+// truncateForLog bounds one example field, so a feed with a very long route ID
+// or color cannot make the warning unreadable. It cuts on runes, so it never
+// splits a multibyte value into invalid UTF-8.
+func truncateForLog(value string) string {
+	const maxRunes = 24
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "..."
+}
+
+func (d *droppedRouteColors) log(logger *slog.Logger) {
+	if d == nil || d.total == 0 {
+		return
+	}
+	logger.Warn("stored NULL for route colors that are not six hex digits",
+		slog.Int("values", d.total),
+		slog.String("examples", strings.Join(d.examples, "; ")),
+		slog.Int("examples_shown", len(d.examples)))
+}
+
 // stopInsert inserts stops rows for insertInBatches.
 var stopInsert = batchInsert[CreateStopParams]{
 	table: "stops",
 	columns: []string{"id", "code", "name", "\"desc\"", "lat", "lon", "zone_id", "url",
-		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station"},
+		"location_type", "timezone", "wheelchair_boarding", "platform_code", "direction", "parent_station", "tts_stop_name"},
 	appendArgs: func(args []any, s CreateStopParams) []any {
 		return append(args, s.ID, s.Code, s.Name, s.Desc, s.Lat, s.Lon, s.ZoneID, s.Url,
-			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation)
+			s.LocationType, s.Timezone, s.WheelchairBoarding, s.PlatformCode, s.Direction, s.ParentStation, s.TtsStopName)
 	},
 	progressInterval: 10_000,
 	insertPrefix:     "INSERT OR REPLACE INTO",
@@ -850,6 +1193,25 @@ var stopInsert = batchInsert[CreateStopParams]{
 // nil it starts its own and commits.
 func (c *Client) bulkInsertStops(ctx context.Context, stops iter.Seq[CreateStopParams], tx *sql.Tx) error {
 	return bulkInsertRows(ctx, c, tx, stopInsert, stops)
+}
+
+// translationInsert inserts translations rows for insertInBatches.
+var translationInsert = batchInsert[CreateTranslationParams]{
+	table: "translations",
+	columns: []string{"table_name", "field_name", "language", "translation",
+		"record_id", "record_sub_id", "field_value"},
+	appendArgs: func(args []any, t CreateTranslationParams) []any {
+		return append(args, t.TableName, t.FieldName, t.Language, t.Translation,
+			t.RecordID, t.RecordSubID, t.FieldValue)
+	},
+	progressInterval: 10_000,
+}
+
+// bulkInsertTranslations inserts translations in the order they arrive, holding one batch at
+// a time. If tx is non-nil it uses that transaction and does not commit; if
+// nil it starts its own and commits.
+func (c *Client) bulkInsertTranslations(ctx context.Context, translations iter.Seq[CreateTranslationParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, translationInsert, translations)
 }
 
 // tripInsert inserts trips rows for insertInBatches.
@@ -919,6 +1281,25 @@ var frequencyInsert = batchInsert[CreateFrequencyParams]{
 	},
 	progressInterval: 5_000,
 	insertPrefix:     "INSERT OR IGNORE INTO",
+}
+
+// maxLoggedSkippedFrequencies bounds the per-row warnings for frequency rows the
+// frequencies table cannot store; the summary log always carries the full count.
+const maxLoggedSkippedFrequencies = 10
+
+// unstorableFrequencyReason reports why the frequencies table would reject a row,
+// so the import can say which rows it is dropping instead of letting INSERT OR
+// IGNORE discard them silently. It mirrors the CHECK constraints in schema.sql.
+func unstorableFrequencyReason(p CreateFrequencyParams) string {
+	switch {
+	case p.HeadwaySecs <= 0:
+		return "headway_secs must be positive"
+	case p.ExactTimes != 0 && p.ExactTimes != 1:
+		return "exact_times must be 0 or 1"
+	case p.StartTime >= p.EndTime:
+		return "start_time must be before end_time"
+	}
+	return ""
 }
 
 // bulkInsertFrequencies inserts frequencies in the order they arrive, holding
@@ -1098,7 +1479,7 @@ func (c *Client) buildBlockTripIndex(ctx context.Context, trips []tripEnds, tx *
 				err = qtx.CreateBlockTripEntry(ctx, CreateBlockTripEntryParams{
 					BlockTripIndexID:  indexID,
 					TripID:            trip.tripID,
-					BlockID:           nulls.String(trip.blockID),
+					BlockID:           nulls.NonEmptyString(trip.blockID),
 					ServiceID:         trip.serviceID,
 					BlockTripSequence: int64(sequence),
 				})
@@ -1235,9 +1616,30 @@ const minStopTimesPerTrip = 2
 // minStopTimesPerTrip.
 const tooFewStopTimesProblem = "trip has fewer than two stop times"
 
+// tooFewStopTimesAtStopsProblem describes a Flex trip whose stop times at
+// stops (excluding location/location-group rows) are fewer than
+// minStopTimesPerTrip.
+const tooFewStopTimesAtStopsProblem = "trip has fewer than two stop times at stops"
+
+// coordinatesStorable reports whether lat and lon fall within the database
+// CHECK bounds (-90..90 and -180..180). NaN compares false against every
+// bound and Inf falls outside both ranges.
+func coordinatesStorable(lat, lon float64) bool {
+	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}
+
+// stopHasCoordinates reports whether s is non-nil and has storable Latitude
+// and Longitude values. StoreGtfsData skips stops without valid coordinates,
+// so references to them cannot satisfy database foreign keys.
+func stopHasCoordinates(s *gtfs.Stop) bool {
+	return s != nil && s.Latitude != nil && s.Longitude != nil &&
+		coordinatesStorable(*s.Latitude, *s.Longitude)
+}
+
 // inMemoryStopTimesProblem checks the stop times of a trip held in memory,
-// which may have been built by hand. A parsed feed never has a stop time
-// without a stop: go-gtfs drops the rows whose stop is unknown.
+// which may have been built by hand. A streamed feed's GTFS-Flex stop times
+// without a stop and stop times referencing stops without coordinates are
+// dropped by stopTimesAtStops instead.
 func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	if len(stopTimes) < minStopTimesPerTrip {
 		return tooFewStopTimesProblem
@@ -1245,6 +1647,9 @@ func inMemoryStopTimesProblem(stopTimes []gtfs.ScheduledStopTime) string {
 	for _, stopTime := range stopTimes {
 		if stopTime.Stop == nil || stopTime.Stop.Id == "" {
 			return "stop time for trip references missing stop"
+		}
+		if !stopHasCoordinates(stopTime.Stop) {
+			return "stop time for trip references stop without coordinates"
 		}
 	}
 	return ""
@@ -1306,10 +1711,13 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
 	}
 
-	// Validate parent_station references: clear any that point to a non-existent stop.
+	// Validate parent_station references: clear any that point to a non-existent
+	// or unstored (coordinate-less) stop.
 	stopIDs := make(map[string]struct{}, len(data.Stops))
-	for _, s := range data.Stops {
-		stopIDs[s.Id] = struct{}{}
+	for i := range data.Stops {
+		if stopHasCoordinates(&data.Stops[i]) {
+			stopIDs[data.Stops[i].Id] = struct{}{}
+		}
 	}
 	orphanedParentRefs := 0
 	for i := range data.Stops {

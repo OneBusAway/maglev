@@ -221,7 +221,7 @@ func exportPeriodBound(bound *time.Time) *uint64 {
 	return proto.Uint64(uint64(bound.Unix()))
 }
 
-// exportInformedEntities keeps agency_id, route_id, trip_id and stop_id.
+// exportInformedEntities preserves the agency, route, direction, trip and stop scopes.
 // Empty IDs are left out, because iOS reads agency_id "" as region-wide, and
 // a selector left with no field is dropped. The selectors keep the source
 // order, except for the trailing ones without an agency, which are sorted:
@@ -234,6 +234,9 @@ func exportInformedEntities(entities []gtfs.AlertInformedEntity) []*gtfsrt.Entit
 			AgencyId: nonEmptyStringPtr(entity.AgencyID),
 			RouteId:  nonEmptyStringPtr(entity.RouteID),
 			StopId:   nonEmptyStringPtr(entity.StopID),
+		}
+		if selector.RouteId != nil {
+			selector.DirectionId = ExportDirectionID(entity.DirectionID)
 		}
 		if entity.TripID != nil && entity.TripID.ID != "" {
 			selector.Trip = &gtfsrt.TripDescriptor{TripId: proto.String(entity.TripID.ID)}
@@ -262,6 +265,7 @@ func sortTrailingAgencylessSelectors(selectors []*gtfsrt.EntitySelector) {
 			strings.Compare(a.GetRouteId(), b.GetRouteId()),
 			strings.Compare(a.GetTrip().GetTripId(), b.GetTrip().GetTripId()),
 			strings.Compare(a.GetStopId(), b.GetStopId()),
+			cmp.Compare(a.GetDirectionId(), b.GetDirectionId()),
 		)
 	})
 }
@@ -278,4 +282,16 @@ func nonEmptyStringPtr(value *string) *string {
 		return nil
 	}
 	return nonEmptyString(*value)
+}
+
+// ExportDirectionID maps a direction to its GTFS-RT value, leaving it out
+// when unspecified.
+func ExportDirectionID(direction gtfs.DirectionID) *uint32 {
+	switch direction {
+	case gtfs.DirectionID_True:
+		return proto.Uint32(1)
+	case gtfs.DirectionID_False:
+		return proto.Uint32(0)
+	}
+	return nil
 }
