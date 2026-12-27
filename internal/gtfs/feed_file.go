@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/logging"
 )
 
@@ -61,14 +62,14 @@ func (f *feedFile) close() {
 // database and hashed on the way. Call close when done.
 func fetchFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	logger := slog.Default().With(slog.String("component", "gtfs_loader"))
-	logging.LogOperation(logger, "reading_gtfs_data", slog.String("source", config.GtfsURL))
+	logging.LogOperation(logger, "reading_gtfs_data", slog.String("source", appconf.RedactURL(config.GtfsURL)))
 
 	if !config.isLocalFile() {
 		return downloadFeedFile(ctx, config)
 	}
 	contentHash, err := hashFile(config.GtfsURL)
 	if err != nil {
-		return nil, fmt.Errorf("error reading local GTFS file: %w", err)
+		return nil, fmt.Errorf("error reading local GTFS file: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
 	return &feedFile{path: config.GtfsURL, contentHash: contentHash}, nil
 }
@@ -111,15 +112,14 @@ func (f *feedFile) makePrivate(config Config) error {
 func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.GtfsURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("error creating GTFS request: %w", err)
+		return nil, fmt.Errorf("error creating GTFS request: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
-	if config.StaticAuthHeaderKey != "" && config.StaticAuthHeaderValue != "" {
-		req.Header.Set(config.StaticAuthHeaderKey, config.StaticAuthHeaderValue)
-	}
+	originScopedHeaders := applyStaticFeedHeaders(req, config)
 
-	resp, err := staticHTTPClient.Do(req)
+	client := clientWithOriginScopedHeaders(staticHTTPClient, originScopedHeaders)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("error downloading GTFS data: %w", err)
+		return nil, fmt.Errorf("error downloading GTFS data: %w", appconf.RedactURLError(err, config.GtfsURL))
 	}
 	defer logging.SafeCloseWithLogging(resp.Body,
 		slog.Default().With(slog.String("component", "gtfs_downloader")),
@@ -137,6 +137,22 @@ func downloadFeedFile(ctx context.Context, config Config) (*feedFile, error) {
 		return nil, fmt.Errorf("static GTFS response exceeds size limit of %d bytes", maxStaticFeedBytes)
 	}
 	return feed, nil
+}
+
+// applyStaticFeedHeaders sets legacy auth headers and the headers map on req,
+// returning the header names that must be stripped on cross-origin redirects.
+// When a key appears in both, StaticHeaders wins to match RT feed precedence.
+func applyStaticFeedHeaders(req *http.Request, config Config) []string {
+	originScopedHeaders := make([]string, 0, len(config.StaticHeaders)+1)
+	if config.StaticAuthHeaderKey != "" && config.StaticAuthHeaderValue != "" {
+		req.Header.Set(config.StaticAuthHeaderKey, config.StaticAuthHeaderValue)
+		originScopedHeaders = append(originScopedHeaders, config.StaticAuthHeaderKey)
+	}
+	for key, value := range config.StaticHeaders {
+		req.Header.Set(key, value)
+		originScopedHeaders = append(originScopedHeaders, key)
+	}
+	return originScopedHeaders
 }
 
 // copyToFeedFile writes r to a new feed file and hashes it on the way. The
@@ -234,7 +250,10 @@ func databaseFile(dataPath string) (string, bool) {
 	}
 	path := uri.Path
 	if path == "" {
-		path = uri.Opaque
+		path, err = url.PathUnescape(uri.Opaque)
+		if err != nil {
+			return "", false
+		}
 	}
 	inMemory := path == "" || path == sqliteMemoryDatabase || uri.Query().Get("mode") == "memory"
 	return path, !inMemory
@@ -331,6 +350,9 @@ func (f *feedFile) parseTidied(ctx context.Context, config Config) (*gtfsdb.Gtfs
 	logging.LogOperation(logger, "gtfstidy_enabled_processing_gtfs_data")
 	tidiedData, err := tidyGTFSFile(ctx, f.path, logger)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		logging.LogError(logger, "Failed to tidy GTFS data, using original data", err)
 		return f.parseFile(config)
 	}

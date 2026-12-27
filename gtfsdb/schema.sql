@@ -50,6 +50,8 @@ CREATE TABLE
 -- FTS5 external content table for full-text route search.
 -- Data lives in 'routes' table; only the search index is stored here.
 -- The triggers below keep the index synchronized with the content table.
+-- The M* category keeps combining marks, such as Hindi vowel signs, inside words;
+-- unicode61 splits words at them by default.
 CREATE VIRTUAL TABLE IF NOT EXISTS routes_fts USING fts5 (
     id UNINDEXED,
     agency_id UNINDEXED,
@@ -57,11 +59,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS routes_fts USING fts5 (
     long_name,
     desc,
     content = 'routes',
-    content_rowid = 'rowid'
+    content_rowid = 'rowid',
+    tokenize = 'unicode61 categories ''L* M* N* Co'''
 );
 
 -- migrate
 -- Trigger naming: ai=After Insert, ad=After Delete, au=After Update
+DROP TRIGGER IF EXISTS routes_fts_ai;
+
 CREATE TRIGGER IF NOT EXISTS routes_fts_ai AFTER INSERT ON routes BEGIN
 INSERT INTO
     routes_fts (rowid, id, agency_id, short_name, long_name, desc)
@@ -78,6 +83,8 @@ VALUES
 END;
 
 -- migrate
+DROP TRIGGER IF EXISTS routes_fts_ad;
+
 CREATE TRIGGER IF NOT EXISTS routes_fts_ad AFTER DELETE ON routes BEGIN
 INSERT INTO
     routes_fts (
@@ -103,6 +110,8 @@ VALUES
 END;
 
 -- migrate
+DROP TRIGGER IF EXISTS routes_fts_au;
+
 CREATE TRIGGER IF NOT EXISTS routes_fts_au AFTER
 UPDATE ON routes BEGIN
 INSERT INTO
@@ -163,6 +172,7 @@ CREATE TABLE
         platform_code TEXT,
         direction TEXT,
         parent_station TEXT,
+        tts_stop_name TEXT,
         -- Add DEFERRABLE so that we don't get constraint violations during bulk inserts.
         FOREIGN KEY (parent_station) REFERENCES stops (id) DEFERRABLE INITIALLY DEFERRED
     ) STRICT;
@@ -226,6 +236,8 @@ CREATE TABLE
     IF NOT EXISTS "stops_rtree_parent" (nodeno INTEGER PRIMARY KEY, parentnode);
 
 -- migrate
+DROP TRIGGER IF EXISTS stops_rtree_insert_trigger;
+
 CREATE TRIGGER IF NOT EXISTS stops_rtree_insert_trigger AFTER INSERT ON stops BEGIN
 INSERT INTO
     stops_rtree (id, min_lat, max_lat, min_lon, max_lon)
@@ -235,6 +247,8 @@ VALUES
 END;
 
 -- migrate
+DROP TRIGGER IF EXISTS stops_rtree_update_trigger;
+
 CREATE TRIGGER IF NOT EXISTS stops_rtree_update_trigger AFTER
 UPDATE ON stops BEGIN
 UPDATE stops_rtree
@@ -249,6 +263,8 @@ WHERE
 END;
 
 -- migrate
+DROP TRIGGER IF EXISTS stops_rtree_delete_trigger;
+
 CREATE TRIGGER IF NOT EXISTS stops_rtree_delete_trigger AFTER DELETE ON stops BEGIN
 DELETE FROM stops_rtree
 WHERE
@@ -258,8 +274,9 @@ END;
 
 -- FTS5 external content table for full-text stop search.
 -- Data lives in 'stops' table; only the search index is stored here.
+-- See routes_fts for the tokenizer categories.
 -- migrate
-CREATE VIRTUAL TABLE IF NOT EXISTS stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61 categories ''L* M* N* Co''');
 
 -- The triggers below keep the index synchronized with the content table.
 -- migrate
@@ -609,3 +626,16 @@ CREATE INDEX IF NOT EXISTS idx_trips_time_window ON trips (max_departure_time, m
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stop_times_stop_revenue ON stop_times (stop_id, pickup_type, drop_off_type);
+
+-- migrate
+CREATE TABLE
+    IF NOT EXISTS translations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_name TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        translation TEXT NOT NULL,
+        record_id TEXT,
+        record_sub_id TEXT,
+        field_value TEXT
+    ) STRICT;

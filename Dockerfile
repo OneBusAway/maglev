@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o maglev ./cmd/api
 
 # Runtime stage
-FROM alpine:3.24
+FROM alpine:3.25
 
 ARG GIT_COMMIT=unknown
 ARG VERSION=dev
@@ -70,21 +70,29 @@ LABEL org.opencontainers.image.title="Maglev" \
 ARG USER_ID=1000
 ARG GROUP_ID=1000
 
-# Install runtime dependencies
+# Upgrade existing Alpine packages to receive security fixes.
+# Install runtime dependencies:
 # - ca-certificates: for HTTPS requests to GTFS feeds
 # - tzdata: for timezone parsing support
 # - wget: for health check
-# - sqlite3 to support in-container database inspection
-RUN apk add --no-cache ca-certificates tzdata wget sqlite
-
+# - sqlite: for in-container database inspection
 # Create non-root user for security
-RUN addgroup -g ${GROUP_ID} maglev && \
-    adduser -u ${USER_ID} -G maglev -s /bin/sh -D maglev
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
+        ca-certificates \
+        sqlite \
+        tzdata \
+        wget && \
+    addgroup -g "${GROUP_ID}" maglev && \
+    adduser -u "${USER_ID}" -G maglev -s /bin/sh -D maglev
 
 WORKDIR /app
 
 # Create data directory for SQLite database persistence
 RUN mkdir -p /app/data && chown -R maglev:maglev /app
+
+# Ensure temp files (Go and SQLite) use the writable volume when running with a read-only root
+ENV TMPDIR=/app/data
 
 # Copy binary from builder
 COPY --from=builder /build/maglev .
