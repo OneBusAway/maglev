@@ -785,16 +785,11 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 		return nil, fmt.Errorf("get trip %q for vehicle lookup: %w", tripID, err)
 	}
 
-	// Java treats a blockless trip as its own block, and the direct lookup
-	// above already checked that trip.
-	requestedBlockID := nulls.StringOrEmpty(requestedTrip.BlockID)
-	if requestedBlockID == "" {
-		return nil, nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(requestedTrip)
 
-	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, requestedTrip.BlockID)
+	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
-		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", requestedBlockID, err)
+		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", effectiveBlockID.String, err)
 	}
 
 	blockTripIDs := make(map[string]bool, len(blockTrips))
