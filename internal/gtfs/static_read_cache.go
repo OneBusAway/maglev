@@ -112,11 +112,11 @@ func (manager *Manager) importMetadata(ctx context.Context) (gtfsdb.ImportMetada
 	case <-ctx.Done():
 		return gtfsdb.ImportMetadatum{}, ctx.Err()
 	}
-	if entry := cache.metadata.Load(); entry != nil {
-		return entry.value, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return gtfsdb.ImportMetadatum{}, err
+	}
+	if entry := cache.metadata.Load(); entry != nil {
+		return entry.value, nil
 	}
 	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
 	if err != nil {
@@ -134,12 +134,12 @@ func (manager *Manager) getActiveServiceIDsForDate(ctx context.Context, cache *s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if ids, ok := gtfsdb.LookupMemoActiveServiceIDs(ctx, date); ok {
+	if ids, ok := gtfsdb.LookupMemoActiveServiceIDsForGeneration(ctx, date, cache); ok {
 		return ids, nil
 	}
 	if value, ok := cache.activeDates.Load(date); ok {
 		ids := slices.Clip(value.([]string))
-		gtfsdb.RememberActiveServiceIDs(ctx, date, ids)
+		gtfsdb.RememberActiveServiceIDsForGeneration(ctx, date, ids, cache)
 		return slices.Clip(ids), nil
 	}
 	ids, err := manager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, date)
@@ -152,7 +152,7 @@ func (manager *Manager) getActiveServiceIDsForDate(ctx context.Context, cache *s
 	if len(ids) > 0 {
 		cache.activeDates.Store(date, ids)
 	}
-	gtfsdb.RememberActiveServiceIDs(ctx, date, ids)
+	gtfsdb.RememberActiveServiceIDsForGeneration(ctx, date, ids, cache)
 	return slices.Clip(ids), nil
 }
 

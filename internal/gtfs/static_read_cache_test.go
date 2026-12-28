@@ -3,6 +3,7 @@ package gtfs
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,9 +243,6 @@ func TestStaticReadCache_PrefersRequestMemo(t *testing.T) {
 	gotRoute, err := manager.GetRoute(ctx, "R1")
 	require.NoError(t, err)
 	assert.Equal(t, route, gotRoute)
-	gotServiceIDs, err := manager.GetActiveServiceIDsForDate(ctx, "20250101")
-	require.NoError(t, err)
-	assert.Equal(t, serviceIDs, gotServiceIDs)
 	_, err = manager.GetTripsByBlockID(ctx, blockID)
 	require.NoError(t, err)
 	_, err = manager.GetStopTimesForTrip(ctx, "T1")
@@ -254,6 +252,14 @@ func TestStaticReadCache_PrefersRequestMemo(t *testing.T) {
 	_, err = manager.GetFrequenciesForTrip(ctx, "T1")
 	require.NoError(t, err)
 	assert.Zero(t, freshCounter.count)
+
+	// Active service IDs are generation-scoped, so the memo entry from the
+	// retired cache generation is not reused with the replacement generation.
+	freshCounter.count = 0
+	gotServiceIDs, err := manager.GetActiveServiceIDsForDate(ctx, "20250101")
+	require.NoError(t, err)
+	assert.Equal(t, serviceIDs, gotServiceIDs)
+	assert.Equal(t, 1, freshCounter.count)
 }
 
 // TestStaticReadCache_RespectsCanceledContext verifies cached reads stop
@@ -576,6 +582,161 @@ func TestStaticReadCache_GetRoutesForStopReturnsIndependentCopy(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, second)
 	assert.Equal(t, wantFirst, second[0], "mutating a returned slice must not alter the cached routes")
+}
+
+func staticReadCacheSwitchFeed() map[string]string {
+	return map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Test Transit,https://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"RX,A,X,Route X,3\n" +
+			"RY,A,Y,Route Y,3\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"S1,Stop One,40.000,-122.000\n" +
+			"S2,Stop Two,40.010,-122.010\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"X,1,1,1,1,1,1,1,20240101,20991231\n" +
+			"Y,0,0,0,0,0,0,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n" +
+			"RX,X,TX,Route X,0,\n" +
+			"RY,Y,TY,Route Y,0,\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"TX,08:00:00,08:00:00,S1,1\n" +
+			"TX,08:10:00,08:10:00,S2,2\n" +
+			"TY,09:00:00,09:00:00,S1,1\n" +
+			"TY,09:10:00,09:10:00,S2,2\n",
+	}
+}
+
+// TestStaticReadCache_RequestMemoDoesNotCrossReloadGenerations verifies active
+// service IDs memoized before a reload cannot be paired with the replacement
+// cache generation to publish routes for the old service.
+func TestStaticReadCache_RequestMemoDoesNotCrossReloadGenerations(t *testing.T) {
+	tests := []struct {
+		name string
+		read func(context.Context, *Manager) ([]string, error)
+	}{
+		{
+			name: "GetActiveRouteIDsForStopsOnDate",
+			read: func(ctx context.Context, manager *Manager) ([]string, error) {
+				rows, err := manager.GetActiveRouteIDsForStopsOnDate(ctx, "20250101", []string{"S1"})
+				if err != nil {
+					return nil, err
+				}
+				ids := make([]string, 0, len(rows))
+				for _, row := range rows {
+					ids = append(ids, row.RouteID)
+				}
+				return ids, nil
+			},
+		},
+		{
+			name: "GetActiveRouteIDsForStopsInInterval",
+			read: func(ctx context.Context, manager *Manager) ([]string, error) {
+				rows, err := manager.GetActiveRouteIDsForStopsInInterval(ctx, "20250101", int64(48*time.Hour), []string{"S1"})
+				if err != nil {
+					return nil, err
+				}
+				ids := make([]string, 0, len(rows))
+				for _, row := range rows {
+					ids = append(ids, row.RouteID)
+				}
+				return ids, nil
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := createTestManagerWithGTFSFiles(t, staticReadCacheSwitchFeed())
+			ctx := gtfsdb.WithReadMemo(context.Background())
+
+			serviceIDs, err := manager.GetActiveServiceIDsForDate(ctx, "20250101")
+			require.NoError(t, err)
+			require.Equal(t, []string{"X"}, serviceIDs)
+
+			// Flip the active service and replace the cache generation, as a
+			// reload would.
+			for _, stmt := range []string{
+				`UPDATE calendar SET monday = 0, tuesday = 0, wednesday = 0, thursday = 0, friday = 0, saturday = 0, sunday = 0 WHERE id = 'X'`,
+				`UPDATE calendar SET monday = 1, tuesday = 1, wednesday = 1, thursday = 1, friday = 1, saturday = 1, sunday = 1 WHERE id = 'Y'`,
+			} {
+				_, err := manager.GtfsDB.DB.ExecContext(ctx, stmt)
+				require.NoError(t, err)
+			}
+			manager.InvalidateStaticReadCacheForTest()
+
+			got, err := tt.read(ctx, manager)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"RY"}, got)
+
+			fresh, err := tt.read(context.Background(), manager)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"RY"}, fresh)
+		})
+	}
+}
+
+type cancelAfterFirstErrContext struct {
+	done         chan struct{}
+	doneObserved chan struct{}
+	errCalls     atomic.Int32
+}
+
+func newCancelAfterFirstErrContext() *cancelAfterFirstErrContext {
+	return &cancelAfterFirstErrContext{
+		done:         make(chan struct{}),
+		doneObserved: make(chan struct{}),
+	}
+}
+
+func (c *cancelAfterFirstErrContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c *cancelAfterFirstErrContext) Done() <-chan struct{} {
+	select {
+	case <-c.doneObserved:
+	default:
+		close(c.doneObserved)
+	}
+	return c.done
+}
+
+func (c *cancelAfterFirstErrContext) Err() error {
+	if c.errCalls.Add(1) == 1 {
+		return nil
+	}
+	return context.Canceled
+}
+
+func (c *cancelAfterFirstErrContext) Value(any) any { return nil }
+
+func TestStaticReadCache_ImportMetadataChecksContextAfterLockWait(t *testing.T) {
+	manager, _ := newStaticCacheTestManager(t)
+	cache := manager.readCache()
+	cache.metadataLock <- struct{}{}
+
+	ctx := newCancelAfterFirstErrContext()
+	done := make(chan error, 1)
+	go func() {
+		_, err := manager.importMetadata(ctx)
+		done <- err
+	}()
+
+	select {
+	case <-ctx.doneObserved:
+	case <-time.After(time.Second):
+		t.Fatal("importMetadata did not reach the metadata lock wait")
+	}
+
+	cache.metadata.Store(&importMetadataEntry{value: gtfsdb.ImportMetadatum{}})
+	<-cache.metadataLock
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("importMetadata did not return after the metadata lock was released")
+	}
 }
 
 func TestStaticReadCache_ImportMetadataWaitHonorsContext(t *testing.T) {

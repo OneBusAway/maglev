@@ -132,6 +132,30 @@ func TestReadMemo_KeysArePerArgument(t *testing.T) {
 	assert.NotEqual(t, first, sunday)
 }
 
+func TestReadMemo_ActiveServiceIDsAreScopedByGeneration(t *testing.T) {
+	queries, db := newMemoTestQueries(t)
+	ctx := WithReadMemo(context.Background())
+	current := new(int)
+	other := new(int)
+
+	RememberActiveServiceIDsForGeneration(ctx, memoTestDate, []string{"current"}, current)
+
+	lookup := func(generation any) ([]string, bool) {
+		return LookupMemoActiveServiceIDsForGeneration(ctx, memoTestDate, generation)
+	}
+	got, ok := lookup(current)
+	require.True(t, ok)
+	assert.Equal(t, []string{"current"}, got)
+	_, ok = lookup(other)
+	assert.False(t, ok, "entries from another generation must not match")
+
+	db.count = 0
+	memoServiceIDs, err := queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, memoTestDate)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"current"}, memoServiceIDs)
+	assert.Zero(t, db.count, "generation-tagged entries should still feed the request memo reader")
+}
+
 func TestReadMemo_ErrorsAreNotCached(t *testing.T) {
 	queries, db := newMemoTestQueries(t)
 	ctx := WithReadMemo(context.Background())

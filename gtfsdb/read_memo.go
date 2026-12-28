@@ -13,12 +13,17 @@ import (
 type readMemo struct {
 	trips             map[string]Trip
 	routes            map[string]Route
-	activeServiceIDs  map[string][]string
+	activeServiceIDs  map[string]activeServiceIDsEntry
 	tripsByBlockID    map[sql.NullString][]GetTripsByBlockIDRow
 	stopTimesByTripID map[string][]StopTime
 	shapePointsByTrip map[string][]GetShapePointsByTripIDRow
 	frequenciesByTrip map[string][]Frequency
 	blockTripSequence map[blockTripSequenceKey]int64
+}
+
+type activeServiceIDsEntry struct {
+	ids        []string
+	generation any
 }
 
 type blockTripSequenceKey struct {
@@ -39,7 +44,7 @@ func WithReadMemo(ctx context.Context) context.Context {
 	return context.WithValue(ctx, readMemoKey{}, &readMemo{
 		trips:             make(map[string]Trip),
 		routes:            make(map[string]Route),
-		activeServiceIDs:  make(map[string][]string),
+		activeServiceIDs:  make(map[string]activeServiceIDsEntry),
 		tripsByBlockID:    make(map[sql.NullString][]GetTripsByBlockIDRow),
 		stopTimesByTripID: make(map[string][]StopTime),
 		shapePointsByTrip: make(map[string][]GetShapePointsByTripIDRow),
@@ -65,11 +70,15 @@ func RememberRoute(ctx context.Context, route Route) {
 	}
 }
 
-// RememberActiveServiceIDs stores active service IDs for a date in the
-// request's read memo, when ctx carries one.
-func RememberActiveServiceIDs(ctx context.Context, date string, ids []string) {
+// RememberActiveServiceIDsForGeneration stores active service IDs for a date,
+// tagged with the cache generation that produced them. generation must be a
+// comparable value; a generated lookup only accepts an equal generation.
+func RememberActiveServiceIDsForGeneration(ctx context.Context, date string, ids []string, generation any) {
 	if memo := readMemoFrom(ctx); memo != nil {
-		memo.activeServiceIDs[date] = slices.Clip(ids)
+		memo.activeServiceIDs[date] = activeServiceIDsEntry{
+			ids:        slices.Clip(ids),
+			generation: generation,
+		}
 	}
 }
 
@@ -125,12 +134,16 @@ func LookupMemoRoute(ctx context.Context, id string) (Route, bool) {
 	return Route{}, false
 }
 
-// LookupMemoActiveServiceIDs returns active service IDs already present in the
-// request's read memo. It never queries the database.
-func LookupMemoActiveServiceIDs(ctx context.Context, date string) ([]string, bool) {
+// LookupMemoActiveServiceIDsForGeneration returns active service IDs already
+// present in the request's read memo only when remembered for generation. It
+// never queries the database.
+func LookupMemoActiveServiceIDsForGeneration(ctx context.Context, date string, generation any) ([]string, bool) {
 	if memo := readMemoFrom(ctx); memo != nil {
-		ids, ok := memo.activeServiceIDs[date]
-		return slices.Clip(ids), ok
+		entry, ok := memo.activeServiceIDs[date]
+		if !ok || entry.generation != generation {
+			return nil, false
+		}
+		return slices.Clip(entry.ids), true
 	}
 	return nil, false
 }
@@ -235,8 +248,18 @@ func (r MemoReader) GetRoute(ctx context.Context, id string) (Route, error) {
 
 // GetActiveServiceIDsForDate is Queries.GetActiveServiceIDsForDate, memoized.
 func (r MemoReader) GetActiveServiceIDsForDate(ctx context.Context, startDate string) ([]string, error) {
-	return memoized(r.memo, func(m *readMemo) map[string][]string { return m.activeServiceIDs }, startDate,
-		func() ([]string, error) { return clipped(r.queries.GetActiveServiceIDsForDate(ctx, startDate)) })
+	if r.memo == nil {
+		return clipped(r.queries.GetActiveServiceIDsForDate(ctx, startDate))
+	}
+	if entry, ok := r.memo.activeServiceIDs[startDate]; ok {
+		return slices.Clip(entry.ids), nil
+	}
+	ids, err := r.queries.GetActiveServiceIDsForDate(ctx, startDate)
+	ids = slices.Clip(ids)
+	if err == nil {
+		r.memo.activeServiceIDs[startDate] = activeServiceIDsEntry{ids: ids}
+	}
+	return ids, err
 }
 
 // GetTripsByBlockID is Queries.GetTripsByBlockID, memoized.
