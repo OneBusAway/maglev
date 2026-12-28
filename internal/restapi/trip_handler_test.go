@@ -369,7 +369,9 @@ func TestTripHandler_BikesAllowed(t *testing.T) {
 			byID[tr.ID] = tr
 		}
 		for _, tc := range cases {
-			assert.Equal(t, tc.expected, byID[utils.FormCombinedID(agencyID, tc.tripID)].BikesAllowed)
+			tripRef, ok := byID[utils.FormCombinedID(agencyID, tc.tripID)]
+			require.True(t, ok, "missing trip reference for %s", tc.tripID)
+			assert.Equal(t, tc.expected, tripRef.BikesAllowed)
 		}
 	})
 }
