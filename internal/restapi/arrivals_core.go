@@ -168,6 +168,7 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 		acc.trips[trip.ID] = &tCopy
 		extras := api.attachTripStatus(ctx, arrival, &statusPendingArrival{input: row, vehicle: vehicle}, acc)
 		api.applyTripStatusPrediction(ctx, arrival, arrival.TripStatus, extras, row, acc.deviationSamples)
+		applyRowFrequency(arrival, row)
 
 		result.Arrivals = append(result.Arrivals, *arrival)
 	}
@@ -616,7 +617,13 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 		return result, err
 	}
 
-	return result, api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples)
+	if err := api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples); err != nil {
+		return result, err
+	}
+	for i := range result.Arrivals {
+		applyRowFrequency(&result.Arrivals[i].arrival, result.Arrivals[i].input)
+	}
+	return result, nil
 }
 
 // applyLocationArrivalPredictions resolves fallback times before sorting so
@@ -629,25 +636,36 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		pending := &arrivals[i]
-		if pending.arrival.Predicted {
-			continue
-		}
-		// Without a vehicle, only the trip's own update can supply a deviation.
-		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
-			continue
-		}
-		prepared := api.prepareArrivalTripStatus(ctx, pending)
-		pending.prepared = prepared
-		if !prepared.extras.deviationResolved {
-			continue
-		}
-		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
-			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
-		}
-		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
+		api.applyLocationArrivalPrediction(ctx, &arrivals[i], samples)
 	}
 	return nil
+}
+
+// applyLocationArrivalPrediction fills one row's fallback prediction, or clears
+// a frequency row's prediction when its record is discarded.
+func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache) {
+	// A frequency row takes its scheduled time from the prediction, so its
+	// record is checked even when the stop already has a predicted time.
+	if pending.arrival.Predicted && len(pending.input.freqMap[pending.input.stopTime.TripID]) == 0 {
+		return
+	}
+	// Without a vehicle, only the trip's own update can supply a deviation.
+	if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
+		return
+	}
+	prepared := api.prepareArrivalTripStatus(ctx, pending)
+	pending.prepared = prepared
+	if prepared.extras.recordDiscarded {
+		clearPrediction(&pending.arrival)
+		return
+	}
+	if pending.arrival.Predicted || !prepared.extras.deviationResolved {
+		return
+	}
+	if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+		prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
+	}
+	api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
 }
 
 // finishArrivalTripStatus fills trip status on arrivals that survived maxCount.
@@ -1038,23 +1056,29 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 	// already outside the window. Use that record, not this stop's own gap: a
 	// block 65 minutes late with a stop update 50 minutes late would otherwise
 	// stay, and the reverse would drop a row the record still predicts.
-	vehicle, err := api.vehicleForTrip(ctx, ast.TripID, serviceMidnight)
+	return !api.recordDiscardedForWindow(ctx, ast.TripID, serviceMidnight, queryTime)
+}
+
+// recordDiscardedForWindow reports whether the row for tripID will drop its
+// real-time record for being more than an hour off schedule.
+func (api *RestAPI) recordDiscardedForWindow(ctx context.Context, tripID string, serviceMidnight, queryTime time.Time) bool {
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceMidnight)
 	if err != nil {
-		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", ast.TripID),
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
 			"vehicle lookup failed for arrival window check", err)
 	}
 	_, _, _, discarded := api.statusRecordDeviation(ctx, tripStatusInput{
-		dbTripID:    ast.TripID,
+		dbTripID:    tripID,
 		vehicle:     vehicle,
 		serviceDate: serviceMidnight,
 		currentTime: queryTime,
-	}, api.blockShiftTripIDsSortedByStartTime(ctx, ast.TripID, serviceMidnight))
-	return !discarded
+	}, api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceMidnight))
+	return discarded
 }
 
 // frequencyTripInWindow is stopTimeInArrivalWindow for a frequency trip. A
-// prediction decides when there is one, otherwise the scheduled time projected
-// into the trip's frequency window does.
+// prediction decides when the row will keep one, otherwise the scheduled time
+// projected into the trip's frequency window does.
 func (api *RestAPI) frequencyTripInWindow(ctx context.Context, ast activeStopTime, location *time.Location, queryTime time.Time, before, after time.Duration, freqs []gtfsdb.Frequency) bool {
 	inRange := func(t time.Time) bool {
 		return !t.IsZero() && !t.Before(queryTime.Add(-before)) && !t.After(queryTime.Add(after))
@@ -1062,12 +1086,13 @@ func (api *RestAPI) frequencyTripInWindow(ctx context.Context, ast activeStopTim
 	serviceStart := ast.ServiceDate.Start(location)
 	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
 	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
+	serviceMidnight := ast.ServiceDate.Midnight(location)
 	predictedArrival, predictedDeparture, predicted, skipped := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
-		scheduledTimes{arrival: arrival, departure: departure}, predictionClock{queryTime: queryTime, serviceDate: ast.ServiceDate.Midnight(location)})
+		scheduledTimes{arrival: arrival, departure: departure}, predictionClock{queryTime: queryTime, serviceDate: serviceMidnight})
 	if skipped {
 		return false
 	}
-	if predicted {
+	if predicted && !api.recordDiscardedForWindow(ctx, ast.TripID, serviceMidnight, queryTime) {
 		return inRange(predictedArrival) || inRange(predictedDeparture)
 	}
 	freq := selectFrequencyFromStart(freqs, serviceStart, queryTime, before, after)
@@ -1358,8 +1383,6 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 		nil,                                             // situationIDs, filled by attachTripStatus
 	)
 
-	applyFrequency(arrival, st, in.freqMap[st.TripID], serviceStart, in.queryTime, in.freqBefore, in.freqAfter)
-
 	return arrival, vehicle
 }
 
@@ -1395,9 +1418,7 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 // per-stop prediction.
 func (api *RestAPI) applyTripStatusPrediction(ctx context.Context, arrival *models.ArrivalAndDeparture, tripStatus *models.TripStatus, statusExtras *tripStatusExtras, in arrivalInput, sampleCache deviationSampleCache) {
 	if statusExtras != nil && statusExtras.recordDiscarded {
-		arrival.Predicted = false
-		arrival.PredictedArrivalTime = models.ModelTime{}
-		arrival.PredictedDepartureTime = models.ModelTime{}
+		clearPrediction(arrival)
 		return
 	}
 	if arrival.Predicted {
@@ -1422,6 +1443,19 @@ func (api *RestAPI) applyTripStatusPrediction(ctx context.Context, arrival *mode
 	arrival.PredictedArrivalTime = models.NewModelTime(predictedArrival)
 	arrival.PredictedDepartureTime = models.NewModelTime(predictedDeparture)
 	arrival.Predicted = true
+}
+
+// clearPrediction leaves arrival with its scheduled times only.
+func clearPrediction(arrival *models.ArrivalAndDeparture) {
+	arrival.Predicted = false
+	arrival.PredictedArrivalTime = models.ModelTime{}
+	arrival.PredictedDepartureTime = models.ModelTime{}
+}
+
+// applyRowFrequency applies the row's frequency to arrival. Call it once the
+// prediction is final: a kept prediction replaces the scheduled time.
+func applyRowFrequency(arrival *models.ArrivalAndDeparture, in arrivalInput) {
+	applyFrequency(arrival, in.stopTime, in.freqMap[in.stopTime.TripID], in.serviceDate.Start(in.location), in.queryTime, in.freqBefore, in.freqAfter)
 }
 
 // applyFrequency attaches the matching Frequency window to arrival and, when

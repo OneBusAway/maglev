@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -899,4 +900,67 @@ func TestArrivalFrequencySkippedVisit(t *testing.T) {
 	)
 	singleResp, _ := callAPIHandler[ArrivalAndDepartureResponse](t, api, single)
 	assert.Equal(t, http.StatusNotFound, singleResp.StatusCode)
+}
+
+// TestArrivalFrequencyDiscardedPrediction verifies that a frequency trip whose
+// update is more than an hour late falls back to its projected schedule, as
+// Java does when blockNotActive drops the record. A prediction that is kept
+// replaces the scheduled time (setPredictedArrivalTimeForInstance).
+func TestArrivalFrequencyDiscardedPrediction(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	queryTime := serviceDate.Add(6*time.Hour + 45*time.Minute)
+	projected := queryTime.Add(5 * time.Minute)
+	tests := []struct {
+		name          string
+		delay         time.Duration
+		wantScheduled time.Time
+		wantPredicted bool
+	}{
+		{"kept prediction replaces the schedule", 55 * time.Minute, serviceDate.Add(6*time.Hour + 55*time.Minute), true},
+		{"discarded prediction inside the window", 70 * time.Minute, projected, false},
+		{"discarded prediction outside the window", 3 * time.Hour, projected, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-discarded.zip", frequencyFixtureFiles())
+			defer api.Shutdown()
+			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+				ID:        gtfs.TripID{ID: freqTripID, HasStartDate: true, StartDate: serviceDate},
+				Vehicle:   &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: "freq-vehicle"}},
+				Timestamp: &queryTime,
+				Delay:     &tt.delay,
+			}})
+
+			check := func(t *testing.T, arrival models.ArrivalAndDeparture) {
+				t.Helper()
+				assert.Equal(t, tt.wantPredicted, arrival.Predicted)
+				assert.Equal(t, tt.wantScheduled, arrival.ScheduledArrivalTime.UTC())
+				assert.Equal(t, tt.wantScheduled, arrival.ScheduledDepartureTime.UTC())
+				if tt.wantPredicted {
+					assert.Equal(t, tt.wantScheduled, arrival.PredictedArrivalTime.UTC())
+				} else {
+					assert.True(t, arrival.PredictedArrivalTime.IsZero())
+				}
+			}
+			params := url.Values{"time": {fmt.Sprintf("%d", queryTime.UnixMilli())}}
+			for _, endpoint := range []string{"stop", "location"} {
+				t.Run(endpoint, func(t *testing.T) {
+					arrivals := frequencyWindowArrivals(t, api, endpoint, params)
+					i := slices.IndexFunc(arrivals, func(a models.ArrivalAndDeparture) bool {
+						return a.TripID == utils.FormCombinedID(freqAgencyID, freqTripID)
+					})
+					require.GreaterOrEqual(t, i, 0, "the frequency trip must stay listed")
+					check(t, arrivals[i])
+				})
+			}
+			t.Run("single", func(t *testing.T) {
+				resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, fmt.Sprintf(
+					"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&time=%d",
+					utils.FormCombinedID(freqAgencyID, freqStopAID), utils.FormCombinedID(freqAgencyID, freqTripID),
+					serviceDate.UnixMilli(), queryTime.UnixMilli()))
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				check(t, model.Data.Entry)
+			})
+		})
+	}
 }
