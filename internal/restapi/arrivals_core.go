@@ -1512,16 +1512,20 @@ func frequencyScheduledTimes(st gtfsdb.GetStopTimesForStopInWindowRow, freq *gtf
 		if len(window) > 0 && window[0] > 0 {
 			wStart = queryTime.Add(-window[0])
 		}
-		slot := fStart
-		if wStart.After(fStart) {
-			k := (wStart.Sub(fStart) + headway - 1) / headway
-			slot = fStart.Add(k * headway)
-		}
-		slot = clampTime(slot, fStart, fEnd)
+		slot := nextExactDeparture(fStart, fEnd, headway, wStart)
 		return slot, slot.Add(dwell)
 	}
 	dep := clampTime(queryTime.Add(time.Duration(freq.HeadwaySecs)*time.Second/2), fStart, fEnd)
 	return dep.Add(-dwell), dep
+}
+
+// nextExactDeparture returns the first departure at or after earliest on the
+// grid start, start+headway, and so on, or the last departure when none is
+// left. end is exclusive, as in expandExactTimesStopTimes.
+func nextExactDeparture(start, end time.Time, headway time.Duration, earliest time.Time) time.Time {
+	last := max(0, (end.Sub(start)-1)/headway)
+	next := max(0, (earliest.Sub(start)+headway-1)/headway)
+	return start.Add(min(next, last) * headway)
 }
 
 // clampTime limits t to [earliest, latest].

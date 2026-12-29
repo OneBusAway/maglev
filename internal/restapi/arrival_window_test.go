@@ -64,22 +64,26 @@ func TestArrivalFrequencyWindows(t *testing.T) {
 	defer api.Shutdown()
 
 	frequencyTrips := []string{freqTripID, freqExactTripID}
+	// The last exact_times departure is 08:30, because end_time is exclusive.
+	headwayTrip := []string{freqTripID}
 	tests := []struct {
 		name      string
 		timeOfDay string
 		params    url.Values
 		want      []string
 	}{
-		{"default before boundary", "09:02:00", nil, frequencyTrips},
+		{"default before boundary", "09:02:00", nil, headwayTrip},
+		{"default before includes last exact departure", "08:32:00", nil, frequencyTrips},
+		{"default before excludes last exact departure", "08:33:00", nil, headwayTrip},
 		{"default before excludes regular-window match", "09:03:00", nil, nil},
 		{"default after boundary", "05:30:00", nil, frequencyTrips},
 		{"default after excludes regular-window match", "05:29:00", nil, nil},
 		{"wider before does not widen regular window", "10:00:00", url.Values{
 			"minutesBefore": {"0"}, "minutesAfter": {"0"}, "frequencyMinutesBefore": {"60"}, "frequencyMinutesAfter": {"0"},
-		}, frequencyTrips},
+		}, headwayTrip},
 		{"wider before retrieves both frequency and normal trips", "09:05:00", url.Values{
 			"minutesBefore": {"65"}, "minutesAfter": {"0"}, "frequencyMinutesBefore": {"10"}, "frequencyMinutesAfter": {"0"},
-		}, []string{freqTripID, freqExactTripID, freqNormalTripD}},
+		}, []string{freqTripID, freqNormalTripD}},
 		{"wider after does not widen regular window", "05:00:00", url.Values{
 			"minutesBefore": {"0"}, "minutesAfter": {"0"}, "frequencyMinutesAfter": {"180"},
 		}, frequencyTrips},
@@ -88,7 +92,7 @@ func TestArrivalFrequencyWindows(t *testing.T) {
 		}, nil},
 		{"custom before boundary", "09:05:00", url.Values{
 			"minutesBefore": {"0"}, "minutesAfter": {"0"}, "frequencyMinutesBefore": {"5"},
-		}, frequencyTrips},
+		}, headwayTrip},
 		{"custom after boundary", "05:45:00", url.Values{
 			"minutesBefore": {"0"}, "minutesAfter": {"0"}, "frequencyMinutesAfter": {"15"},
 		}, frequencyTrips},
@@ -97,7 +101,7 @@ func TestArrivalFrequencyWindows(t *testing.T) {
 		}, []string{freqNormalTripD}},
 		{"zero frequency window includes exact instant", "09:00:00", url.Values{
 			"frequencyMinutesBefore": {"0"}, "frequencyMinutesAfter": {"0"},
-		}, frequencyTrips},
+		}, headwayTrip},
 		{"zero frequency window excludes nearby instant", "09:00:01", url.Values{
 			"frequencyMinutesBefore": {"0"}, "frequencyMinutesAfter": {"0"},
 		}, nil},
@@ -209,18 +213,10 @@ func TestArrivalFrequencyWindowScheduledDeparture(t *testing.T) {
 				"minutesBefore": {"0"}, "minutesAfter": {"0"},
 				"frequencyMinutesBefore": {"0"}, "frequencyMinutesAfter": {"0"},
 			})
-			assertFrequencyWindowTrips(t, arrivals, []string{freqTripID, freqExactTripID})
-			for _, arrival := range arrivals {
-				_, id, err := utils.ExtractAgencyIDAndCodeID(arrival.TripID)
-				require.NoError(t, err)
-				if id == freqTripID {
-					assert.Equal(t, time.Date(2025, 6, 12, 8, 59, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledArrivalTime.UnixMilli())
-					assert.Equal(t, time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledDepartureTime.UnixMilli())
-				} else {
-					assert.Equal(t, time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledArrivalTime.UnixMilli())
-					assert.Equal(t, time.Date(2025, 6, 12, 9, 1, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledDepartureTime.UnixMilli())
-				}
-			}
+			assertFrequencyWindowTrips(t, arrivals, []string{freqTripID})
+			require.Len(t, arrivals, 1)
+			assert.Equal(t, time.Date(2025, 6, 12, 8, 59, 0, 0, time.UTC).UnixMilli(), arrivals[0].ScheduledArrivalTime.UnixMilli())
+			assert.Equal(t, time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli(), arrivals[0].ScheduledDepartureTime.UnixMilli())
 		})
 	}
 }
@@ -341,7 +337,7 @@ func TestArrivalFrequencyWindowsSharedStopTimezones(t *testing.T) {
 		{"wider frequency before and regular match", 10, 0, 9, url.Values{
 			"minutesBefore": {"120"}, "minutesAfter": {"0"},
 			"frequencyMinutesBefore": {"60"}, "frequencyMinutesAfter": {"0"},
-		}, append(append([]string{}, frequencyTrips...), regularTrips...)},
+		}, []string{freqTripID, "paris-trip", freqNormalTripD, "paris-normal-trip"}},
 		{"narrow frequency window preserves regular trips", 6, 1, 0, url.Values{
 			"minutesBefore": {"0"}, "minutesAfter": {"120"},
 			"frequencyMinutesBefore": {"0"}, "frequencyMinutesAfter": {"0"},
@@ -683,8 +679,7 @@ func TestArrivalFrequencyMidInterval(t *testing.T) {
 			timeOfDay: "08:50:00",
 			endpoint:  "stop",
 			wantTimes: map[string]string{
-				freqTripID:      "08:55:00",
-				freqExactTripID: "09:00:00",
+				freqTripID: "08:55:00",
 			},
 		},
 		{
@@ -692,8 +687,7 @@ func TestArrivalFrequencyMidInterval(t *testing.T) {
 			timeOfDay: "08:50:00",
 			endpoint:  "location",
 			wantTimes: map[string]string{
-				freqTripID:      "08:55:00",
-				freqExactTripID: "09:00:00",
+				freqTripID: "08:55:00",
 			},
 		},
 		{
@@ -725,8 +719,7 @@ func TestArrivalFrequencyMidInterval(t *testing.T) {
 			timeOfDay: "09:05:00",
 			endpoint:  "stopB",
 			wantTimes: map[string]string{
-				freqTripID:      "09:10:00",
-				freqExactTripID: "09:15:00",
+				freqTripID: "09:10:00",
 			},
 		},
 		{
