@@ -807,6 +807,8 @@ func TestStopsForRouteDateAndTimePrecedence(t *testing.T) {
 			resp, model := callAPIHandler[StopsForRouteResponse](t, api, url)
 			require.Equal(t, tc.wantStatus, resp.StatusCode)
 			if tc.wantStatus != http.StatusOK {
+				assert.Equal(t, []string{`Invalid field value for field "date".`}, model.Data.FieldErrors["date"])
+				assert.Equal(t, []string{`Invalid field value for field "time".`}, model.Data.FieldErrors["time"])
 				return
 			}
 
