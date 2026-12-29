@@ -377,6 +377,35 @@ type stopTimeCandidateKey struct {
 	stopSequence int64
 }
 
+// appendUnseenStopTimes appends the frequency rows that name a stop visit
+// not already in stopTimes, since both window queries can return the same visit.
+func appendUnseenStopTimes(stopTimes, freqRows []gtfsdb.GetStopTimesForStopInWindowRow) []gtfsdb.GetStopTimesForStopInWindowRow {
+	if len(freqRows) == 0 {
+		return stopTimes
+	}
+	seen := make(map[stopTimeCandidateKey]bool, len(stopTimes)+len(freqRows))
+	for _, st := range stopTimes {
+		seen[stopTimeCandidateKey{stopID: st.StopID, tripID: st.TripID, stopSequence: st.StopSequence}] = true
+	}
+	for _, fr := range freqRows {
+		key := stopTimeCandidateKey{stopID: fr.StopID, tripID: fr.TripID, stopSequence: fr.StopSequence}
+		if !seen[key] {
+			seen[key] = true
+			stopTimes = append(stopTimes, fr)
+		}
+	}
+	return stopTimes
+}
+
+// convertRows applies convert to each row.
+func convertRows[From, To any](rows []From, convert func(From) To) []To {
+	converted := make([]To, 0, len(rows))
+	for _, row := range rows {
+		converted = append(converted, convert(row))
+	}
+	return converted
+}
+
 // stopTimesForGroupServiceDay returns the stop_times of a single service day for one
 // timezone group that fall inside the window, keeping only those whose service is
 // active that day and whose route belongs to the group. Rows whose route has no
@@ -432,19 +461,9 @@ func (api *RestAPI) stopTimesForGroupServiceDay(
 	if err != nil {
 		return nil, fmt.Errorf("query frequency stop times in window for stop %s: %w", in.StopCode, err)
 	}
-	if len(freqRows) > 0 {
-		seen := make(map[stopTimeCandidateKey]bool, len(stopTimes)+len(freqRows))
-		for _, st := range stopTimes {
-			seen[stopTimeCandidateKey{stopID: st.StopID, tripID: st.TripID, stopSequence: st.StopSequence}] = true
-		}
-		for _, fr := range freqRows {
-			key := stopTimeCandidateKey{stopID: fr.StopID, tripID: fr.TripID, stopSequence: fr.StopSequence}
-			if !seen[key] {
-				seen[key] = true
-				stopTimes = append(stopTimes, gtfsdb.GetStopTimesForStopInWindowRow(fr))
-			}
-		}
-	}
+	stopTimes = appendUnseenStopTimes(stopTimes, convertRows(freqRows, func(fr gtfsdb.GetFrequencyStopTimesForStopInWindowRow) gtfsdb.GetStopTimesForStopInWindowRow {
+		return gtfsdb.GetStopTimesForStopInWindowRow(fr)
+	}))
 
 	activeServiceIDSet := make(map[string]bool, len(activeServiceIDs))
 	for _, sid := range activeServiceIDs {
@@ -791,16 +810,6 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 		return nil
 	}
 
-	convertedRows := make([]gtfsdb.GetStopTimesForStopInWindowRow, 0, len(rows))
-	seen := make(map[stopTimeCandidateKey]bool, len(rows))
-	for _, row := range rows {
-		if activeSet[row.ServiceID] {
-			cRow := convertStopsInWindowRow(row)
-			convertedRows = append(convertedRows, cRow)
-			seen[stopTimeCandidateKey{stopID: cRow.StopID, tripID: cRow.TripID, stopSequence: cRow.StopSequence}] = true
-		}
-	}
-
 	freqRows, err := api.GtfsManager.GtfsDB.Queries.GetFrequencyStopTimesForStopsInWindow(ctx, gtfsdb.GetFrequencyStopTimesForStopsInWindowParams{
 		StopIds:          group.stopIDs,
 		WindowStartNanos: windowStartNanos,
@@ -809,17 +818,20 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 	if err != nil {
 		return fmt.Errorf("query frequency stop times for stops in window: %w", err)
 	}
-	for _, fr := range freqRows {
-		if activeSet[fr.ServiceID] {
-			key := stopTimeCandidateKey{stopID: fr.StopID, tripID: fr.TripID, stopSequence: fr.StopSequence}
-			if !seen[key] {
-				seen[key] = true
-				convertedRows = append(convertedRows, convertStopsInWindowRow(gtfsdb.GetStopTimesForStopsInWindowRow(fr)))
-			}
-		}
-	}
+	rows = slices.DeleteFunc(rows, func(row gtfsdb.GetStopTimesForStopsInWindowRow) bool {
+		return !activeSet[row.ServiceID]
+	})
+	freqRows = slices.DeleteFunc(freqRows, func(fr gtfsdb.GetFrequencyStopTimesForStopsInWindowRow) bool {
+		return !activeSet[fr.ServiceID]
+	})
+	stopTimes := appendUnseenStopTimes(
+		convertRows(rows, convertStopsInWindowRow),
+		convertRows(freqRows, func(fr gtfsdb.GetFrequencyStopTimesForStopsInWindowRow) gtfsdb.GetStopTimesForStopInWindowRow {
+			return convertStopsInWindowRow(gtfsdb.GetStopTimesForStopsInWindowRow(fr))
+		}),
+	)
 
-	for _, st := range convertedRows {
+	for _, st := range stopTimes {
 		*allActive = append(*allActive, batchedActiveStopTime{
 			activeStopTime: activeStopTime{
 				GetStopTimesForStopInWindowRow: st,
@@ -999,18 +1011,9 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
 	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
 	if len(freqs) > 0 {
-		predictedArrival, predictedDeparture, predicted, skipped := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
-			scheduledTimes{arrival: arrival, departure: departure}, predictionClock{queryTime: queryTime, serviceDate: ast.ServiceDate.Midnight(location)})
-		if skipped {
-			return false
-		}
-		if predicted {
-			return inRange(predictedArrival) || inRange(predictedDeparture)
-		}
-		freq := selectFrequencyFromStart(freqs, serviceStart, queryTime, before, after)
-		schedArrival, schedDeparture := frequencyScheduledTimes(ast.GetStopTimesForStopInWindowRow, freq, serviceStart, queryTime, before, after)
-		return inRange(schedArrival) || inRange(schedDeparture)
+		return api.frequencyTripInWindow(ctx, ast, location, queryTime, before, after, freqs)
 	}
+
 	if inRange(arrival) || inRange(departure) {
 		return true
 	}
@@ -1047,6 +1050,29 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 		currentTime: queryTime,
 	}, api.blockShiftTripIDsSortedByStartTime(ctx, ast.TripID, serviceMidnight))
 	return !discarded
+}
+
+// frequencyTripInWindow is stopTimeInArrivalWindow for a frequency trip. A
+// prediction decides when there is one, otherwise the scheduled time projected
+// into the trip's frequency window does.
+func (api *RestAPI) frequencyTripInWindow(ctx context.Context, ast activeStopTime, location *time.Location, queryTime time.Time, before, after time.Duration, freqs []gtfsdb.Frequency) bool {
+	inRange := func(t time.Time) bool {
+		return !t.IsZero() && !t.Before(queryTime.Add(-before)) && !t.After(queryTime.Add(after))
+	}
+	serviceStart := ast.ServiceDate.Start(location)
+	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
+	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
+	predictedArrival, predictedDeparture, predicted, skipped := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
+		scheduledTimes{arrival: arrival, departure: departure}, predictionClock{queryTime: queryTime, serviceDate: ast.ServiceDate.Midnight(location)})
+	if skipped {
+		return false
+	}
+	if predicted {
+		return inRange(predictedArrival) || inRange(predictedDeparture)
+	}
+	freq := selectFrequencyFromStart(freqs, serviceStart, queryTime, before, after)
+	schedArrival, schedDeparture := frequencyScheduledTimes(ast.GetStopTimesForStopInWindowRow, freq, serviceStart, queryTime, before, after)
+	return inRange(schedArrival) || inRange(schedDeparture)
 }
 
 // spanOverlapsWindow reports whether the range from scheduled to predicted
@@ -1457,20 +1483,22 @@ func frequencyScheduledTimes(st gtfsdb.GetStopTimesForStopInWindowRow, freq *gtf
 			k := (wStart.Sub(fStart) + headway - 1) / headway
 			slot = fStart.Add(k * headway)
 		}
-		if slot.Before(fStart) {
-			slot = fStart
-		} else if slot.After(fEnd) {
-			slot = fEnd
-		}
+		slot = clampTime(slot, fStart, fEnd)
 		return slot, slot.Add(dwell)
 	}
-	dep := queryTime.Add(time.Duration(freq.HeadwaySecs) * time.Second / 2)
-	if dep.Before(fStart) {
-		dep = fStart
-	} else if dep.After(fEnd) {
-		dep = fEnd
-	}
+	dep := clampTime(queryTime.Add(time.Duration(freq.HeadwaySecs)*time.Second/2), fStart, fEnd)
 	return dep.Add(-dwell), dep
+}
+
+// clampTime limits t to [earliest, latest].
+func clampTime(t, earliest, latest time.Time) time.Time {
+	if t.Before(earliest) {
+		return earliest
+	}
+	if t.After(latest) {
+		return latest
+	}
+	return t
 }
 
 // startTripStatusAtServiceStart reports the trip status's serviceDate and frequency from serviceStart.
