@@ -99,6 +99,7 @@ SELECT
     s.wheelchair_boarding,
     s.direction,
     s.parent_station,
+    s.tts_stop_name,
     (
         SELECT MIN(sa.agency_id)
         FROM stop_agencies sa
@@ -129,6 +130,25 @@ WHERE fts.stop_name MATCH ?
             OR COALESCE(st.drop_off_type, 0) = 0
         )
   )
+  -- Exclude stops that have no serving routes or are served only by a single
+  -- special-vehicle route (GTFS extended types 711-714: shuttle bus, school bus,
+  -- school & public service bus, rail replacement bus). Filtering here before
+  -- LIMIT ensures excluded stops do not displace valid results or trigger a
+  -- false limitExceeded.
+  AND (
+      EXISTS (
+          SELECT 1
+          FROM stop_routes sr
+          JOIN routes r ON sr.route_id = r.id
+          WHERE sr.stop_id = s.id
+            AND r.type NOT IN (711, 712, 713, 714)
+      )
+      OR (
+          SELECT COUNT(*)
+          FROM stop_routes sr
+          WHERE sr.stop_id = s.id
+      ) > 1
+  )
 ORDER BY agency_id IS NULL, agency_id || '_' || s.id, s.id
 LIMIT ?
 `
@@ -148,6 +168,7 @@ type SearchStopsByNameRow struct {
 	WheelchairBoarding sql.NullInt64
 	Direction          sql.NullString
 	ParentStation      sql.NullString
+	TtsStopName        sql.NullString
 	// AgencyID is the lowest agency ID among the routes serving the stop, and is null
 	// when no route serves it.
 	AgencyID sql.NullString
@@ -173,6 +194,7 @@ func (q *Queries) SearchStopsByName(ctx context.Context, arg SearchStopsByNamePa
 			&i.WheelchairBoarding,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 			&i.AgencyID,
 		); err != nil {
 			return nil, err

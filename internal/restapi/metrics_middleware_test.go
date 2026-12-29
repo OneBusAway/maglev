@@ -1,10 +1,12 @@
 package restapi
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/metrics"
@@ -145,4 +147,23 @@ func TestMetricsHandler_VariousStatusCodes(t *testing.T) {
 			assert.Equal(t, tc.statusCode, rec.Code)
 		})
 	}
+}
+
+func TestMetricsHandler_NonStandardMethodsShareOneLabel(t *testing.T) {
+	m := metrics.New()
+	wrapped := MetricsHandler(m)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	const madeUpMethodCount = 50
+	methods := []string{http.MethodGet, http.MethodPost}
+	for i := range madeUpMethodCount {
+		methods = append(methods, fmt.Sprintf("M%d", i))
+	}
+	for _, method := range methods {
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/test", nil))
+	}
+
+	assert.Equal(t, 3, testutil.CollectAndCount(m.HTTPRequestsTotal), "GET, POST and OTHER counter series")
+	assert.Equal(t, 3, testutil.CollectAndCount(m.HTTPRequestDuration), "GET, POST and OTHER histogram series")
+	assert.Equal(t, float64(madeUpMethodCount), testutil.ToFloat64(m.HTTPRequestsTotal.WithLabelValues("OTHER", "unmatched", "200")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.HTTPRequestsTotal.WithLabelValues(http.MethodGet, "unmatched", "200")))
 }

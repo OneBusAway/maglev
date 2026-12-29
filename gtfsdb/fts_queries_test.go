@@ -255,6 +255,8 @@ func TestSearchStopsByName(t *testing.T) {
 			TripID: tripID, StopID: s.ID, StopSequence: 1, ArrivalTime: 28800, DepartureTime: 28800,
 		})
 		require.NoError(t, err)
+		_, err = client.DB.ExecContext(ctx, "INSERT INTO stop_routes (stop_id, route_id) VALUES (?, ?)", s.ID, "route1")
+		require.NoError(t, err)
 	}
 
 	t.Run("matches by stop name", func(t *testing.T) {
@@ -408,7 +410,7 @@ func TestSearchStopsByNameOrdersByCombinedID(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, buildStopAgencyIndex(ctx, client.Queries))
+	require.NoError(t, buildStopIndexes(ctx, client.Queries))
 
 	results, err := client.Queries.SearchStopsByName(ctx, SearchStopsByNameParams{
 		SearchQuery: "Ordertest",

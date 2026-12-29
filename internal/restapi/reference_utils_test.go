@@ -231,8 +231,9 @@ func TestStopReferences(t *testing.T) {
 		malformedReferenceStop.ID: {"malformed-reference-id"},
 	}
 
-	refs, routeIDsByStop := api.stopReferences(ctx,
+	refs, routeIDsByStop, err := api.stopReferences(ctx,
 		[]gtfsdb.Stop{servedStop, routelessStop, defaultStop, malformedReferenceStop}, referringIDs)
+	require.NoError(t, err)
 	require.Len(t, refs, 4, "a stop with no resolvable routes still gets a reference")
 
 	assert.Equal(t, referringIDs[servedStopID][0], refs[0].ID, "the referring entry's ID labels the reference")
@@ -292,7 +293,8 @@ func TestStopReferences_DirectionAndCodeMatchBuildStopModel(t *testing.T) {
 				tt.stop.ID: {utils.FormCombinedID(referringAgencyID, tt.stop.ID)},
 			}
 
-			refs, _ := api.stopReferences(ctx, []gtfsdb.Stop{tt.stop}, referringIDs)
+			refs, _, err := api.stopReferences(ctx, []gtfsdb.Stop{tt.stop}, referringIDs)
+			require.NoError(t, err)
 			require.Len(t, refs, 1)
 
 			assert.Equal(t, tt.wantDirection, refs[0].Direction)
@@ -563,7 +565,7 @@ func TestBuildReferencedTrips_CrossAgencyRouteID(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "cross-agency-referenced-trips.zip", files)
 	ctx := context.Background()
 
-	trips, err := api.buildReferencedTrips(ctx, "A1", []string{"A1_t2"}, gtfsdb.Trip{ID: "t1"})
+	trips, err := api.buildReferencedTrips(ctx, "A1", []string{"A1_t2"})
 	require.NoError(t, err)
 	require.Len(t, trips, 1)
 
@@ -605,7 +607,8 @@ func TestStopReferences_AgencyWithUnderscore(t *testing.T) {
 		"s1": {"AGENCY_ONE_s1"},
 	}
 
-	refs, routesByStop := api.stopReferences(ctx, stops, referringIDs)
+	refs, routesByStop, err := api.stopReferences(ctx, stops, referringIDs)
+	require.NoError(t, err)
 	require.Len(t, refs, 1)
 	assert.Equal(t, []string{"AGENCY_ONE_ROUTE_100"}, refs[0].RouteIDs)
 
@@ -719,7 +722,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	alerts := []gtfs.Alert{
 		{
 			ID:     "alert-full",
-			Cause:  gtfs.AlertCause(3),  // TECHNICAL_PROBLEM -> equipmentReason
+			Cause:  gtfs.AlertCause(3),  // TECHNICAL_PROBLEM
 			Effect: gtfs.AlertEffect(4), // DETOUR -> condition "", empty conditionDetails
 			InformedEntities: []gtfs.AlertInformedEntity{
 				{
@@ -756,6 +759,17 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 			},
 		},
 		{
+			ID:        "alert-explicit-unknown-effect",
+			Effect:    gtfs.UnknownEffect, // explicit UNKNOWN_EFFECT in protobuf
+			HasEffect: true,
+			InformedEntities: []gtfs.AlertInformedEntity{
+				{
+					AgencyID: &agency,
+					RouteID:  &route,
+				},
+			},
+		},
+		{
 			ID:     "alert-no-effect",
 			Effect: gtfs.NoEffect, // 10 -> NO_EFFECT: Java GtfsRealtimeAlertLibrary emits consequence for any effect present
 			InformedEntities: []gtfs.AlertInformedEntity{
@@ -781,7 +795,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	}
 
 	situations := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", alerts))
-	require.Len(t, situations, 5)
+	require.Len(t, situations, 6)
 
 	// First alert: IDs are prefixed with agency
 	require.Len(t, situations[0].AllAffects, 1)
@@ -796,8 +810,8 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	consequenceJSON, err := json.Marshal(situations[0].Consequences[0])
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"condition":"","conditionDetails":{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}}`, string(consequenceJSON))
-	assert.Equal(t, "equipmentReason", situations[0].Reason)
-	assert.Equal(t, "normal", situations[0].Severity)
+	assert.Equal(t, "TECHNICAL_PROBLEM", situations[0].Reason)
+	assert.Equal(t, "noImpact", situations[0].Severity)
 
 	// Second alert: Already prefixed IDs should not be double-prefixed
 	require.Len(t, situations[1].AllAffects, 1)
@@ -807,25 +821,33 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	assert.Equal(t, "40_TRIP1", affect2.TripID)
 	assert.Empty(t, situations[1].Consequences)
 
-	// Third alert: UNKNOWN_EFFECT produces empty consequences, and trip.route_id does not overwrite routeID
+	// Third alert: absent effect (UNKNOWN_EFFECT with HasEffect=false) produces empty consequences,
+	// and trip.route_id does not overwrite routeID
 	require.Len(t, situations[2].AllAffects, 1)
 	affect3 := situations[2].AllAffects[0]
 	assert.Equal(t, "40_2LINE", affect3.RouteID)
 	assert.Equal(t, "40_TRIP_WITH_ROUTE", affect3.TripID)
 	assert.Empty(t, situations[2].Consequences)
 
-	// Fourth alert: NO_EFFECT emits consequence with empty condition and conditionDetails matching Java
+	// Fourth alert: explicit UNKNOWN_EFFECT emits consequence matching Java alert.hasEffect()
 	require.Len(t, situations[3].Consequences, 1)
 	assert.Equal(t, "", situations[3].Consequences[0].Condition)
-	noEffectJSON, err := json.Marshal(situations[3].Consequences[0].ConditionDetails)
+	explicitUnknownJSON, err := json.Marshal(situations[3].Consequences[0].ConditionDetails)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(explicitUnknownJSON))
+
+	// Fifth alert: NO_EFFECT emits consequence with empty condition and conditionDetails matching Java
+	require.Len(t, situations[4].Consequences, 1)
+	assert.Equal(t, "", situations[4].Consequences[0].Condition)
+	noEffectJSON, err := json.Marshal(situations[4].Consequences[0].ConditionDetails)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(noEffectJSON))
 
-	// Fifth alert: trip.route_id is used when trip_id is empty
-	require.Len(t, situations[4].AllAffects, 1)
-	affect5 := situations[4].AllAffects[0]
-	assert.Equal(t, "40_OTHER_ROUTE", affect5.RouteID)
-	assert.Empty(t, affect5.TripID)
+	// Sixth alert: trip.route_id is used when trip_id is empty
+	require.Len(t, situations[5].AllAffects, 1)
+	affect6 := situations[5].AllAffects[0]
+	assert.Equal(t, "40_OTHER_ROUTE", affect6.RouteID)
+	assert.Empty(t, affect6.TripID)
 }
 
 func TestExtractRawEntityIDs(t *testing.T) {
@@ -871,31 +893,36 @@ func TestEndpoints_ReferencesNeverContainNullArrays(t *testing.T) {
 	server := httptest.NewServer(api.SetupAPIRoutes())
 	defer server.Close()
 
-	// Endpoints identified in #2121 and related issues, tested with
-	// empty, missing, or standard queries to verify reference arrays.
+	// Endpoints tested with empty, missing, or standard queries to verify reference arrays.
+	// Uses key=org.onebusaway.iphone because it is exempt from rate limits (the "TEST" key
+	// is capped at 5 requests/sec).
 	endpoints := []struct {
 		name string
 		url  string
 	}{
 		{
 			name: "search/route with no matches",
-			url:  "/api/where/search/route.json?key=TEST&input=nomatchxyz999",
+			url:  "/api/where/search/route.json?key=org.onebusaway.iphone&input=nomatchxyz999",
 		},
 		{
 			name: "search/stop with no matches",
-			url:  "/api/where/search/stop.json?key=TEST&input=nomatchxyz999",
+			url:  "/api/where/search/stop.json?key=org.onebusaway.iphone&input=nomatchxyz999",
 		},
 		{
 			name: "stops-for-location empty area",
-			url:  "/api/where/stops-for-location.json?key=TEST&lat=0.0&lon=0.0&latSpan=0.01&lonSpan=0.01",
+			url:  "/api/where/stops-for-location.json?key=org.onebusaway.iphone&lat=0.0&lon=0.0&latSpan=0.01&lonSpan=0.01",
 		},
 		{
 			name: "stops-for-agency",
-			url:  "/api/where/stops-for-agency/25.json?key=TEST",
+			url:  "/api/where/stops-for-agency/25.json?key=org.onebusaway.iphone",
 		},
 		{
 			name: "routes-for-agency",
-			url:  "/api/where/routes-for-agency/25.json?key=TEST",
+			url:  "/api/where/routes-for-agency/25.json?key=org.onebusaway.iphone",
+		},
+		{
+			name: "agency by ID",
+			url:  "/api/where/agency/25.json?key=org.onebusaway.iphone",
 		},
 	}
 
@@ -924,6 +951,35 @@ func TestEndpoints_ReferencesNeverContainNullArrays(t *testing.T) {
 				assert.True(t, exists, "references.%s should exist in response", listName)
 				assert.NotNil(t, val, "references.%s must serialize as [] and not null", listName)
 			}
+		})
+	}
+}
+
+func TestMapAlertCauseToReason(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause gtfs.AlertCause
+		want  string
+	}{
+		{name: "UNKNOWN_CAUSE", cause: 1, want: "UNKNOWN_CAUSE"},
+		{name: "OTHER_CAUSE", cause: 2, want: "OTHER_CAUSE"},
+		{name: "TECHNICAL_PROBLEM", cause: 3, want: "TECHNICAL_PROBLEM"},
+		{name: "STRIKE", cause: 4, want: "STRIKE"},
+		{name: "DEMONSTRATION", cause: 5, want: "DEMONSTRATION"},
+		{name: "ACCIDENT", cause: 6, want: "ACCIDENT"},
+		{name: "HOLIDAY", cause: 7, want: "HOLIDAY"},
+		{name: "WEATHER", cause: 8, want: "WEATHER"},
+		{name: "MAINTENANCE", cause: 9, want: "MAINTENANCE"},
+		{name: "CONSTRUCTION", cause: 10, want: "CONSTRUCTION"},
+		{name: "POLICE_ACTIVITY", cause: 11, want: "POLICE_ACTIVITY"},
+		{name: "MEDICAL_EMERGENCY", cause: 12, want: "MEDICAL_EMERGENCY"},
+		{name: "zero falls back to UNKNOWN_CAUSE", cause: 0, want: "UNKNOWN_CAUSE"},
+		{name: "out-of-range falls back to UNKNOWN_CAUSE", cause: 999, want: "UNKNOWN_CAUSE"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, mapAlertCauseToReason(tc.cause))
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/utils"
@@ -28,14 +29,10 @@ func tripForVehicleURL(vehicleID string, params ...url.Values) string {
 	return "/api/where/trip-for-vehicle/" + vehicleID + ".json?" + q.Encode()
 }
 
-// setupTestApiWithMockVehicle builds an API with a mock vehicle pointing at the
-// first static trip and returns the API plus the vehicle's combined ID.
-func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID string) {
+// addMockVehicle adds a mock vehicle pointing at the first static trip and returns
+// the vehicle's combined ID.
+func addMockVehicle(t *testing.T, api *RestAPI) string {
 	t.Helper()
-	api = createTestApi(t)
-	t.Cleanup(api.Shutdown)
-	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
-
 	trip := mustGetTrip(t, api)
 	const mockVehicleID = "MOCK_VEHICLE_1"
 	combinedRouteID := utils.FormCombinedID(testdata.Raba.ID, trip.RouteID)
@@ -47,7 +44,19 @@ func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID 
 	// in the package-shared test database for every test that runs afterwards.
 	api.GtfsManager.MockAddVehicle(mockVehicleID, trip.ID, combinedRouteID)
 
-	return api, utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+	return utils.FormCombinedID(testdata.Raba.ID, mockVehicleID)
+}
+
+// setupTestApiWithMockVehicle builds an API with a mock vehicle pointing at the
+// first static trip and returns the API plus the vehicle's combined ID.
+func setupTestApiWithMockVehicle(t *testing.T) (api *RestAPI, vehicleCombinedID string) {
+	t.Helper()
+	api = createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	vehicleCombinedID = addMockVehicle(t, api)
+	return api, vehicleCombinedID
 }
 
 func TestTripForVehicleHandler_UnattributedVehicleNotFound(t *testing.T) {
@@ -132,6 +141,59 @@ func TestTripForVehicleHandlerEndToEnd(t *testing.T) {
 	}
 }
 
+func TestTripForVehicleHandler_KeepsRequestedVehicleOnSharedTrip(t *testing.T) {
+	now := time.Date(2025, 6, 15, 12, 0, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(now))
+	t.Cleanup(api.Shutdown)
+	trip := mustGetTrip(t, api)
+	tripID := utils.FormCombinedID(testdata.Raba.ID, trip.ID)
+	vehicles := []struct {
+		id       string
+		lat, lon float32
+	}{
+		{"shared-trip-v1", 40.58, -122.39},
+		{"shared-trip-v2", 40.60, -122.37},
+	}
+	const feedA, feedZ = "shared-trip-a", "shared-trip-z"
+	for _, order := range []struct {
+		name  string
+		feeds [2]string
+	}{
+		{"V1 in first feed", [2]string{feedA, feedZ}},
+		{"V2 in first feed", [2]string{feedZ, feedA}},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			for i, v := range vehicles {
+				feed := order.feeds[i]
+				api.GtfsManager.MockSetAgencyVehicles(feed, testdata.Raba.ID, []gtfs.Vehicle{{
+					ID:        &gtfs.VehicleID{ID: v.id},
+					Trip:      &gtfs.Trip{ID: gtfs.TripID{ID: trip.ID, RouteID: trip.RouteID}},
+					Timestamp: &now,
+					Position:  &gtfs.Position{Latitude: &v.lat, Longitude: &v.lon},
+				}})
+				t.Cleanup(func() { api.GtfsManager.MockSetAgencyVehicles(feed, testdata.Raba.ID, nil) })
+			}
+
+			for _, v := range vehicles {
+				t.Run(v.id, func(t *testing.T) {
+					vehicleID := utils.FormCombinedID(testdata.Raba.ID, v.id)
+					endpoint := tripForVehicleURL(vehicleID, url.Values{"includeStatus": {"true"}})
+					resp, model := callAPIHandler[TripDetailsResponse](t, api, endpoint)
+
+					require.Equal(t, http.StatusOK, resp.StatusCode)
+					assert.Equal(t, tripID, model.Data.Entry.TripID)
+					status := model.Data.Entry.Status
+					require.NotNil(t, status)
+					assert.Equal(t, vehicleID, status.VehicleID)
+					require.NotNil(t, status.LastKnownLocation)
+					assert.InDelta(t, float64(v.lat), status.LastKnownLocation.Lat, 0.00001)
+					assert.InDelta(t, float64(v.lon), status.LastKnownLocation.Lon, 0.00001)
+				})
+			}
+		})
+	}
+}
+
 // TestTripForVehicleWithFrequency verifies the TripDetails entry carries the
 // trip's frequency data when the vehicle's trip is frequency-based, and that a
 // non-frequency trip keeps the frequency field absent.
@@ -162,6 +224,78 @@ func TestTripForVehicleWithFrequency(t *testing.T) {
 	// ModelTime round-trips through JSON in time.Local.
 	assert.Equal(t, time.Date(2025, 6, 12, 6, 0, 0, 0, time.UTC).UnixMilli(), entry.Frequency.StartTime.UnixMilli())
 	assert.Equal(t, time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli(), entry.Frequency.EndTime.UnixMilli())
+}
+
+// TestTripForVehicle_MultiWindowFrequency verifies that a trip with multiple
+// frequencies.txt windows selects the active window at currentTime across
+// entry.Frequency, entry.Status.Frequency, and entry.Schedule.Frequency.
+func TestTripForVehicle_MultiWindowFrequency(t *testing.T) {
+	files := frequencyFixtureFiles()
+	files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+		freqTripID + ",06:00:00,09:00:00,600,0\n" +
+		freqTripID + ",09:00:00,12:00:00,900,0\n"
+
+	secondWindowTime := time.Date(2025, 6, 12, 10, 0, 0, 0, time.UTC)
+	wantStart := time.Date(2025, 6, 12, 9, 0, 0, 0, time.UTC).UnixMilli()
+	wantEnd := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC).UnixMilli()
+	combinedRouteID := utils.FormCombinedID(freqAgencyID, freqRouteID)
+	const mockVehicleID = "FREQ_MULTI_WINDOW_VEHICLE"
+	vehicleID := utils.FormCombinedID(freqAgencyID, mockVehicleID)
+
+	tests := []struct {
+		name      string
+		clockTime time.Time
+		queryTime *time.Time
+	}{
+		{
+			name:      "time omitted uses clock in second window",
+			clockTime: secondWindowTime,
+		},
+		{
+			name:      "explicit time selects second window",
+			clockTime: frequencyFixtureClock,
+			queryTime: &secondWindowTime,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tc.clockTime), "multi-window-freq-vehicle.zip", files)
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			api.GtfsManager.MockAddAgency(freqAgencyID, "frequency-agency")
+			api.GtfsManager.MockAddRoute(combinedRouteID, freqAgencyID, combinedRouteID)
+			api.GtfsManager.MockAddTrip(freqTripID, freqAgencyID, combinedRouteID)
+			api.GtfsManager.MockAddVehicle(mockVehicleID, freqTripID, combinedRouteID)
+
+			params := url.Values{"includeSchedule": {"true"}}
+			if tc.queryTime != nil {
+				params.Set("time", fmt.Sprintf("%d", tc.queryTime.UnixMilli()))
+			}
+
+			resp, model := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(vehicleID, params))
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, http.StatusOK, model.Code)
+
+			entry := model.Data.Entry
+			require.NotNil(t, entry.Frequency, "entry.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Frequency.EndTime.UnixMilli())
+
+			require.NotNil(t, entry.Status, "entry.Status should be populated")
+			require.NotNil(t, entry.Status.Frequency, "entry.Status.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Status.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Status.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Status.Frequency.EndTime.UnixMilli())
+
+			require.NotNil(t, entry.Schedule, "entry.Schedule should be populated")
+			require.NotNil(t, entry.Schedule.Frequency, "entry.Schedule.Frequency should be populated")
+			assert.Equal(t, 900*time.Second, entry.Schedule.Frequency.Headway.Duration)
+			assert.Equal(t, wantStart, entry.Schedule.Frequency.StartTime.UnixMilli())
+			assert.Equal(t, wantEnd, entry.Schedule.Frequency.EndTime.UnixMilli())
+		})
+	}
 }
 
 // TestTripForVehicle_NonFrequencyTripNoFrequency verifies a vehicle whose trip
@@ -576,6 +710,97 @@ func TestTripForVehicleHandlerWithInvalidParams(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			resp, _ := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(vehicleID, tt.param))
 			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		})
+	}
+}
+
+// TestTripForVehicleHandlerParamValidationPrecedesLookup verifies that format
+// errors are caught before the vehicle lookup, so an unknown vehicle with invalid
+// params returns a field error (400) instead of 404.
+func TestTripForVehicleHandlerParamValidationPrecedesLookup(t *testing.T) {
+	api := createTestApiForValidationTests(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	knownVehicleID := addMockVehicle(t, api)
+
+	unknownVehicleID := utils.FormCombinedID(testdata.Raba.ID, "invalid")
+	unknownAgencyVehicleID := utils.FormCombinedID("INVALID_AGENCY", "MOCK_VEHICLE_1")
+
+	tests := []struct {
+		name           string
+		vehicleID      string
+		query          string
+		expectedStatus int
+		expectFieldKey string
+	}{
+		{
+			name:           "unknown agency with an invalid serviceDate",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "serviceDate=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "serviceDate",
+		},
+		{
+			name:           "unknown agency with an invalid time",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "time=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "time",
+		},
+		{
+			name:           "known vehicle with an invalid serviceDate",
+			vehicleID:      knownVehicleID,
+			query:          "serviceDate=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "serviceDate",
+		},
+		{
+			name:           "unknown vehicle with a valid serviceDate",
+			vehicleID:      unknownVehicleID,
+			query:          "serviceDate=2025-06-12",
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name:           "unknown agency with invalid includeStatus",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "includeStatus=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeStatus",
+		},
+		{
+			name:           "unknown agency with invalid includeSchedule",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "includeSchedule=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeSchedule",
+		},
+		{
+			name:           "unknown agency with invalid includeTrip",
+			vehicleID:      unknownAgencyVehicleID,
+			query:          "includeTrip=invalid",
+			expectedStatus: http.StatusBadRequest,
+			expectFieldKey: "includeTrip",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := "/api/where/trip-for-vehicle/" + tt.vehicleID + ".json?key=TEST"
+			if tt.query != "" {
+				u += "&" + tt.query
+			}
+			resp, model := callAPIHandler[TripDetailsResponse](t, api, u)
+
+			assert.Equal(t, tt.expectedStatus, resp.StatusCode)
+			assert.Equal(t, tt.expectedStatus, model.Code)
+
+			if tt.expectFieldKey == "" {
+				return
+			}
+
+			assert.Contains(t, model.Data.FieldErrors, tt.expectFieldKey)
+			assert.NotEmpty(t, model.Data.FieldErrors[tt.expectFieldKey])
 		})
 	}
 }

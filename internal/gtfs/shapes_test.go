@@ -121,7 +121,8 @@ func TestComputeRegionBounds(t *testing.T) {
 				insertAgencyRouteTripsStops(t, ctx, client, agencyID, stops)
 			}
 
-			bounds := computeRegionBounds(ctx, client)
+			bounds, err := computeRegionBounds(ctx, client)
+			require.NoError(t, err)
 
 			if tc.expected == nil {
 				assert.Nil(t, bounds)
@@ -156,4 +157,19 @@ func TestGetRegionBoundsSet(t *testing.T) {
 	}
 	result := manager.GetRegionBounds()
 	assert.Equal(t, RegionBounds{Lat: 1.0, Lon: 2.0, LatSpan: 3.0, LonSpan: 4.0}, result["agency1"])
+}
+
+func TestComputeRegionBounds_CanceledContext(t *testing.T) {
+	client := newTestGtfsDB(t)
+	insertAgencyRouteTripsStops(t, context.Background(), client, "agency1", []stopPoint{
+		{"stop1", 47.0, -122.0},
+		{"stop2", 48.0, -121.0},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	bounds, err := computeRegionBounds(ctx, client)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, bounds)
 }
