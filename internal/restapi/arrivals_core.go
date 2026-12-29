@@ -581,16 +581,19 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 			return err
 		}
 		pending := &arrivals[i]
-		if pending.arrival.Predicted {
-			continue
-		}
 		// Without a vehicle, only the trip's own update can supply a deviation.
 		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
 			continue
 		}
 		prepared := api.prepareArrivalTripStatus(ctx, pending)
 		pending.prepared = prepared
-		if !prepared.extras.deviationResolved {
+		// Discard stale (>1h) predictions even when the row was already predicted
+		// from the trip's own update, keeping arrival.Predicted aligned with tripStatus.
+		if prepared.extras.recordDiscarded {
+			api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
+			continue
+		}
+		if pending.arrival.Predicted || !prepared.extras.deviationResolved {
 			continue
 		}
 		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
