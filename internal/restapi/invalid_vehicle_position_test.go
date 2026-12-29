@@ -54,17 +54,17 @@ func TestVehiclesForAgency_InvalidRealtimePosition(t *testing.T) {
 			var ids []string
 			for _, vehicle := range body.Data.List {
 				ids = append(ids, vehicle.VehicleID)
-				if vehicle.VehicleID == "healthy" {
+				if vehicle.VehicleID == tripsForRouteAgencyID+"_healthy" {
 					require.NotNil(t, vehicle.Location)
 					assert.Equal(t, 37.0, vehicle.Location.Lat)
 				}
-				if vehicle.VehicleID == "suspect" {
+				if vehicle.VehicleID == tripsForRouteAgencyID+"_suspect" {
 					assert.Equal(t, tripsForRouteAgencyID+"_tfr-trip-2", vehicle.TripID)
 					assert.Equal(t, tt.wantLocation, vehicle.Location != nil)
 					require.NotNil(t, vehicle.TripStatus)
 				}
 			}
-			assert.ElementsMatch(t, []string{"healthy", "suspect"}, ids)
+			assert.ElementsMatch(t, []string{tripsForRouteAgencyID + "_healthy", tripsForRouteAgencyID + "_suspect"}, ids)
 			resp, trip := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-details/"+tripsForRouteAgencyID+"_tfr-trip-2.json?key=TEST&vehicleId="+tripsForRouteAgencyID+"_suspect")
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			require.Equal(t, 200, trip.Code)

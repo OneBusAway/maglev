@@ -411,7 +411,7 @@ func TestVehiclesForAgencyHandler_IgnoresMaxCountAndOffset(t *testing.T) {
 // with the given ID.
 func vehiclesForAgencyContainsID(list []models.VehicleStatus, vehicleID string) bool {
 	for i := range list {
-		if list[i].VehicleID == vehicleID {
+		if list[i].VehicleID == vehicleID || strings.HasSuffix(list[i].VehicleID, "_"+vehicleID) {
 			return true
 		}
 	}
