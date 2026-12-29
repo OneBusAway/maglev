@@ -957,3 +957,118 @@ func TestArrivalFrequencyDiscardedPrediction(t *testing.T) {
 		})
 	}
 }
+
+// frequencyRowTimes returns "scheduled time/frequency start" for each arrival of tripID.
+func frequencyRowTimes(arrivals []models.ArrivalAndDeparture, tripID string) []string {
+	got := []string{}
+	for _, a := range arrivals {
+		if a.TripID == utils.FormCombinedID(freqAgencyID, tripID) {
+			got = append(got, a.ScheduledArrivalTime.UTC().Format("15:04")+"/"+time.UnixMilli(a.Frequency.StartTime.UnixMilli()).UTC().Format("15:04"))
+		}
+	}
+	return got
+}
+
+// assertStatusFrequencies checks that a trip status reports its arrival's interval.
+func assertStatusFrequencies(t *testing.T, arrivals []models.ArrivalAndDeparture) {
+	t.Helper()
+	for _, a := range arrivals {
+		if a.TripStatus.Frequency != nil {
+			assert.Equal(t, a.Frequency, a.TripStatus.Frequency)
+		}
+	}
+}
+
+// TestArrivalFrequencyIntervals verifies that each frequency interval of a trip
+// is checked on its own, with its window shifted by the stop's offset, and that
+// an exact_times interval has no departure at or after its end_time.
+func TestArrivalFrequencyIntervals(t *testing.T) {
+	const adjacent = freqTripID + ",06:00:00,09:00:00,600,0\n" + freqTripID + ",09:00:00,12:00:00,1200,0\n"
+	const split = freqTripID + ",06:00:00,07:00:00,600,0\n" + freqTripID + ",08:00:00,09:00:00,600,0\n"
+	const hourLater = freqTripID + ",06:00:00,06:00:00," + freqStopBID + ",1\n" + freqTripID + ",07:00:00,07:00:00," + freqStopAID + ",2\n"
+	tests := []struct {
+		name, frequencies, stopTimes, tripID string
+		at                                   time.Duration
+		want                                 []string
+		wantSingle                           string
+	}{
+		{"both intervals near the change", adjacent, "", freqTripID, 8*time.Hour + 55*time.Minute, []string{"09:00/06:00", "09:05/09:00"}, "09:00/06:00"},
+		{"one interval away from the change", adjacent, "", freqTripID, 7 * time.Hour, []string{"07:05/06:00"}, "07:05/06:00"},
+		{"exact departure before end_time", freqExactTripID + ",06:00:00,08:55:00,1800,1\n", "", freqExactTripID, 8*time.Hour + 20*time.Minute, []string{"08:30/06:00"}, "08:30/06:00"},
+		{"no exact departure at end_time off the grid", freqExactTripID + ",06:00:00,08:55:00,1800,1\n", "", freqExactTripID, 8*time.Hour + 50*time.Minute, []string{}, "08:30/06:00"},
+		{"no exact departure at end_time on the grid", freqExactTripID + ",06:00:00,09:00:00,1800,1\n", "", freqExactTripID, 8*time.Hour + 50*time.Minute, []string{}, "08:30/06:00"},
+		{"exact interval change departs once", freqExactTripID + ",06:00:00,09:00:00,1800,1\n" + freqExactTripID + ",09:00:00,12:00:00,1200,1\n", "", freqExactTripID, 8*time.Hour + 50*time.Minute, []string{"09:00/09:00"}, "09:00/09:00"},
+		{"trip still running after its interval", split, hourLater, freqTripID, 7*time.Hour + 50*time.Minute, []string{"07:55/06:00"}, "07:55/06:00"},
+		{"earlier interval still current at a downstream stop", adjacent, hourLater, freqTripID, 9*time.Hour + 30*time.Minute, []string{"09:35/06:00", "10:00/09:00"}, "09:35/06:00"},
+		{"later interval at a downstream stop", split, hourLater, freqTripID, 9*time.Hour + 30*time.Minute, []string{"09:35/08:00"}, "09:35/08:00"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := frequencyFixtureFiles()
+			files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" + tt.frequencies
+			if tt.stopTimes != "" {
+				files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + tt.stopTimes
+			}
+			serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+			queryTime := serviceDate.Add(tt.at)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-intervals.zip", files)
+			defer api.Shutdown()
+			params := url.Values{"time": {fmt.Sprint(queryTime.UnixMilli())}}
+			for _, endpoint := range []string{"stop", "location"} {
+				t.Run(endpoint, func(t *testing.T) {
+					arrivals := frequencyWindowArrivals(t, api, endpoint, params)
+					assert.Equal(t, tt.want, frequencyRowTimes(arrivals, tt.tripID))
+					assertStatusFrequencies(t, arrivals)
+				})
+			}
+			t.Run("single", func(t *testing.T) {
+				resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, fmt.Sprintf(
+					"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&time=%d",
+					utils.FormCombinedID(freqAgencyID, freqStopAID), utils.FormCombinedID(freqAgencyID, tt.tripID),
+					serviceDate.UnixMilli(), queryTime.UnixMilli()))
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				arrivals := []models.ArrivalAndDeparture{model.Data.Entry}
+				assert.Equal(t, []string{tt.wantSingle}, frequencyRowTimes(arrivals, tt.tripID))
+				assertStatusFrequencies(t, arrivals)
+			})
+		})
+	}
+}
+
+// TestArrivalFrequencyIntervalsPredictedOnce verifies that a prediction, which
+// describes one run of the trip, is not repeated for each interval in the window.
+func TestArrivalFrequencyIntervalsPredictedOnce(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	queryTime := serviceDate.Add(8*time.Hour + 55*time.Minute)
+	files := frequencyFixtureFiles()
+	files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+		freqTripID + ",06:00:00,09:00:00,600,0\n" + freqTripID + ",09:00:00,12:00:00,1200,0\n"
+	// The template departs at 08:40, so a 20 minute delay is inside the window.
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		freqTripID + ",08:40:00,08:40:00," + freqStopAID + ",1\n" + freqTripID + ",08:50:00,08:50:00," + freqStopBID + ",2\n"
+	delay := 20 * time.Minute
+	update := gtfs.Trip{
+		ID:                gtfs.TripID{ID: freqTripID, HasStartDate: true, StartDate: serviceDate},
+		Vehicle:           &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: "freq-vehicle"}},
+		Timestamp:         &queryTime,
+		IsEntityInMessage: true,
+	}
+	tripDelay, stopDelay := update, update
+	tripDelay.Delay = &delay
+	// Only the later stop has a time, so stop A is predicted from the trip status.
+	stopDelay.StopTimeUpdates = []gtfs.StopTimeUpdate{{StopSequence: proto.Uint32(2), Arrival: &gtfs.StopTimeEvent{Delay: &delay}}}
+	for name, trip := range map[string]gtfs.Trip{"trip delay": tripDelay, "delay from the trip status": stopDelay} {
+		t.Run(name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-predicted-once.zip", files)
+			defer api.Shutdown()
+			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{trip})
+			for _, endpoint := range []string{"stop", "location"} {
+				t.Run(endpoint, func(t *testing.T) {
+					arrivals := frequencyWindowArrivals(t, api, endpoint, url.Values{"time": {fmt.Sprint(queryTime.UnixMilli())}})
+					require.Equal(t, []string{"09:00/06:00"}, frequencyRowTimes(arrivals, freqTripID))
+					assert.True(t, arrivals[0].Predicted)
+				})
+			}
+		})
+	}
+}

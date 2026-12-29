@@ -2055,7 +2055,7 @@ func TestStopTimeInArrivalWindow_DropsALateRowWithoutASnapshot(t *testing.T) {
 		Location:    time.UTC,
 	}
 	counter := swapInQueryCounter(t, api)
-	kept := api.stopTimeInArrivalWindow(ctx, ast, time.UTC, when, 0, 12*time.Minute, nil)
+	kept := api.stopTimeInArrivalWindow(ctx, ast, time.UTC, when, 0, 12*time.Minute)
 	droppedQueries := counter.count.Load()
 	assert.False(t, kept)
 
@@ -2136,7 +2136,7 @@ func TestStopTimeInArrivalWindow_KeepsAnEarlyPredictedTime(t *testing.T) {
 		ServiceDate: servicedate.New(2010, time.January, 1),
 		Location:    time.UTC,
 	}
-	assert.True(t, api.stopTimeInArrivalWindow(ctx, ast, time.UTC, when, 0, 6*time.Minute, nil))
+	assert.True(t, api.stopTimeInArrivalWindow(ctx, ast, time.UTC, when, 0, 6*time.Minute))
 }
 
 // addEarlierBlockTrip adds a trip that runs earlier in the same block as the
