@@ -285,3 +285,24 @@ func TestValidateAndFilterGTFSDataLogsATripOnAnUndefinedService(t *testing.T) {
 	require.Contains(t, out, "trips reference service ids with no calendar or calendar_dates row")
 	require.Contains(t, out, "trips=1")
 }
+
+// A refused refresh is marked as such, so a caller holding a stored feed can tell the
+// refusal apart from a feed it cannot read and keep serving what it has.
+func TestStoreGtfsDataMarksARefusedRefresh(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
+
+	data := parseCalendarFeed(t, calendarFeed("bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"), "b")
+	_, err := client.StoreGtfsData(t.Context(), data)
+	require.ErrorIs(t, err, ErrRefreshRefused)
+}
+
+// The other refusal: the feed defines a service that plans operating dates, but every trip
+// uses a service that plans none, so the refresh would replace the stored schedule with one
+// where nothing ever runs. It carries the same sentinel, so startup can serve the stored one.
+func TestStoreGtfsDataRefusesARefreshWhoseTripsAllUseAnUnplannedService(t *testing.T) {
+	client := importCalendarFeed(t, calendarFeed("good,1,1,1,1,1,0,0,20240101,20251231\n", "good"), "a")
+
+	data := parseCalendarFeed(t, calendarFeed("planned,1,1,1,1,1,0,0,20240101,20251231\nbad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"), "b")
+	_, err := client.StoreGtfsData(t.Context(), data)
+	require.ErrorIs(t, err, ErrRefreshRefused)
+}

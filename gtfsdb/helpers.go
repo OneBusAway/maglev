@@ -1872,6 +1872,13 @@ func classifyCalendarRows(services []gtfs.Service) (planned, known map[string]st
 	return planned, known, invertedRows, weekdaylessRows
 }
 
+// ErrRefreshRefused marks a refresh the store refused because it would replace a stored
+// schedule with one where nothing ever runs. Only refuseRefreshWithoutPlannedService raises
+// it, and that check runs only when a feed is already stored, so a first import never
+// carries it. A caller that already holds a stored feed can keep serving it instead of
+// failing: a bad feed must not take the API down.
+var ErrRefreshRefused = errors.New("refused refresh: the replacement would leave no operating service")
+
 // refuseRefreshWithoutPlannedService refuses a refresh that would replace a stored
 // schedule with one where nothing ever runs. It runs only when a feed is already
 // stored: on a first import there is no schedule to protect and refusing would leave
@@ -1880,7 +1887,7 @@ func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) 
 	plannedServiceIDs, knownServiceIDs, invertedRows, weekdaylessRows := classifyCalendarRows(data.Services)
 	if len(plannedServiceIDs) == 0 {
 		if unplannedRows := invertedRows + weekdaylessRows; unplannedRows > 0 {
-			return fmt.Errorf("validation failed: no service calendars or calendar_dates found; %d calendar row(s) plan no service: %d with an end date before their start date and %d with no enabled weekday inside their date range", unplannedRows, invertedRows, weekdaylessRows)
+			return fmt.Errorf("%w: no service calendars or calendar_dates found; %d calendar row(s) plan no service: %d with an end date before their start date and %d with no enabled weekday inside their date range", ErrRefreshRefused, unplannedRows, invertedRows, weekdaylessRows)
 		}
 		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
 	}
@@ -1907,7 +1914,7 @@ func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) 
 		}
 	}
 	if knownServiceTrips > 0 && plannedServiceTrips == 0 {
-		return fmt.Errorf("validation failed: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", invertedRows+weekdaylessRows, len(usedKnownServiceIDs))
+		return fmt.Errorf("%w: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", ErrRefreshRefused, invertedRows+weekdaylessRows, len(usedKnownServiceIDs))
 	}
 	return nil
 }

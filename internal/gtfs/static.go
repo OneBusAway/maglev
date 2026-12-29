@@ -2,6 +2,7 @@ package gtfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -104,6 +105,61 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
+// publishStaticFromStore publishes the static schedule already stored in the database as
+// the manager's snapshot. A reload publishes it after an import or an unchanged feed, and
+// startup publishes it when the configured feed is refused: the stored schedule keeps
+// serving instead of the API failing to start.
+func (manager *Manager) publishStaticFromStore(ctx context.Context, logger *slog.Logger, changed bool) {
+	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
+	if boundsErr != nil {
+		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
+		newRegionBounds = manager.currentRegionBounds()
+	}
+	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
+	if agencyErr != nil {
+		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
+		newFirstAgencyID = manager.FirstStaticAgencyID()
+	}
+	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
+}
+
+// publishStoredSchedule publishes the schedule already stored in the database when startup
+// cannot use the configured feed. Every input is required: a schedule published without its
+// region bounds silently loses coverage and out-of-bounds detection, one published without
+// its first agency drops the agency prefix from alert IDs, and one published with an unknown
+// departure bound sends every arrivals request to a per-stop lookup, and a later refused
+// reload cannot repair any of them. So a read that fails stops startup instead of publishing.
+func (manager *Manager) publishStoredSchedule(ctx context.Context, logger *slog.Logger) error {
+	regionBounds, err := computeRegionBounds(ctx, manager.GtfsDB)
+	if err != nil {
+		return fmt.Errorf("reading the stored region bounds: %w", err)
+	}
+	if len(regionBounds) == 0 {
+		return errors.New("the stored schedule has no region bounds")
+	}
+	firstAgencyID, err := manager.readFirstAgencyID(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the stored first agency ID: %w", err)
+	}
+	if firstAgencyID == "" {
+		return errors.New("the stored schedule has no agency")
+	}
+	latestTripDeparture, err := manager.readLatestTripDepartureRequired(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the stored latest trip departure: %w", err)
+	}
+	manager.publishStaticSnapshot(false, regionBounds, firstAgencyID, latestTripDeparture)
+	return nil
+}
+
+// hasStoredFeed reports whether the database already holds a static import, so startup can
+// serve it when the configured feed is refused. A failed lookup reports false: with no
+// readable import there is nothing to serve.
+func (manager *Manager) hasStoredFeed(ctx context.Context) bool {
+	_, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	return err == nil
+}
+
 // publishStaticSnapshot swaps in the region bounds, first agency and latest
 // trip departure of a reload.
 // The static lock covers only the swap and the cache replacement, so readers are
@@ -153,7 +209,8 @@ func (manager *Manager) LatestTripDeparture() (latest time.Duration, ok bool) {
 
 // readLatestTripDeparture reads the latest trip departure of the stored feed.
 // A failed query gives an unknown bound rather than the previous feed's value,
-// which could be shorter than a trip in the feed now stored.
+// which could be shorter than a trip in the feed now stored. A reload publishes
+// with that unknown bound and arrivals read each stop's departure instead.
 func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slog.Logger) tripDepartureBound {
 	latest, err := manager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
 	if err != nil {
@@ -161,6 +218,17 @@ func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slo
 		return tripDepartureBound{}
 	}
 	return tripDepartureBound{latest: time.Duration(latest), known: true}
+}
+
+// readLatestTripDepartureRequired reads the latest trip departure for the startup
+// publish of a stored schedule. Startup publishes once and has no later reload to
+// correct the bound, so a failed read is reported instead of published as unknown.
+func (manager *Manager) readLatestTripDepartureRequired(ctx context.Context) (tripDepartureBound, error) {
+	latest, err := manager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
+	if err != nil {
+		return tripDepartureBound{}, err
+	}
+	return tripDepartureBound{latest: time.Duration(latest), known: true}, nil
 }
 
 // currentRegionBounds returns the previously published region bounds map so a
@@ -196,17 +264,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 	}
 
-	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
-	if boundsErr != nil {
-		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
-		newRegionBounds = manager.currentRegionBounds()
-	}
-	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
-	if agencyErr != nil {
-		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
-		newFirstAgencyID = manager.FirstStaticAgencyID()
-	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
+	manager.publishStaticFromStore(ctx, logger, changed)
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
