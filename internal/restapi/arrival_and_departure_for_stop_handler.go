@@ -362,7 +362,8 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		startTripStatusAtServiceStart(status, freqMap, tripID, serviceStart, currentTime)
 		tripStatus = status
 
-		if isPredicted {
+		discarded := statusExtras != nil && statusExtras.recordDiscarded
+		if isPredicted && !discarded {
 			predictedArrivalTime = predictedArrival
 			predictedDepartureTime = predictedDeparture
 			predicted = true
