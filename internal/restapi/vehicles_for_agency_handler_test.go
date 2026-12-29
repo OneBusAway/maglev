@@ -363,7 +363,7 @@ func TestVehiclesForAgencyHandler_RouteIDUsesCombinedID(t *testing.T) {
 // findVehicleStatusByID returns the entry with the given vehicleId, or nil.
 func findVehicleStatusByID(list []models.VehicleStatus, vehicleID string) *models.VehicleStatus {
 	for i := range list {
-		if list[i].VehicleID == vehicleID {
+		if list[i].VehicleID == vehicleID || strings.HasSuffix(list[i].VehicleID, "_"+vehicleID) {
 			return &list[i]
 		}
 	}
@@ -442,7 +442,8 @@ func fetchVehiclesForAgencyRawList(t testing.TB, api *RestAPI, endpoint string) 
 func rawEntryByVehicleID(t testing.TB, list []map[string]json.RawMessage, vehicleID string) map[string]json.RawMessage {
 	t.Helper()
 	for _, entry := range list {
-		if string(entry["vehicleId"]) == `"`+vehicleID+`"` {
+		id := strings.Trim(string(entry["vehicleId"]), `"`)
+		if id == vehicleID || strings.HasSuffix(id, "_"+vehicleID) {
 			return entry
 		}
 	}
@@ -452,7 +453,7 @@ func rawEntryByVehicleID(t testing.TB, list []map[string]json.RawMessage, vehicl
 // findVehicleInList returns the entry with the given vehicleId, or nil.
 func findVehicleInList(list []models.VehicleStatus, vehicleID string) *models.VehicleStatus {
 	for i := range list {
-		if list[i].VehicleID == vehicleID {
+		if list[i].VehicleID == vehicleID || strings.HasSuffix(list[i].VehicleID, "_"+vehicleID) {
 			return &list[i]
 		}
 	}
