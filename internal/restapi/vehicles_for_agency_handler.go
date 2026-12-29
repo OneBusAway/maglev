@@ -153,9 +153,9 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			reqLogger.Warn("skipping vehicle with nil ID descriptor", "agencyID", id)
 			continue
 		}
-		vid := vehicle.ID.ID
 		vehicleStatus := models.NewVehicleStatus()
-		vehicleStatus.VehicleID = vid
+		vehicleResponseID := responseVehicleID(id, &vehicle)
+		vehicleStatus.VehicleID = vehicleResponseID
 
 		// Update times default to 0 when no real update exists.
 		if vehicle.Timestamp != nil {
@@ -196,6 +196,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			vehicleStatus.TripID = utils.FormCombinedID(id, vehicle.Trip.ID.ID)
 			tripStatus := models.NewTripStatus()
+			tripStatus.VehicleID = vehicleResponseID
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
 			// so it reflects the position of the trip actually being executed.

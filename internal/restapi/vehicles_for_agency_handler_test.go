@@ -146,7 +146,7 @@ func TestVehiclesForAgencyHandler_OccupancyPropagation(t *testing.T) {
 
 	var vehicle *models.VehicleStatus
 	for i := range model.Data.List {
-		if model.Data.List[i].VehicleID == "v_occ_test" {
+		if model.Data.List[i].VehicleID == utils.FormCombinedID(testdata.Raba.ID, "v_occ_test") {
 			vehicle = &model.Data.List[i]
 			break
 		}
@@ -225,6 +225,24 @@ func TestVehiclesForAgencyHandler_VehicleWithNilID(t *testing.T) {
 	for _, v := range model.Data.List {
 		assert.NotEqual(t, "", v.VehicleID, "vehicle with nil ID must be skipped, not returned with empty vehicleId")
 	}
+}
+
+func TestVehiclesForAgencyHandler_UsesCombinedVehicleID(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	trip := mustGetTrip(t, api)
+	const vehicleID = "vehicle_with_underscore"
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
+
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
+
+	entry := findVehicleStatusByID(model.Data.List, utils.FormCombinedID(testdata.Raba.ID, vehicleID))
+	require.NotNil(t, entry, "vehicleId must include the agency prefix")
+	require.NotNil(t, entry.TripStatus, "tripStatus must be present for a vehicle with a trip")
+	assert.Equal(t, utils.FormCombinedID(testdata.Raba.ID, vehicleID), entry.TripStatus.VehicleID,
+		"tripStatus.vehicleId must match the top-level vehicleId")
 }
 
 // TestVehiclesForAgencyHandler_SituationsPopulatedInReferences verifies that route-level
@@ -729,7 +747,7 @@ func TestVehiclesForAgencyHandler_UpdateTimesZeroWhenNoUpdate(t *testing.T) {
 	})
 
 	list := fetchVehiclesForAgencyRawList(t, api, vehiclesForAgencyURL(testdata.Raba.ID))
-	entry := rawEntryByVehicleID(t, list, "v_no_ts")
+	entry := rawEntryByVehicleID(t, list, utils.FormCombinedID(testdata.Raba.ID, "v_no_ts"))
 	require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
 
 	assert.Equal(t, "0", string(entry["lastUpdateTime"]), "outer lastUpdateTime must be 0 when no update")
@@ -753,7 +771,7 @@ func TestVehiclesForAgencyHandler_UpdateTimesPresentWhenSet(t *testing.T) {
 	api.GtfsManager.MockAddVehicleWithOptions("v_with_ts", trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
 
 	list := fetchVehiclesForAgencyRawList(t, api, vehiclesForAgencyURL(testdata.Raba.ID))
-	entry := rawEntryByVehicleID(t, list, "v_with_ts")
+	entry := rawEntryByVehicleID(t, list, utils.FormCombinedID(testdata.Raba.ID, "v_with_ts"))
 	require.NotNil(t, entry, "mock vehicle not returned by VehiclesForAgencyID")
 
 	updateRaw, hasUpdate := entry["lastUpdateTime"]
