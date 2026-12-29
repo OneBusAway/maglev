@@ -62,26 +62,24 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	if filterByDate {
 		var serviceDay servicedate.Date
 		var err error
+		fieldErrors := make(map[string][]string)
 		if timeParam != "" {
 			serviceDay, err = utils.ParseServiceDate(timeParam, currentLocation)
 			if err != nil {
-				fieldErrors := map[string][]string{
-					"time": {`Invalid field value for field "time".`},
-				}
-				api.validationErrorResponse(w, r, fieldErrors)
-				return
+				fieldErrors["time"] = []string{`Invalid field value for field "time".`}
 			}
 		}
 
 		if dateParam != "" {
 			serviceDay, err = utils.ParseServiceDate(dateParam, currentLocation)
 			if err != nil {
-				fieldErrors := map[string][]string{
-					"date": {`Invalid field value for field "date".`},
-				}
-				api.validationErrorResponse(w, r, fieldErrors)
-				return
+				fieldErrors["date"] = []string{`Invalid field value for field "date".`}
 			}
+		}
+
+		if len(fieldErrors) > 0 {
+			api.validationErrorResponse(w, r, fieldErrors)
+			return
 		}
 
 		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())

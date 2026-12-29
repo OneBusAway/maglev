@@ -752,6 +752,7 @@ func TestStopsForRouteDateAndTimePrecedence(t *testing.T) {
 	// 2025-01-05 is a Sunday (RABA route 151 has no service).
 	const activeDate = "2025-01-06"
 	const noServiceDate = "2025-01-05"
+	const invalidDate = "invalid"
 
 	tests := []struct {
 		name         string
@@ -785,6 +786,12 @@ func TestStopsForRouteDateAndTimePrecedence(t *testing.T) {
 			timeParam:    activeDate,
 			wantStatus:   http.StatusOK,
 			expectActive: false,
+		},
+		{
+			name:       "both invalid times",
+			dateParam:  invalidDate,
+			timeParam:  invalidDate,
+			wantStatus: http.StatusBadRequest,
 		},
 	}
 
