@@ -791,6 +791,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		7: "20a5f4c81b81b48420bc3705a5b7a8ee0f662b69e201eff231a626941c420174",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -1086,4 +1087,54 @@ func TestMigrationClearsImportMetadataFromV2ThroughV4(t *testing.T) {
 			assert.Empty(t, fileHash)
 		})
 	}
+}
+
+func TestDatabaseMigration_DropsRedundantPrefixIndexes(t *testing.T) {
+	db, err := sql.Open(DriverName, ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("failed to close database: %v", err)
+		}
+	})
+
+	ctx := t.Context()
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	droppedIndexes := []string{
+		"idx_stop_times_trip_id",
+		"idx_calendar_dates_service_id",
+		"idx_shapes_shape_id",
+		"idx_frequencies_trip_id",
+	}
+	for _, idx := range droppedIndexes {
+		var count int
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			idx,
+		).Scan(&count)
+		require.NoError(t, err)
+		assert.Zero(t, count, "expected index %s to be absent after migration", idx)
+	}
+
+	_, err = db.ExecContext(ctx, `CREATE INDEX idx_stop_times_trip_id ON stop_times (trip_id)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `PRAGMA user_version = 6`)
+	require.NoError(t, err)
+
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	var count int
+	err = db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_stop_times_trip_id'`,
+	).Scan(&count)
+	require.NoError(t, err)
+	assert.Zero(t, count, "expected idx_stop_times_trip_id to be dropped on upgrade from v6")
+
+	var version int
+	err = db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version)
+	require.NoError(t, err)
+	assert.Equal(t, schemaVersion, version)
 }

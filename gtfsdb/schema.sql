@@ -639,3 +639,15 @@ CREATE TABLE
         record_sub_id TEXT,
         field_value TEXT
     ) STRICT;
+
+-- migrate
+DROP INDEX IF EXISTS idx_stop_times_trip_id;
+
+-- migrate
+DROP INDEX IF EXISTS idx_calendar_dates_service_id;
+
+-- migrate
+DROP INDEX IF EXISTS idx_shapes_shape_id;
+
+-- migrate
+DROP INDEX IF EXISTS idx_frequencies_trip_id;
