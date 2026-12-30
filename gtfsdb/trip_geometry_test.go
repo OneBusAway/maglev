@@ -83,6 +83,7 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 	// 4. Missing shape_id (shapeless haversine fallback)
 	// 5. Single-point shape (shapeless haversine fallback, endpoints preserved)
 	// 6. Antimeridian-crossing shape and stops
+	// 7. Repeated shape points, and a shape that is one point repeated
 	gtfsZip := writeGTFSZip(t, map[string]string{
 		"agency.txt":   "agency_id,agency_name,agency_url,agency_timezone\nA1,Test Agency,https://example.com,UTC\n",
 		"routes.txt":   "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,A1,1,Test Route,3\n",
@@ -100,13 +101,21 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 			"SH_LOOP,0.0,0.0,4,666666\n" +
 			"SH_ONE,1.0,2.0,1,0\n" +
 			"SH_AM,0.0,179.998,1,0\n" +
-			"SH_AM,0.0,-179.998,2,0\n",
+			"SH_AM,0.0,-179.998,2,0\n" +
+			"SH_DUP,0.0,0.0,1,0\n" +
+			"SH_DUP,0.0,0.01,2,0\n" +
+			"SH_DUP,0.0,0.01,3,0\n" +
+			"SH_DUP,0.0,0.02,4,0\n" +
+			"SH_SAME,1.0,2.0,1,0\n" +
+			"SH_SAME,1.0,2.0,2,0\n",
 		"trips.txt": "route_id,service_id,trip_id,shape_id\n" +
 			"R1,SVC1,T_LOOP,SH_LOOP\n" +
 			"R1,SVC1,T_SHORT,SH_LOOP\n" +
 			"R1,SVC1,T_SHAPELESS,\n" +
 			"R1,SVC1,T_ONEPT,SH_ONE\n" +
-			"R1,SVC1,T_AM,SH_AM\n",
+			"R1,SVC1,T_AM,SH_AM\n" +
+			"R1,SVC1,T_DUP,SH_DUP\n" +
+			"R1,SVC1,T_SAME,SH_SAME\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,shape_dist_traveled\n" +
 			"T_LOOP,08:00:00,08:00:00,S1,1,12345\n" +
 			"T_LOOP,08:05:00,08:05:00,S2,2,23456\n" +
@@ -119,7 +128,11 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 			"T_ONEPT,11:00:00,11:00:00,S1,1,0\n" +
 			"T_ONEPT,11:05:00,11:05:00,S2,2,0\n" +
 			"T_AM,12:00:00,12:00:00,AM1,1,0\n" +
-			"T_AM,12:05:00,12:05:00,AM2,2,0\n",
+			"T_AM,12:05:00,12:05:00,AM2,2,0\n" +
+			"T_DUP,13:00:00,13:00:00,S1,1,0\n" +
+			"T_DUP,13:05:00,13:05:00,S3,2,0\n" +
+			"T_SAME,14:00:00,14:00:00,S1,1,0\n" +
+			"T_SAME,14:05:00,14:05:00,S2,2,0\n",
 	})
 
 	client, err := NewClient(Config{DBPath: ":memory:", Env: appconf.Test})
@@ -175,6 +188,28 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 	require.Len(t, amDists, 2)
 	assert.Greater(t, amDists[1].DistanceAlongTripM, amDists[0].DistanceAlongTripM)
 	assert.Less(t, amDists[1].DistanceAlongTripM-amDists[0].DistanceAlongTripM, 500.0)
+
+	// 6. A repeated point keeps a row with the distance of the point it repeats.
+	dupRows, err := client.Queries.GetShapePointsByTripID(ctx, "T_DUP")
+	require.NoError(t, err)
+	require.Len(t, dupRows, 4)
+	segment := geometry.Distance(0, 0, 0, 0.01)
+	for i, want := range []float64{0, segment, segment, 2 * segment} {
+		assert.InDelta(t, want, dupRows[i].CumulativeDistanceM.Float64, 1e-3, "shape point %d", i)
+	}
+	dupDists, err := client.Queries.GetTripStopDistancesForTrip(ctx, "T_DUP")
+	require.NoError(t, err)
+	require.Len(t, dupDists, 2)
+	assert.InDelta(t, 2*segment, dupDists[1].DistanceAlongTripM, 1e-3)
+
+	// 7. One point repeated has no segments, so it counts as a 1-point shape.
+	var sameHasShape int
+	var sameTotal float64
+	require.NoError(t, client.DB.QueryRowContext(ctx,
+		`SELECT has_shape, total_distance_m FROM trip_geometry WHERE trip_id = 'T_SAME'`,
+	).Scan(&sameHasShape, &sameTotal))
+	assert.Equal(t, 0, sameHasShape)
+	assert.InDelta(t, segment, sameTotal, 1e-3)
 }
 
 func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {

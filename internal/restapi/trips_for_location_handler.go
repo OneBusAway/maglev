@@ -10,6 +10,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -698,7 +699,7 @@ func (api *RestAPI) shapePointsByShapeIDs(ctx context.Context, shapeIDs []string
 		return nil, err
 	}
 	for _, point := range shapePoints {
-		byID[point.ShapeID] = appendDistinctShapePoint(byID[point.ShapeID], point.Lat, point.Lon)
+		byID[point.ShapeID] = geometry.AppendDistinctShapePoint(byID[point.ShapeID], point.Lat, point.Lon)
 	}
 	return byID, nil
 }

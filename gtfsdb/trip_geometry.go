@@ -82,7 +82,8 @@ type tripGeometryBuilder struct {
 	stopDistances  *batchWriter[CreateTripStopDistanceParams]
 
 	// shapelessTrips collects trips that get haversine distances between
-	// stops: no shape_id, a shape_id missing from shapes, or a 1-point shape.
+	// stops: no shape_id, a shape_id missing from shapes, or a shape with
+	// one distinct point.
 	shapelessTrips []string
 	// shapelessEndpoints holds the endpoints of the 1-point shapes, by trip.
 	shapelessEndpoints map[string]shapeEndpoints
@@ -187,8 +188,8 @@ func (b *tripGeometryBuilder) groupTripsByShape(ctx context.Context) (map[string
 }
 
 // addShape writes the shape's cumulative distances and the geometry of the
-// trips that use it. Trips on a 1-point shape go to b.shapelessTrips, because
-// a single point has no segments to project stops onto.
+// trips that use it. Trips on a shape with one distinct point go to
+// b.shapelessTrips, because a single point has no segments to project stops onto.
 func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, tripIDs []string) error {
 	rows, err := b.q.GetShapeByID(ctx, shapeID)
 	if err != nil {
@@ -197,14 +198,18 @@ func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, trip
 	if len(rows) == 0 {
 		return nil
 	}
-	points := make([]gtfs.ShapePoint, len(rows))
+	// Project onto the distinct points, as the request path does. A repeated
+	// point keeps its row, with the distance of the point it repeats.
+	points := make([]gtfs.ShapePoint, 0, len(rows))
+	pointOfRow := make([]int, len(rows))
 	for i, r := range rows {
-		points[i] = gtfs.ShapePoint{Latitude: r.Lat, Longitude: r.Lon}
+		points = geometry.AppendDistinctShapePoint(points, r.Lat, r.Lon)
+		pointOfRow[i] = len(points) - 1
 	}
 	cumulative := geometry.PreCalculateCumulativeDistances(points)
 	for i, r := range rows {
 		if err := b.shapeDistances.add(ctx, CreateShapeDerivedDistanceParams{
-			ShapeID: shapeID, ShapePtSequence: r.ShapePtSequence, CumulativeDistanceM: cumulative[i],
+			ShapeID: shapeID, ShapePtSequence: r.ShapePtSequence, CumulativeDistanceM: cumulative[pointOfRow[i]],
 		}); err != nil {
 			return err
 		}
