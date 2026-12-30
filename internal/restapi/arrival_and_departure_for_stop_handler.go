@@ -470,7 +470,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormCombinedID(route.AgencyID, trip.RouteID),
 		utils.FormCombinedID(route.AgencyID, trip.ServiceID),
 		nulls.StringOrEmpty(trip.TripHeadsign),
-		"", // trip short name
+		nulls.StringOrEmpty(trip.TripShortName),
 		nulls.DirectionIDString(trip.DirectionID),
 		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
@@ -493,7 +493,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.RouteID),
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.ServiceID),
 						nulls.StringOrEmpty(activeTrip.TripHeadsign),
-						"", // trip short name
+						nulls.StringOrEmpty(activeTrip.TripShortName),
 						nulls.DirectionIDString(activeTrip.DirectionID),
 						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),

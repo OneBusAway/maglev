@@ -3115,6 +3115,69 @@ func TestArrivalAndDepartureForStopHandlerVehicleFilterMatchesBlockInstance(t *t
 	}
 }
 
+func TestArrivalEndpointsReferenceTripShortNames(t *testing.T) {
+	files := blockSequenceFiles()
+	files["trips.txt"] = "route_id,service_id,trip_id,trip_headsign,trip_short_name,direction_id,block_id\n" +
+		tripsForRouteRouteID + ",tfr-svc,tfr-trip-1,Headsign 1,1701,0,tfr-seq-block\n" +
+		tripsForRouteRouteID + ",tfr-svc,tfr-trip-2,Headsign 2,1702,0,tfr-seq-block\n" +
+		tripsForRouteRouteID + ",tfr-svc,tfr-trip-3,Headsign 3,1703,0,tfr-seq-block\n"
+	now := blockSequenceClock
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "arrival-trip-short-names.zip", files)
+
+	serviceDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	lat, lon := float32(37.78), float32(-122.415)
+	api.GtfsManager.MockSetAgencyVehicles("_test", tripsForRouteAgencyID, []gtfs.Vehicle{{
+		ID: &gtfs.VehicleID{ID: "bus"},
+		Trip: &gtfs.Trip{ID: gtfs.TripID{
+			ID: "tfr-trip-2", RouteID: tripsForRouteRouteID, HasStartDate: true, StartDate: serviceDate,
+		}},
+		Timestamp:         &now,
+		Position:          &gtfs.Position{Latitude: &lat, Longitude: &lon},
+		IsEntityInMessage: true,
+	}})
+
+	stopID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop1ID)
+	activeTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-2")
+	nextTripID := utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-3")
+
+	tests := []struct {
+		name     string
+		endpoint string
+	}{
+		{
+			name: "arrival-and-departure-for-stop",
+			endpoint: fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+				stopID, nextTripID, serviceDate.UnixMilli()),
+		},
+		{
+			name:     "arrivals-and-departures-for-stop",
+			endpoint: "/api/where/arrivals-and-departures-for-stop/" + stopID + ".json?key=TEST&minutesBefore=60&minutesAfter=60",
+		},
+		{
+			name: "arrivals-and-departures-for-location",
+			endpoint: "/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=37.7749&lon=-122.4194&radius=100" +
+				"&minutesBefore=60&minutesAfter=60",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, model := callAPIHandler[struct {
+				Data struct {
+					References models.ReferencesModel `json:"references"`
+				} `json:"data"`
+			}](t, api, tt.endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			shortNames := map[string]string{}
+			for _, trip := range model.Data.References.Trips {
+				shortNames[trip.ID] = trip.TripShortName
+			}
+			assert.Equal(t, "1702", shortNames[activeTripID])
+			assert.Equal(t, "1703", shortNames[nextTripID])
+		})
+	}
+}
+
 func TestArrivalAndDepartureForStopIncludeReferencesFalse(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
