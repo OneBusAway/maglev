@@ -939,7 +939,7 @@ func (api *RestAPI) activeTripsInBlocks(
 		routeOfTrip[trip.ID] = trip.RouteID
 	}
 	for _, blockID := range betweenTrips {
-		if err := api.resolveBlockBetweenTrips(ctx, blockBetweenTrips{
+		block := blockBetweenTrips{
 			blockID:           blockID,
 			dayIndex:          dayIndex,
 			routeZone:         routeZone,
@@ -948,8 +948,16 @@ func (api *RestAPI) activeTripsInBlocks(
 			zoneByRoute:       zoneByRoute,
 			routeOfTrip:       routeOfTrip,
 			currentTime:       currentTime,
-		}, activeTrips); err != nil {
+		}
+		resolved, err := api.resolveBlockBetweenTrips(ctx, block, activeTrips)
+		if err != nil {
 			return nil, err
+		}
+		if resolved {
+			continue
+		}
+		if tripID, serviceDayMidnight, found := api.liveTripInBlock(ctx, block); found {
+			activeTrips[tripID] = serviceDayMidnight
 		}
 	}
 	return activeTrips, nil
@@ -970,26 +978,79 @@ type blockBetweenTrips struct {
 // running at the request time, the way Java's BlockStatusServiceImpl.computeLocations
 // keeps a block during a layover. The block's scheduled span is measured once per
 // candidate agency zone, and a trip is only taken from the pass that ran on its own
-// agency's clock, so another agency's offset can never make it look active.
+// agency's clock, so another agency's offset can never make it look active. It
+// reports whether it picked one.
 func (api *RestAPI) resolveBlockBetweenTrips(
 	ctx context.Context,
 	block blockBetweenTrips,
 	activeTrips map[string]time.Time,
-) error {
+) (bool, error) {
 	for _, zone := range blockCandidateZones(block.blockTrips, block.zoneByRoute, block.routeZone) {
 		days := zoneServiceDaysToTest(block.serviceDaysByZone[zone], block.dayIndex, zone == block.routeZone)
 		for _, day := range days {
 			resolved, err := api.resolveBlockInZone(ctx, block, zone, day, activeTrips)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if resolved {
-				return nil
+				return true, nil
 			}
 		}
 	}
 
-	return nil
+	return false, nil
+}
+
+// liveTripInBlock returns the trip a fresh vehicle is running on a block that is
+// outside its scheduled span, and that trip's service-day midnight. A bus can still be
+// finishing the block up to runningLate after its end, or start it up to runningEarly
+// before its beginning.
+func (api *RestAPI) liveTripInBlock(ctx context.Context, block blockBetweenTrips) (string, time.Time, bool) {
+	for _, trip := range block.blockTrips {
+		zone := block.zoneByRoute[trip.RouteID]
+		for _, day := range zoneServiceDaysToTest(block.serviceDaysByZone[zone], block.dayIndex, zone == block.routeZone) {
+			sinceStart := time.Duration(day.sinceStartNs)
+			_, runs := day.services[trip.ServiceID]
+			if !runs || !tripWindowOverlapsRange(tripsByBlockIDsRowToTrip(trip), sinceStart-runningLate, sinceStart+runningEarly) {
+				continue
+			}
+			runningTripID, found := api.liveTripInShift(ctx, trip.ID, day.midnight, block.currentTime)
+			if !found {
+				continue
+			}
+			// A trip in another zone runs on another midnight, so keep the trip this
+			// day was tested for.
+			if block.zoneByRoute[block.routeOfTrip[runningTripID]] != zone {
+				runningTripID = trip.ID
+			}
+			return runningTripID, day.midnight, true
+		}
+	}
+	return "", time.Time{}, false
+}
+
+// liveTripInShift returns the trip reported by the fresh vehicle serving tripID's shift
+// on serviceDate. A vehicle on an ADDED or DUPLICATED trip is not running the shift.
+func (api *RestAPI) liveTripInShift(ctx context.Context, tripID string, serviceDate, currentTime time.Time) (string, bool) {
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceDate)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
+			"vehicle lookup failed", err)
+		return "", false
+	}
+	if vehicle == nil || vehicle.Trip == nil || runsOwnSchedule(vehicle) || !tripUpdateOnServiceDate(*vehicle.Trip, serviceDate) {
+		return "", false
+	}
+	shiftTripIDs := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceDate)
+	if !slices.Contains(shiftTripIDs, vehicle.Trip.ID.ID) {
+		return "", false
+	}
+	// As in the trip status, a fresh trip-update record outlives a stale position.
+	if defaultStaleDetector.Check(vehicle, currentTime) &&
+		!api.resolveVehicleRecord(ctx, vehicle, shiftTripIDs, serviceDate).present {
+		return "", false
+	}
+	return vehicle.Trip.ID.ID, true
 }
 
 // resolveBlockInZone resolves the block on one zone's service day and records the

@@ -1,0 +1,184 @@
+package restapi
+
+import (
+	"net/http"
+	"testing"
+	"time"
+
+	gogtfs "github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"maglev.onebusaway.org/internal/clock"
+)
+
+func juneTwelfth(hour, minute, second int) time.Time {
+	return time.Date(2025, 6, 12, hour, minute, second, 0, time.UTC)
+}
+
+// liveBus is a bus reporting a position on tripID at the given time.
+func liveBus(tripID string, at time.Time) gogtfs.Vehicle {
+	lat, lon := float32(37.7800), float32(-122.4140)
+	return gogtfs.Vehicle{
+		ID:                &gogtfs.VehicleID{ID: "veh-1"},
+		Timestamp:         &at,
+		Position:          &gogtfs.Position{Latitude: &lat, Longitude: &lon},
+		Trip:              &gogtfs.Trip{ID: gogtfs.TripID{ID: tripID}},
+		IsEntityInMessage: true,
+	}
+}
+
+// tripDelay is a trip update that names no vehicle and delays the whole trip.
+func tripDelay(tripID string, at time.Time, delay time.Duration) gogtfs.Trip {
+	return gogtfs.Trip{ID: gogtfs.TripID{ID: tripID}, Timestamp: &at, Delay: &delay, IsEntityInMessage: true}
+}
+
+// tripsForRouteEntries returns the list of a trips-for-route response.
+func tripsForRouteEntries(t *testing.T, api *RestAPI) []map[string]any {
+	t.Helper()
+	resp, model := serveApiAndRetrieveEndpoint(t, api, "/api/where/trips-for-route/tfr-agency_tfr-route.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var entries []map[string]any
+	for _, entry := range model.Data.(map[string]any)["list"].([]any) {
+		entries = append(entries, entry.(map[string]any))
+	}
+	return entries
+}
+
+func tripIDsOf(entries []map[string]any) []string {
+	var ids []string
+	for _, entry := range entries {
+		ids = append(ids, entry["tripId"].(string))
+	}
+	return ids
+}
+
+// The block is scheduled from 11:55 to 12:05. A live bus keeps it listed until 30
+// minutes after its end and from 10 minutes before its start; the schedule alone
+// does not.
+func TestTripsForRoute_LiveBlockStaysListedOutsideScheduledSpan(t *testing.T) {
+	tests := []struct {
+		name       string
+		at         time.Time
+		delay      time.Duration
+		wantLive   bool
+		wantStatic bool
+	}{
+		{"mid-trip", juneTwelfth(12, 0, 0), 15 * time.Minute, true, true},
+		{"late", juneTwelfth(12, 15, 0), 15 * time.Minute, true, false},
+		{"early", juneTwelfth(11, 50, 0), -10 * time.Minute, true, false},
+		{"30 minutes after the end", juneTwelfth(12, 35, 0), 30 * time.Minute, true, false},
+		{"past the late window", juneTwelfth(12, 35, 1), 30 * time.Minute, false, false},
+		{"10 minutes before the start", juneTwelfth(11, 45, 0), -10 * time.Minute, true, false},
+		{"before the early window", juneTwelfth(11, 44, 59), -10 * time.Minute, false, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tt.at), "running-block.zip", basicTripsForRouteFiles())
+			assert.Len(t, tripsForRouteEntries(t, api), boolToCount(tt.wantStatic), "schedule only")
+
+			api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus("tfr-trip", tt.at)})
+			api.GtfsManager.MockAddFullTripUpdate(tripDelay("tfr-trip", tt.at, tt.delay))
+
+			entries := tripsForRouteEntries(t, api)
+			require.Len(t, entries, boolToCount(tt.wantLive), "live bus")
+			if !tt.wantLive {
+				return
+			}
+			assert.Equal(t, "tfr-agency_tfr-trip", entries[0]["tripId"])
+			status := entries[0]["status"].(map[string]any)
+			assert.Equal(t, "tfr-agency_tfr-trip", status["activeTripId"])
+			assert.Equal(t, "tfr-agency_veh-1", status["vehicleId"])
+			assert.Equal(t, true, status["predicted"])
+			assert.EqualValues(t, tt.delay.Seconds(), status["scheduleDeviation"])
+		})
+	}
+}
+
+func boolToCount(listed bool) int {
+	if listed {
+		return 1
+	}
+	return 0
+}
+
+func TestTripsForRoute_BlockOutsideScheduledSpanNeedsItsOwnFreshBus(t *testing.T) {
+	at := juneTwelfth(12, 15, 0)
+	onTrip := func(change func(*gogtfs.Vehicle)) gogtfs.Vehicle {
+		bus := liveBus("tfr-trip", at)
+		change(&bus)
+		return bus
+	}
+
+	tests := []struct {
+		name string
+		bus  gogtfs.Vehicle
+		want []string
+	}{
+		{"position without a trip update", liveBus("tfr-trip", at), []string{"tfr-agency_tfr-trip"}},
+		{"stale position", liveBus("tfr-trip", at.Add(-20*time.Minute)), nil},
+		{"yesterday's run", onTrip(func(bus *gogtfs.Vehicle) {
+			bus.Trip.ID.HasStartDate = true
+			bus.Trip.ID.StartDate = time.Date(2025, 6, 11, 0, 0, 0, 0, time.UTC)
+		}), nil},
+		{"added trip", onTrip(func(bus *gogtfs.Vehicle) {
+			bus.Trip.ID.ScheduleRelationship = gtfsrt.TripDescriptor_ADDED
+		}), nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "running-block.zip", basicTripsForRouteFiles())
+			api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{tt.bus})
+
+			assert.Equal(t, tt.want, tripIDsOf(tripsForRouteEntries(t, api)))
+		})
+	}
+}
+
+// A feed with only trip updates gives the block a vehicle with no position.
+func TestTripsForRoute_LateBlockWithOnlyATripUpdateStaysListed(t *testing.T) {
+	at := juneTwelfth(12, 15, 0)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "running-block.zip", basicTripsForRouteFiles())
+	update := tripDelay("tfr-trip", at, 15*time.Minute)
+	update.Vehicle = &gogtfs.Vehicle{ID: &gogtfs.VehicleID{ID: "veh-1"}}
+	api.GtfsManager.MockAddFullTripUpdate(update)
+
+	assert.Equal(t, []string{"tfr-agency_tfr-trip"}, tripIDsOf(tripsForRouteEntries(t, api)))
+}
+
+// The block's trips end at 10:30 (tfr-gap-b) and 10:50 (tfr-gap-c). At 10:55 the bus
+// can still be on either one, and the block is listed once, for the trip it reports.
+func TestTripsForRoute_LateBlockIsListedOnceForTheTripItsBusReports(t *testing.T) {
+	at := juneTwelfth(10, 55, 0)
+	for tripID, delay := range map[string]time.Duration{
+		"tfr-gap-b": 26 * time.Minute,
+		"tfr-gap-c": 10 * time.Minute,
+	} {
+		t.Run(tripID, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "running-block.zip", gapFiles())
+			api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus(tripID, at)})
+			api.GtfsManager.MockAddFullTripUpdate(tripDelay(tripID, at, delay))
+
+			entries := tripsForRouteEntries(t, api)
+			require.Len(t, entries, 1)
+			assert.Equal(t, "tfr-agency_tfr-gap-c", entries[0]["tripId"], "tfr-gap-b is on another route")
+			assert.Equal(t, "tfr-agency_"+tripID, entries[0]["status"].(map[string]any)["activeTripId"])
+		})
+	}
+}
+
+// Trips without a block already stay listed with a live bus, late or early.
+func TestTripsForRoute_BlocklessTripWithVehicleStaysListedWhileRunningEarly(t *testing.T) {
+	files := basicTripsForRouteFiles()
+	files["trips.txt"] = "route_id,service_id,trip_id,block_id\ntfr-route,tfr-svc,tfr-trip,\n"
+	at := juneTwelfth(11, 50, 0)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "running-block.zip", files)
+	assert.Empty(t, tripsForRouteEntries(t, api), "schedule only")
+
+	api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus("tfr-trip", at)})
+	assert.Equal(t, []string{"tfr-agency_tfr-trip"}, tripIDsOf(tripsForRouteEntries(t, api)))
+}
