@@ -177,7 +177,7 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 	assert.Less(t, amDists[1].DistanceAlongTripM-amDists[0].DistanceAlongTripM, 500.0)
 }
 
-func TestBackfillTripGeometry_UpgradesUnchangedFeedOnStartup(t *testing.T) {
+func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "upgrade.db")
 	client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
@@ -193,22 +193,28 @@ func TestBackfillTripGeometry_UpgradesUnchangedFeedOnStartup(t *testing.T) {
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			"T1,08:00:00,08:00:00,ST1,1\nT1,08:10:00,08:10:00,ST2,2\n",
 	})
-	storeZip(t, client, gtfsZip, "v1.zip")
+	storeZip(t, client, gtfsZip, "feed.zip")
 
-	// Simulate a DB imported under schemaVersion 1 (v2 tables absent, feed hash unchanged).
+	// Simulate a database from schema version 6, before the geometry tables.
 	_, err = client.DB.ExecContext(ctx, `
 		DROP TABLE trip_stop_distances;
 		DROP TABLE trip_geometry;
 		DROP TABLE shape_derived_distances;
-		PRAGMA user_version = 1;
+		PRAGMA user_version = 6;
 	`)
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 
-	// Reopening via NewClient must migrate to schemaVersion 2 and backfill all derived tables.
+	// The migration clears the stored feed hash, so storing the same feed again
+	// must import it and fill the geometry tables.
 	reopened, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
+	parsed, err := ParseGtfsData(gtfsZip, "feed.zip")
+	require.NoError(t, err)
+	changed, err := reopened.StoreGtfsData(ctx, parsed)
+	require.NoError(t, err)
+	assert.True(t, changed, "the upgrade must force a re-import of the unchanged feed")
 
 	var userVersion, shapeCount, tripCount, stopDistCount int
 	require.NoError(t, reopened.DB.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVersion))

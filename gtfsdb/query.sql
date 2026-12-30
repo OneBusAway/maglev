@@ -1469,13 +1469,6 @@ SELECT id, shape_id FROM trips ORDER BY id ASC;
 -- name: ListShapeIDs :many
 SELECT DISTINCT shape_id FROM shapes ORDER BY shape_id ASC;
 
--- name: GetTripGeometryBackfillState :one
-SELECT
-    EXISTS (SELECT 1 FROM trips) AS has_trips,
-    EXISTS (SELECT 1 FROM trip_geometry) AS has_trip_geometry,
-    EXISTS (SELECT 1 FROM shapes) AS has_shapes,
-    EXISTS (SELECT 1 FROM shape_derived_distances) AS has_shape_derived_distances;
-
 -- name: GetStopIDsForTripIDs :many
 SELECT trip_id, stop_id FROM stop_times
 WHERE trip_id IN (sqlc.slice('trip_ids'))

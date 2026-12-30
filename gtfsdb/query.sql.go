@@ -5236,33 +5236,6 @@ func (q *Queries) GetTrip(ctx context.Context, id string) (Trip, error) {
 	return i, err
 }
 
-const getTripGeometryBackfillState = `-- name: GetTripGeometryBackfillState :one
-SELECT
-    EXISTS (SELECT 1 FROM trips) AS has_trips,
-    EXISTS (SELECT 1 FROM trip_geometry) AS has_trip_geometry,
-    EXISTS (SELECT 1 FROM shapes) AS has_shapes,
-    EXISTS (SELECT 1 FROM shape_derived_distances) AS has_shape_derived_distances
-`
-
-type GetTripGeometryBackfillStateRow struct {
-	HasTrips                 bool
-	HasTripGeometry          bool
-	HasShapes                bool
-	HasShapeDerivedDistances bool
-}
-
-func (q *Queries) GetTripGeometryBackfillState(ctx context.Context) (GetTripGeometryBackfillStateRow, error) {
-	row := q.queryRow(ctx, q.getTripGeometryBackfillStateStmt, getTripGeometryBackfillState)
-	var i GetTripGeometryBackfillStateRow
-	err := row.Scan(
-		&i.HasTrips,
-		&i.HasTripGeometry,
-		&i.HasShapes,
-		&i.HasShapeDerivedDistances,
-	)
-	return i, err
-}
-
 const getTripSpansForBlocks = `-- name: GetTripSpansForBlocks :many
 SELECT
     t.block_id,

@@ -336,27 +336,6 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
     	id TEXT PRIMARY KEY,
     	code TEXT
 	);
-	CREATE TABLE IF NOT EXISTS shapes (
-		shape_id TEXT NOT NULL,
-		shape_pt_sequence INTEGER NOT NULL
-	);
-	CREATE TABLE IF NOT EXISTS shape_derived_distances (
-		shape_id TEXT NOT NULL,
-		shape_pt_sequence INTEGER NOT NULL,
-		cumulative_distance_m REAL NOT NULL,
-		PRIMARY KEY (shape_id, shape_pt_sequence)
-	);
-	CREATE TABLE IF NOT EXISTS trip_geometry (
-		trip_id TEXT PRIMARY KEY,
-		total_distance_m REAL NOT NULL,
-		has_shape INTEGER NOT NULL
-	);
-	CREATE TABLE IF NOT EXISTS trip_stop_distances (
-		trip_id TEXT NOT NULL,
-		stop_sequence INTEGER NOT NULL,
-		distance_along_trip_m REAL NOT NULL,
-		PRIMARY KEY (trip_id, stop_sequence)
-	);
 `
 	t.Cleanup(func() {
 		ddl = originalDDL
@@ -374,9 +353,6 @@ func TestNewClient_RecordsQueryMetricsWhenOnlyMetricsEnabled(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, client.Close())
 	})
-	// NewClient's startup checks also run through Queries. Only the query
-	// below is under test.
-	recorder.calls = nil
 
 	agencies, err := client.Queries.ListAgencies(context.Background())
 	require.NoError(t, err)
