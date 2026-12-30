@@ -111,7 +111,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	dayBlockIDs := make([][]string, len(routeServiceDays))
 	var nullBlockTrips []string
 	for dayIndex, day := range routeServiceDays {
-		blockIDs, dayNullBlockTrips, err := api.routeBlocksAndTripsInService(ctx, routeID, day)
+		blockIDs, dayNullBlockTrips, err := api.routeBlocksAndTripsInService(ctx, routeID, day, currentTime)
 		if err != nil {
 			if dayIndex > 0 && ctx.Err() == nil {
 				reqLogger.Warn("trips-for-route: failed to fetch previous-day blocks", "route_id", routeID, "error", err)
@@ -1235,7 +1235,7 @@ func tripInServiceOn(trip gtfsdb.GetTripsByBlockIDsRow, day serviceDay) bool {
 
 // routeBlocksAndTripsInService returns the route's blocks and null-block trips
 // running within day's window.
-func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID string, day serviceDay) ([]string, []string, error) {
+func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID string, day serviceDay, currentTime time.Time) ([]string, []string, error) {
 	if len(day.serviceIDs) == 0 {
 		return nil, nil, nil
 	}
@@ -1290,7 +1290,7 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 		reqLogger.Warn("trips-for-route: failed to fetch null-block trips", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
 	}
-	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day.sinceStartNs)
+	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day, currentTime)
 	if err != nil {
 		reqLogger.Warn("trips-for-route: failed to check null-block trip schedules", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
@@ -1299,8 +1299,8 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 }
 
 // nullBlockTripsRunning keeps the trips that are inside their scheduled span or
-// have a live vehicle, which can run late or early.
-func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, sinceStartNs int64) ([]string, error) {
+// have a fresh vehicle, which can run late or early.
+func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, day serviceDay, currentTime time.Time) ([]string, error) {
 	if len(tripIDs) == 0 {
 		return nil, nil
 	}
@@ -1319,8 +1319,11 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 		if !found {
 			continue
 		}
-		if scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) ||
-			api.hasVehicleForTrip(ctx, id) {
+		inService := scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, day.sinceStartNs)
+		if !inService {
+			_, inService = api.liveTripInShift(ctx, id, day.midnight, currentTime)
+		}
+		if inService {
 			running = append(running, id)
 		}
 	}

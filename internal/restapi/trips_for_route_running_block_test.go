@@ -171,14 +171,33 @@ func TestTripsForRoute_LateBlockIsListedOnceForTheTripItsBusReports(t *testing.T
 	}
 }
 
-// Trips without a block already stay listed with a live bus, late or early.
-func TestTripsForRoute_BlocklessTripWithVehicleStaysListedWhileRunningEarly(t *testing.T) {
+// A trip without a block follows the same rules as a block, late or early.
+func TestTripsForRoute_LiveBlocklessTripStaysListedOutsideScheduledSpan(t *testing.T) {
 	files := basicTripsForRouteFiles()
 	files["trips.txt"] = "route_id,service_id,trip_id,block_id\ntfr-route,tfr-svc,tfr-trip,\n"
-	at := juneTwelfth(11, 50, 0)
-	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "running-block.zip", files)
-	assert.Empty(t, tripsForRouteEntries(t, api), "schedule only")
 
-	api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus("tfr-trip", at)})
-	assert.Equal(t, []string{"tfr-agency_tfr-trip"}, tripIDsOf(tripsForRouteEntries(t, api)))
+	for name, tt := range map[string]struct {
+		at    time.Time
+		delay time.Duration
+	}{
+		"late":  {juneTwelfth(12, 15, 0), 15 * time.Minute},
+		"early": {juneTwelfth(11, 50, 0), -10 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tt.at), "running-block.zip", files)
+			assert.Empty(t, tripsForRouteEntries(t, api), "schedule only")
+
+			api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus("tfr-trip", tt.at.Add(-20*time.Minute))})
+			assert.Empty(t, tripsForRouteEntries(t, api), "stale position")
+
+			api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus("tfr-trip", tt.at)})
+			assert.Equal(t, []string{"tfr-agency_tfr-trip"}, tripIDsOf(tripsForRouteEntries(t, api)), "fresh position")
+
+			api.GtfsManager.MockResetRealTimeData()
+			update := tripDelay("tfr-trip", tt.at, tt.delay)
+			update.Vehicle = &gogtfs.Vehicle{ID: &gogtfs.VehicleID{ID: "veh-1"}}
+			api.GtfsManager.MockAddFullTripUpdate(update)
+			assert.Equal(t, []string{"tfr-agency_tfr-trip"}, tripIDsOf(tripsForRouteEntries(t, api)), "trip update only")
+		})
+	}
 }
