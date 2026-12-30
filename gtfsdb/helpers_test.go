@@ -419,6 +419,7 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 		);
 		INSERT INTO agencies (id, name, url, timezone) VALUES ('1', 'Test', 'https://example.com', 'UTC');
 		CREATE TABLE calendar (
+			id TEXT NOT NULL DEFAULT 'used',
 			end_date TEXT,
 			monday INTEGER NOT NULL DEFAULT 1,
 			tuesday INTEGER NOT NULL DEFAULT 1,
@@ -428,7 +429,9 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			saturday INTEGER NOT NULL DEFAULT 1,
 			sunday INTEGER NOT NULL DEFAULT 1
 		);
-		CREATE TABLE calendar_dates (date TEXT, exception_type INTEGER);
+		CREATE TABLE calendar_dates (service_id TEXT NOT NULL DEFAULT 'used', date TEXT, exception_type INTEGER);
+		CREATE TABLE trips (service_id TEXT NOT NULL);
+		INSERT INTO trips (service_id) VALUES ('used');
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			file_hash TEXT NOT NULL,
@@ -787,6 +790,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
 		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

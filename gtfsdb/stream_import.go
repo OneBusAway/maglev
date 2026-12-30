@@ -1,28 +1,24 @@
 package gtfsdb
 
 import (
+	"archive/zip"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/OneBusAway/go-gtfs"
+	"github.com/OneBusAway/go-gtfs/constants"
+	gtfscsv "github.com/OneBusAway/go-gtfs/csv"
 	"maglev.onebusaway.org/internal/logging"
 )
 
-// normalizeMissingAgencyIDs sets an agency's Id to its Name when go-gtfs left
-// it empty (agency_id cell blank) or synthesized "<name>_id" (column omitted).
-// That matches Java's GtfsReader and keeps Maglev's agency_code IDs resolvable
-// (#1607). An explicit agency_id that happens to equal name+"_id" is rewritten
-// too — go-gtfs does not distinguish that from a synthesized ID. Agency names
-// that contain "_" still break ExtractAgencyIDAndCodeID, same as in Java.
-//
-// Skip the rewrite when another agency already uses the target name as its Id:
-// CreateAgency is INSERT OR REPLACE, so a collision would silently overwrite
-// the explicit row and leave routes pointing at the wrong agency.
-func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
+// normalizeMissingAgencyIDs uses the agency name for a blank ID or for the
+// ID go-gtfs synthesizes when the entire agency_id column is missing.
+func normalizeMissingAgencyIDs(agencies []gtfs.Agency, hasIDColumn bool) {
 	occupied := make(map[string]struct{}, len(agencies))
 	for i := range agencies {
 		if id := agencies[i].Id; id != "" {
@@ -31,7 +27,7 @@ func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
 	}
 	for i := range agencies {
 		agency := &agencies[i]
-		if agency.Id != "" && agency.Id != agency.Name+"_id" {
+		if agency.Id != "" && (hasIDColumn || agency.Id != agency.Name+"_id") {
 			continue
 		}
 		target := agency.Name
@@ -49,6 +45,32 @@ func normalizeMissingAgencyIDs(agencies []gtfs.Agency) {
 	}
 }
 
+// hasAgencyIDColumn follows the parser's archive entry and CSV header rules.
+// Only the header is needed to distinguish synthesized IDs from explicit IDs.
+func hasAgencyIDColumn(r io.ReaderAt, size int64) (bool, error) {
+	archive, err := zip.NewReader(r, size)
+	if err != nil {
+		return false, err
+	}
+	for i := len(archive.File) - 1; i >= 0; i-- {
+		entry := archive.File[i]
+		if entry.Name != string(constants.AgencyFile) {
+			continue
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			return false, err
+		}
+		defer reader.Close()
+		header, err := gtfscsv.BOMAwareCSVReader(reader).Read()
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(header, func(column string) bool { return strings.TrimSpace(column) == "agency_id" }), nil
+	}
+	return false, nil
+}
+
 // ParseGtfsStream parses the feed in r without its stop times and shape
 // points, and validates it. StoreGtfsData then reads those from r one trip or
 // shape at a time, so r must stay open, and unchanged, until it returns.
@@ -62,7 +84,16 @@ func ParseGtfsStream(r io.ReaderAt, size int64, feed FeedIdentity) (*GtfsData, e
 	// go-gtfs synthesizes agency IDs that break Maglev's agency_code split when
 	// agency_id is omitted or empty. Use the agency name, matching Java's
 	// GtfsReader (#1607). Routes hold pointers into Agencies, so they pick this up.
-	normalizeMissingAgencyIDs(stream.Static.Agencies)
+	hasIDColumn := false
+	if slices.ContainsFunc(stream.Static.Agencies, func(agency gtfs.Agency) bool {
+		return agency.Id == agency.Name+"_id"
+	}) {
+		hasIDColumn, err = hasAgencyIDColumn(r, size)
+		if err != nil {
+			return nil, fmt.Errorf("error reading agency_id header: %w", err)
+		}
+	}
+	normalizeMissingAgencyIDs(stream.Static.Agencies, hasIDColumn)
 
 	stopTimesProblem, err := flexAwareStopTimesProblem(stream, logger)
 	if err != nil {

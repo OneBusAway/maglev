@@ -775,7 +775,7 @@ SELECT
 FROM
     trips
 WHERE
-    block_id = ?;
+    (block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = '');
 
 -- name: GetCalendarByServiceID :one
 SELECT
@@ -849,7 +849,7 @@ SELECT
     t.min_arrival_time AS earliest_time,
     t.max_departure_time AS latest_time
 FROM trips t
-WHERE t.block_id = ?
+WHERE ((t.block_id = @block_id) OR (t.id = @block_id AND COALESCE(t.block_id, '') = ''))
   AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY t.min_arrival_time, t.id;
 
@@ -1475,16 +1475,18 @@ WHERE stop_id = ?
 ORDER BY created_at DESC;
 
 
--- A calendar row with no weekday flags plans no regular service, so it must
--- not extend the feed's expiry. An inverted row is stored that way, with its
--- dates collapsed to the original end_date. Added service dates still count.
+-- Only services referenced by trips can extend expiry. Rows with no weekday
+-- flags provide no regular service, and type-1 exceptions add service dates.
 -- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) FILTER (WHERE calendar.id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar
     WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
+    SELECT MAX(date) FILTER (WHERE calendar_dates.service_id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar_dates
+    WHERE exception_type = 1
 );
 
 -- name: GetRouteServiceSpan :one
@@ -1519,7 +1521,7 @@ FROM (
 WITH BlockTrips AS (
     SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
     FROM trips
-    WHERE block_id = @block_id
+    WHERE ((block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = ''))
       AND service_id IN (sqlc.slice('service_ids'))
 )
 SELECT seq FROM BlockTrips WHERE id = @trip_id;
@@ -1532,7 +1534,7 @@ WITH NavTrips AS (
         LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
         LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
     FROM trips
-    WHERE block_id = @block_id
+    WHERE ((block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = ''))
       AND service_id IN (sqlc.slice('service_ids'))
 )
 SELECT prev_trip_id, next_trip_id
@@ -1547,7 +1549,7 @@ WHERE st.trip_id = (
     SELECT next_trip_id FROM (
         SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
         FROM trips
-        WHERE block_id = @block_id
+        WHERE ((block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = ''))
           AND service_id IN (sqlc.slice('service_ids'))
     ) WHERE id = @trip_id
 )

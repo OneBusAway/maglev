@@ -67,8 +67,7 @@ func (manager *Manager) updateStaticGTFS(workerCtx context.Context) { // nolint
 	// Create a logger for this goroutine
 	logger := slog.Default().With(slog.String("component", "gtfs_static_updater"))
 
-	// Update every 24 hours
-	ticker := time.NewTicker(24 * time.Hour)
+	ticker := time.NewTicker(manager.config.StaticRefreshInterval)
 	defer ticker.Stop()
 
 	for { // nolint

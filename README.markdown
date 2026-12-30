@@ -154,7 +154,7 @@ To load the static feeds that obacloud publishes, replace the static feed key wi
 }
 ```
 
-Maglev reads the manifest once, at startup, and retries a failed fetch with backoff before it gives up. The daily static reload downloads the feed URLs the manifest listed at startup, so restart Maglev to pick up a changed manifest. A query string in the manifest URL, such as a signature, is redacted in logs and in `-dump-config` output.
+Maglev reads the manifest once, at startup, and retries a failed fetch with backoff before it gives up. Each static reload downloads the feed URLs the manifest listed at startup, so restart Maglev to pick up a changed manifest. A query string in the manifest URL, such as a signature, is redacted in logs and in `-dump-config` output.
 
 **Note:** The `-f` flag is mutually exclusive with other configuration flags, except `-dump-config`. Combining `-f` with any other flag logs an error and exits with status 1.
 
@@ -196,6 +196,7 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 | `rate-limit`         | integer | 100             | Requests per second across the whole service (shared bucket; exempt keys bypass it) |
 | `gtfs-static-feeds`  | array   | (Sound Transit) | Static GTFS feeds, in load order (only the first is imported for now) |
 | `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
+| `gtfs-static-refresh-interval` | duration string | `24h` | Time between remote static feed refreshes. Use a duration of at least one minute, such as `6h` in JSON or pass `-gtfs-static-refresh-interval 6h` on the command line. Local feeds load at startup. |
 | `gtfs-bundle-inputs-url` | string | (none)      | URL or path of an obacloud `bundle-inputs.json` manifest that lists the static feeds, read at startup. Replaces both static feed keys (only the first manifest feed is imported for now) |
 | `gtfs-rt-feeds`      | array   | (Sound Transit) | GTFS-RT feed configurations (see below)     |
 | `data-path`          | string  | "./gtfs.db"     | Path to SQLite database (cannot contain `..`) |

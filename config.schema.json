@@ -78,6 +78,11 @@
       "default": 100,
       "minimum": 1
     },
+    "gtfs-static-refresh-interval": {
+      "type": "string",
+      "description": "Interval between remote static GTFS refreshes as a Go duration of at least one minute, such as 6h. Empty uses the default.",
+      "default": "24h"
+    },
     "gtfs-static-feed": {
       "allOf": [{ "$ref": "#/definitions/staticFeed" }],
       "description": "Configuration for a single static GTFS feed. Cannot be combined with gtfs-static-feeds.",

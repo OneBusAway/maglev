@@ -166,8 +166,8 @@ func createDB(config Config) (*sql.DB, error) {
 	return db, nil
 }
 
-// Version 5 reimports cached feeds to populate inherited wheelchair boarding.
-const schemaVersion = 5
+// Version 6 reimports cached feeds to restore explicit agency IDs.
+const schemaVersion = 6
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -1788,4 +1788,12 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 	}
 
 	return nil
+}
+
+// EffectiveBlockID returns the trip's block ID, or its trip ID when the trip has no block.
+func EffectiveBlockID(trip Trip) sql.NullString {
+	if !trip.BlockID.Valid || trip.BlockID.String == "" {
+		return nulls.String(trip.ID)
+	}
+	return trip.BlockID
 }

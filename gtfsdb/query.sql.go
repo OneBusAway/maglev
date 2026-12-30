@@ -2246,7 +2246,7 @@ const getBlockTripSequence = `-- name: GetBlockTripSequence :one
 WITH BlockTrips AS (
     SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
     FROM trips
-    WHERE block_id = ?2
+    WHERE ((block_id = ?2) OR (id = ?2 AND COALESCE(block_id, '') = ''))
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT seq FROM BlockTrips WHERE id = ?1
@@ -2425,16 +2425,18 @@ func (q *Queries) GetCalendarDateExceptionsForServiceID(ctx context.Context, ser
 const getFeedEndDate = `-- name: GetFeedEndDate :one
 SELECT COALESCE(CAST(MAX(max_date) AS TEXT), '') AS feed_end_date
 FROM (
-    SELECT MAX(end_date) AS max_date FROM calendar
+    SELECT MAX(end_date) FILTER (WHERE calendar.id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar
     WHERE (sunday + monday + tuesday + wednesday + thursday + friday + saturday) > 0
     UNION ALL
-    SELECT MAX(date) AS max_date FROM calendar_dates WHERE exception_type = 1
+    SELECT MAX(date) FILTER (WHERE calendar_dates.service_id IN (SELECT service_id FROM trips)) AS max_date
+    FROM calendar_dates
+    WHERE exception_type = 1
 )
 `
 
-// A calendar row with no weekday flags plans no regular service, so it must
-// not extend the feed's expiry. An inverted row is stored that way, with its
-// dates collapsed to the original end_date. Added service dates still count.
+// Only services referenced by trips can extend expiry. Rows with no weekday
+// flags provide no regular service, and type-1 exceptions add service dates.
 func (q *Queries) GetFeedEndDate(ctx context.Context) (interface{}, error) {
 	row := q.queryRow(ctx, q.getFeedEndDateStmt, getFeedEndDate)
 	var feed_end_date interface{}
@@ -2498,7 +2500,7 @@ WHERE st.trip_id = (
     SELECT next_trip_id FROM (
         SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
         FROM trips
-        WHERE block_id = ?1
+        WHERE ((block_id = ?1) OR (id = ?1 AND COALESCE(block_id, '') = ''))
           AND service_id IN (/*SLICE:service_ids*/?)
     ) WHERE id = ?3
 )
@@ -2858,7 +2860,7 @@ WITH NavTrips AS (
         LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
         LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
     FROM trips
-    WHERE block_id = ?2
+    WHERE ((block_id = ?2) OR (id = ?2 AND COALESCE(block_id, '') = ''))
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT prev_trip_id, next_trip_id
@@ -5135,7 +5137,7 @@ SELECT
 FROM
     trips
 WHERE
-    block_id = ?
+    (block_id = ?1) OR (id = ?1 AND COALESCE(block_id, '') = '')
 `
 
 type GetTripsByBlockIDRow struct {
@@ -5189,7 +5191,7 @@ SELECT
     t.min_arrival_time AS earliest_time,
     t.max_departure_time AS latest_time
 FROM trips t
-WHERE t.block_id = ?
+WHERE ((t.block_id = ?1) OR (t.id = ?1 AND COALESCE(t.block_id, '') = ''))
   AND t.service_id IN (/*SLICE:service_ids*/?)
 ORDER BY t.min_arrival_time, t.id
 `
