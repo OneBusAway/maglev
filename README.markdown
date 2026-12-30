@@ -197,6 +197,7 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 | `gtfs-static-feeds`  | array   | (Sound Transit) | Static GTFS feeds, in load order (only the first is imported for now) |
 | `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
 | `gtfs-static-refresh-interval` | duration string | `24h` | Time between remote static feed refreshes. Use a duration of at least one minute, such as `6h` in JSON or pass `-gtfs-static-refresh-interval 6h` on the command line. Local feeds load at startup. |
+| `gtfs-static-refresh-timeout` | duration string | `0s` (no timeout) | Time limit for one scheduled static feed refresh, such as `30m`. A refresh that takes longer is cancelled and the old schedule stays. The load at startup has no limit. |
 | `gtfs-bundle-inputs-url` | string | (none)      | URL or path of an obacloud `bundle-inputs.json` manifest that lists the static feeds, read at startup. Replaces both static feed keys (only the first manifest feed is imported for now) |
 | `gtfs-rt-feeds`      | array   | (Sound Transit) | GTFS-RT feed configurations (see below)     |
 | `data-path`          | string  | "./gtfs.db"     | Path to SQLite database (cannot contain `..`) |
