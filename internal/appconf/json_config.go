@@ -12,11 +12,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
 // defaultStaticFeedURL is used when no static feed key is configured.
 const defaultStaticFeedURL = "https://www.soundtransit.org/GTFS-rail/40_gtfs.zip"
+
+// DefaultStaticRefreshInterval is the refresh cadence for remote static feeds.
+const DefaultStaticRefreshInterval = 24 * time.Hour
+
+func parseStaticRefreshInterval(value string) (time.Duration, error) {
+	if value == "" {
+		return DefaultStaticRefreshInterval, nil
+	}
+	interval, err := time.ParseDuration(value)
+	if err != nil || interval < time.Minute {
+		return 0, fmt.Errorf("gtfs-static-refresh-interval must be a duration of at least 1 minute, got %q", value)
+	}
+	return interval, nil
+}
 
 // GtfsStaticFeed represents one static GTFS feed configuration
 type GtfsStaticFeed struct {
@@ -278,6 +293,9 @@ func (feed GtfsRtFeed) validate() error {
 	if (feed.RealTimeAuthHeaderName != "") != (feed.RealTimeAuthHeaderValue != "") {
 		return fmt.Errorf("both realtime-auth-header-name and realtime-auth-header-value must be provided together")
 	}
+	if feed.RefreshInterval < 0 {
+		return fmt.Errorf("refresh-interval must not be negative")
+	}
 	return nil
 }
 
@@ -305,6 +323,8 @@ type JSONConfig struct {
 	LogFormat       string       `json:"log-format"`
 	TLSCertPath     string       `json:"tls-cert-path"`
 	TLSKeyPath      string       `json:"tls-key-path"`
+
+	StaticRefreshInterval string `json:"gtfs-static-refresh-interval,omitempty"`
 
 	// staticFeedsKey names the key GtfsStaticFeeds came from, for errors.
 	staticFeedsKey string
@@ -519,6 +539,10 @@ func (j *JSONConfig) Validate() error {
 		return fmt.Errorf("role must be one of [all, ingester, server], got %q", j.Role)
 	}
 
+	if _, err := parseStaticRefreshInterval(j.StaticRefreshInterval); err != nil {
+		return err
+	}
+
 	// Validate DataPath for path traversal attempts
 	if err := validatePath(j.DataPath, "data-path"); err != nil {
 		return err
@@ -628,7 +652,8 @@ func validateSource(source, fieldName string) error {
 // IsHTTPURL reports whether source is an http:// or https:// URL rather
 // than a local path.
 func IsHTTPURL(source string) bool {
-	return strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://")
+	lowered := strings.ToLower(source)
+	return strings.HasPrefix(lowered, "http://") || strings.HasPrefix(lowered, "https://")
 }
 
 // validatePath checks a file path for security issues
@@ -700,6 +725,8 @@ type GtfsConfigData struct {
 	RTFeeds         []RTFeedConfigData
 	GTFSDataPath    string
 	Env             Environment
+
+	StaticRefreshInterval time.Duration
 }
 
 // UseStaticFeeds replaces the static feed list, as manifest mode does once
@@ -715,11 +742,17 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 		return GtfsConfigData{}, err
 	}
 
+	refreshInterval, err := parseStaticRefreshInterval(j.StaticRefreshInterval)
+	if err != nil {
+		return GtfsConfigData{}, err
+	}
+
 	cfg := GtfsConfigData{
-		StaticFeeds:     j.GtfsStaticFeeds,
-		BundleInputsURL: j.BundleInputsURL,
-		GTFSDataPath:    j.DataPath,
-		Env:             EnvFlagToEnvironment(j.Env),
+		StaticRefreshInterval: refreshInterval,
+		StaticFeeds:           j.GtfsStaticFeeds,
+		BundleInputsURL:       j.BundleInputsURL,
+		GTFSDataPath:          j.DataPath,
+		Env:                   EnvFlagToEnvironment(j.Env),
 	}
 	// The importer still loads only the first static feed.
 	feeds := j.GtfsStaticFeeds
@@ -806,9 +839,6 @@ func warnUnusedStaticFeedFields(feed GtfsStaticFeed) {
 	var unused []string
 	if len(feed.AgencyIDMappings) > 0 {
 		unused = append(unused, "agency-id-mappings")
-	}
-	if len(feed.Headers) > 0 {
-		unused = append(unused, "headers")
 	}
 	if len(unused) == 0 {
 		return

@@ -141,10 +141,11 @@ func (api *RestAPI) loadSituationTripAgencies(ctx context.Context, ids []string,
 	}
 }
 
-// situationConsequences preserves an empty array for absent or unknown effects.
-func situationConsequences(effect gtfs.AlertEffect) []models.SituationConsequence {
+// situationConsequences emits one consequence when the alert has an effect
+// (including explicit UNKNOWN_EFFECT) and an empty array otherwise.
+func situationConsequences(alert gtfs.Alert) []models.SituationConsequence {
 	consequences := make([]models.SituationConsequence, 0)
-	if alertHasEffect(effect) {
+	if alertHasEffect(alert) {
 		consequences = append(consequences, models.SituationConsequence{
 			Condition: "",
 			ConditionDetails: &models.SituationConditionDetails{
@@ -169,7 +170,7 @@ func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAge
 		ActiveWindows:      situationActiveWindows(alert.Alert),
 		AllAffects:         situationAffectedEntities(alert, agencies),
 		ConsequenceMessage: "",
-		Consequences:       situationConsequences(alert.Effect),
+		Consequences:       situationConsequences(alert.Alert),
 		PublicationWindows: []any{},
 		Reason:             mapAlertCauseToReason(alert.Cause),
 		Severity:           situationSeverityNoImpact,
@@ -190,7 +191,8 @@ func firstSituationTranslation(texts []gtfs.AlertText) *models.TranslatedString 
 	return &models.TranslatedString{Value: texts[0].Text, Lang: texts[0].Language}
 }
 
-// situationActiveWindows preserves input order and zero bounds for open ends.
+// situationActiveWindows preserves input order. An open end stays zero. See
+// ActiveWindow for how each bound is written to the JSON.
 func situationActiveWindows(alert gtfs.Alert) []models.ActiveWindow {
 	windows := make([]models.ActiveWindow, 0, len(alert.ActivePeriods))
 	for _, period := range alert.ActivePeriods {

@@ -607,7 +607,7 @@
         },
         {
           "code": "1045",
-          "direction": "E",
+          "direction": "",
           "id": "25_1045",
           "lat": 40.625938,
           "locationType": 0,
@@ -733,7 +733,7 @@
         },
         {
           "code": "7017",
-          "direction": "SE",
+          "direction": "E",
           "id": "25_7017",
           "lat": 40.61097,
           "locationType": 0,

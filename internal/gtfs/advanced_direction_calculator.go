@@ -73,10 +73,17 @@ func shapeDistancesCanLocateAStop(points []gtfsdb.GetShapePointsWithDistanceRow)
 		if !point.ShapeDistTraveled.Valid {
 			continue
 		}
-		if withDistance > 0 && point.ShapeDistTraveled.Float64 <= previous {
+		value := point.ShapeDistTraveled.Float64
+
+		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 			return false
 		}
-		previous = point.ShapeDistTraveled.Float64
+
+		if withDistance > 0 && value <= previous {
+			return false
+		}
+
+		previous = value
 		withDistance++
 	}
 	return withDistance >= 2
@@ -193,7 +200,10 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 		return "", err
 	}
 
-	orientationCache := make(map[shapeOrientationKey]float64)
+	// One orientation per distinct (shape, distance), as in Java's
+	// getAllOrientationsForStop. A shape with many trips counts no more than a
+	// shape with one.
+	counted := make(map[shapeOrientationKey]bool)
 	var orientations []float64
 
 	var lastTransientErr error
@@ -207,8 +217,7 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 		if err != nil {
 			return "", err
 		}
-		if cachedOrientation, found := orientationCache[key]; found {
-			orientations = append(orientations, cachedOrientation)
+		if counted[key] {
 			continue
 		}
 
@@ -225,8 +234,7 @@ func (adc *AdvancedDirectionCalculator) computeFromShapesWithCache(ctx context.C
 			continue
 		}
 
-		// Cache and store
-		orientationCache[key] = orientation
+		counted[key] = true
 		orientations = append(orientations, orientation)
 	}
 

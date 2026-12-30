@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
@@ -83,6 +84,33 @@ func TestServerErrorResponse(t *testing.T) {
 	if response.CurrentTime < now-5000 || response.CurrentTime > now+5000 {
 		t.Errorf("timestamp out of reasonable range: got %d, current time: %d",
 			response.CurrentTime, now)
+	}
+}
+
+func TestValidationErrorResponseDeterministicText(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	// Multiple field errors: the top-level text must not depend on map iteration order.
+	fieldErrors := map[string][]string{
+		"lat":  {`Missing required field "lat".`},
+		"lon":  {`Missing required field "lon".`},
+		"time": {`Invalid field value for field "time".`},
+	}
+
+	for i := 0; i < 50; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/where/arrivals-and-departures-for-location.json", nil)
+		rec := httptest.NewRecorder()
+
+		api.validationErrorResponse(rec, req, fieldErrors)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var response struct {
+			Text string `json:"text"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		assert.Equal(t, `Missing required field "lat".`, response.Text, "iteration %d", i)
 	}
 }
 
