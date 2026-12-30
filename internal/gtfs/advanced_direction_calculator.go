@@ -192,8 +192,13 @@ func (adc *AdvancedDirectionCalculator) computeFromShapes(ctx context.Context, s
 		orientations = append(orientations, orientation)
 	}
 
-	if len(orientations) == 0 {
+	// A direction from only some of the shapes can be wrong, and the import would
+	// store it until the next one.
+	if lastTransientErr != nil {
 		return "", lastTransientErr
+	}
+	if len(orientations) == 0 {
+		return "", nil
 	}
 	return adc.directionFromOrientations(orientations), nil
 }

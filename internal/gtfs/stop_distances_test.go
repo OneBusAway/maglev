@@ -197,3 +197,43 @@ func TestPrecomputeDirections_StopDistancePlaceholders(t *testing.T) {
 		assert.Equal(t, sql.NullString{String: []string{"E", "E", "NE", "N"}[i], Valid: true}, stop.Direction)
 	}
 }
+
+// failingShapeDB fails reads of one shape's points.
+type failingShapeDB struct {
+	gtfsdb.DBTX
+	shapeID string
+}
+
+func (db failingShapeDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.HasPrefix(query, "-- name: GetShapePointsWithDistance :many") && len(args) > 0 && args[0] == db.shapeID {
+		return nil, errors.New("temporary shape read failure")
+	}
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+// A stop on two shapes gets no direction when either shape can't be read,
+// because the import would store a direction taken from the other one alone.
+func TestComputeFromShapes_PartialReadFailure(t *testing.T) {
+	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "900", "2000", "3000"}, increasingDirectionShape))
+	_, err := client.DB.Exec(`
+INSERT INTO shapes (shape_id, lat, lon, shape_pt_sequence, shape_dist_traveled)
+ SELECT 'SH2', lat, lon, shape_pt_sequence, shape_dist_traveled FROM shapes WHERE shape_id = 'SH1';
+INSERT INTO trips (id, route_id, service_id, shape_id)
+ SELECT 'T2', route_id, service_id, 'SH2' FROM trips WHERE id = 'T1';
+INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence, shape_dist_traveled)
+ SELECT 'T2', arrival_time, departure_time, stop_id, stop_sequence, shape_dist_traveled FROM stop_times WHERE trip_id = 'T1';`)
+	require.NoError(t, err)
+
+	direction, err := NewAdvancedDirectionCalculator(client.Queries).computeFromShapes(context.Background(), "S4")
+	require.NoError(t, err)
+	assert.Equal(t, "N", direction)
+
+	for _, shapeID := range []string{"SH1", "SH2"} {
+		t.Run(shapeID, func(t *testing.T) {
+			calculator := NewAdvancedDirectionCalculator(gtfsdb.New(failingShapeDB{DBTX: client.DB, shapeID: shapeID}))
+			direction, err := calculator.computeFromShapes(context.Background(), "S4")
+			require.Error(t, err)
+			assert.Empty(t, direction)
+		})
+	}
+}
