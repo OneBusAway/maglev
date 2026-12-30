@@ -377,7 +377,7 @@ func TestAlertMatchesAgency(t *testing.T) {
 	routeAgencyMap := routeAgencyMapFor(t, manager, []string{"R1", "R2", "R999"})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := alertMatchesAgency(tt.alert, tt.allowed, routeAgencyMap)
+			got := alertMatchesAgency(tt.alert, tt.allowed, routeAgencyMap, nil)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -943,4 +943,39 @@ func TestVehicleAgencyIndex_LabelOnlyVehicle(t *testing.T) {
 	manager.updateFeedRealtime(context.Background(), serveVehicleFeed(t, now, []*gtfsrt.VehiclePosition{position}))
 
 	assert.Equal(t, map[vehicleKey]string{{label: "bus-7"}: "agency-A"}, manager.feedVehicleAgency["test-feed"])
+}
+
+func TestAgencyFilterKeepsTripOnlyAlerts(t *testing.T) {
+	entity := func(id string, trip *gtfsrt.TripDescriptor) *gtfsrt.FeedEntity {
+		return &gtfsrt.FeedEntity{Id: proto.String(id), Alert: &gtfsrt.Alert{
+			InformedEntity: []*gtfsrt.EntitySelector{{Trip: trip}},
+		}}
+	}
+	payload, err := proto.Marshal(&gtfsrt.FeedMessage{
+		Header: &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0")},
+		Entity: []*gtfsrt.FeedEntity{
+			entity("trip-only", &gtfsrt.TripDescriptor{TripId: proto.String("T1")}),
+			entity("unknown-route", &gtfsrt.TripDescriptor{TripId: proto.String("T3"), RouteId: proto.String("R999")}),
+			entity("unknown-trip", &gtfsrt.TripDescriptor{TripId: proto.String("T999")}),
+			entity("other-agency-trip", &gtfsrt.TripDescriptor{TripId: proto.String("T2")}),
+			entity("other-agency-route", &gtfsrt.TripDescriptor{TripId: proto.String("T1"), RouteId: proto.String("R2")}),
+		},
+	})
+	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(server.Close)
+
+	manager := newAttributionTestManager(t)
+	mustCreateTrip(t, manager, "T2", "R2")
+	mustCreateTrip(t, manager, "T3", "R1")
+	manager.feedAgencyFilter["feed"] = map[string]bool{"agency-A": true}
+	require.True(t, manager.updateFeedRealtime(context.Background(), RTFeedConfig{ID: "feed", ServiceAlertsURL: server.URL}))
+
+	var ids []string
+	for _, alert := range manager.Alerts() {
+		ids = append(ids, alert.ID)
+	}
+	assert.ElementsMatch(t, []string{"trip-only", "unknown-route"}, ids)
 }
