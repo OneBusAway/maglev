@@ -196,7 +196,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			vehicleStatus.TripID = utils.FormCombinedID(id, vehicle.Trip.ID.ID)
 			tripStatus := models.NewTripStatus()
-			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
+			activeAgencyID := api.activeTripAgencyID(ctx, activeTripID, id)
+			tripStatus.ActiveTripID = utils.FormCombinedID(activeAgencyID, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
 			// so it reflects the position of the trip actually being executed.
 			// Pass the calendar service date (local midnight), not referenceTime:
@@ -264,8 +265,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				if activeTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, activeTripID); err == nil {
 					activeRouteID = activeTrip.RouteID
 					tripRefs[activeTripID] = models.Trip{
-						ID:      utils.FormCombinedID(id, activeTripID),
-						RouteID: utils.FormCombinedID(id, activeTrip.RouteID),
+						ID:      tripStatus.ActiveTripID,
+						RouteID: utils.FormCombinedID(activeAgencyID, activeTrip.RouteID),
 					}
 					activeRoute, ok := routeByID[activeTrip.RouteID]
 					if !ok {
