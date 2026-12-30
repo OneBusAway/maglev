@@ -25,11 +25,6 @@ type ArrivalsStopParams struct {
 
 // parseArrivalsAndDeparturesParams parses and validates parameters.
 func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsStopParams, map[string][]string) {
-	// Cap at one service day. Java doesn't cap; we do to bound per-request
-	// work — the handler iterates only ±1 day of stop_times anyway.
-	const maxBefore = 24 * time.Hour
-	const maxAfter = 24 * time.Hour
-
 	params := ArrivalsStopParams{
 		After:             35 * time.Minute, // Default
 		Before:            5 * time.Minute,  // Default
@@ -50,10 +45,10 @@ func (api *RestAPI) parseArrivalsAndDeparturesParams(r *http.Request) (ArrivalsS
 
 	query := r.URL.Query()
 
-	params.After = parseMinutesValue(query, "minutesAfter", params.After, maxAfter, addError)
-	params.Before = parseMinutesValue(query, "minutesBefore", params.Before, maxBefore, addError)
-	params.FrequencyBefore = parseMinutesValue(query, "frequencyMinutesBefore", params.FrequencyBefore, maxArrivalWindow, addError)
-	params.FrequencyAfter = parseMinutesValue(query, "frequencyMinutesAfter", params.FrequencyAfter, maxArrivalWindow, addError)
+	params.After = parseMinutesValue(query, "minutesAfter", params.After, addError)
+	params.Before = parseMinutesValue(query, "minutesBefore", params.Before, addError)
+	params.FrequencyBefore = parseMinutesValue(query, "frequencyMinutesBefore", params.FrequencyBefore, addError)
+	params.FrequencyAfter = parseMinutesValue(query, "frequencyMinutesAfter", params.FrequencyAfter, addError)
 
 	params.TimeParam, fieldErrors = utils.ParseArrivalTimeParam(query.Get("time"), fieldErrors)
 	if params.TimeParam != "" {
@@ -112,7 +107,6 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	params.Time = utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
 
 	acc := newArrivalsAccumulator()
-	references := models.NewEmptyReferences()
 
 	result, err := api.arrivalsForStop(ctx, stopArrivalsInput{
 		StopCode:        stopCode,
@@ -148,13 +142,10 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		return
 	}
 
-	// With nothing scheduled in the window, the requested stop is still a
-	// reference, along with its routes (Java builds these regardless of arrivals).
-	if !result.Matched {
-		acc.stopIDs[stopCode] = true
-	}
-
+	var references *models.ReferencesModel
 	if params.IncludeReferences {
+		// Always reference the requested stop and its routes, even with no arrivals.
+		acc.stopIDs[stopCode] = true
 		addNearbyStopRefs(acc, bareNearbyStopIDs)
 
 		references, err = api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
@@ -166,6 +157,8 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 			api.canceledOrServerErrorResponse(w, r, ctx, err)
 			return
 		}
+	} else {
+		references = models.NewEmptyReferences()
 	}
 
 	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID, params.IncludeReferences)
