@@ -133,6 +133,9 @@ type snapshotCache struct {
 	// positionVehiclesByShift assigns anonymous updates to one live vehicle per
 	// service-date shift, including cached nil assignments.
 	positionVehiclesByShift map[blockShiftKey]*gtfs.Vehicle
+	// inheritedDeviations memoizes inheritedBlockDeviation per block shift,
+	// keyed by the shift's first trip.
+	inheritedDeviations map[blockShiftKey]inheritedDeviation
 }
 
 type tripAgency struct {
@@ -162,6 +165,7 @@ func newSnapshotCache() *snapshotCache {
 		activeTripSequences: make(map[activeTripSequenceKey]int),
 		blockShiftTripIDs:   make(map[blockShiftKey][]string),
 		tripAgencies:        make(map[string]tripAgency),
+		inheritedDeviations: make(map[blockShiftKey]inheritedDeviation),
 	}
 }
 

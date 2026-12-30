@@ -132,11 +132,6 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			frequencyBefore: in.FrequencyBefore, frequencyAfter: in.FrequencyAfter,
 		}
 		before, after := window.forTrip(len(lookups.frequencies[st.TripID]) > 0)
-		if !api.stopTimeInArrivalWindow(ctx, ast, ast.Location, in.QueryTime, before, after) {
-			continue
-		}
-
-		acc.stopIDs[in.StopCode] = true
 
 		route, trip, reportable := lookups.resolveRouteAndTrip(st, in.RouteTypes, reqLogger)
 		if !reportable {
@@ -155,6 +150,12 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
+		if !api.stopTimeInArrivalWindow(ctx, ast, ast.Location, in.QueryTime, before, after) &&
+			!api.inheritedTimeInArrivalWindow(ctx, row, before, after, acc.deviationSamples) {
+			continue
+		}
+		acc.stopIDs[in.StopCode] = true
+
 		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
 		if arrival == nil {
 			continue
@@ -580,25 +581,30 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		pending := &arrivals[i]
-		if pending.arrival.Predicted {
-			continue
-		}
-		// Without a vehicle, only the trip's own update can supply a deviation.
-		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
-			continue
-		}
-		prepared := api.prepareArrivalTripStatus(ctx, pending)
-		pending.prepared = prepared
-		if !prepared.extras.deviationResolved {
-			continue
-		}
-		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
-			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
-		}
-		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
+		api.applyPendingPrediction(ctx, &arrivals[i], samples)
 	}
 	return nil
+}
+
+// applyPendingPrediction fills an unpredicted arrival's times from its block's
+// deviation, keeping the prepared status for the arrivals that are returned.
+func (api *RestAPI) applyPendingPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache) {
+	if pending.arrival.Predicted {
+		return
+	}
+	// Without a vehicle, only the trip's own update can supply a deviation.
+	if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
+		return
+	}
+	prepared := api.prepareArrivalTripStatus(ctx, pending)
+	pending.prepared = prepared
+	if !prepared.extras.deviationResolved {
+		return
+	}
+	if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+		prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
+	}
+	api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
 }
 
 // finishArrivalTripStatus fills trip status on arrivals that survived maxCount.
@@ -832,9 +838,6 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			frequencyBefore: in.FrequencyBefore, frequencyAfter: in.FrequencyAfter,
 		}
 		before, after := window.forTrip(len(lookups.frequencies[st.TripID]) > 0)
-		if !api.stopTimeInArrivalWindow(ctx, b.activeStopTime, b.Location, b.QueryTime, before, after) {
-			continue
-		}
 
 		row := arrivalInput{
 			stopTime:         st,
@@ -848,6 +851,11 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
+		if !api.stopTimeInArrivalWindow(ctx, b.activeStopTime, b.Location, b.QueryTime, before, after) &&
+			!api.inheritedTimeInArrivalWindow(ctx, row, before, after, acc.deviationSamples) {
+			continue
+		}
+
 		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
 		if arrival == nil {
 			continue
@@ -870,8 +878,8 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 // Java's getArrivalsAndDeparturesForStopInTimeRange, it pads the requested
 // window by runningLate before and runningEarly after, so a late or early bus
 // whose scheduled time falls outside the window still becomes a candidate.
-// stopTimeInArrivalWindow then applies the requested window to scheduled and
-// predicted times.
+// stopTimeInArrivalWindow and inheritedTimeInArrivalWindow then apply the
+// requested window to scheduled and predicted times.
 func arrivalCandidateWindow(queryTime time.Time, before, after time.Duration) (start, end time.Time) {
 	return queryTime.Add(-before - runningLate), queryTime.Add(after + runningEarly)
 }
@@ -977,6 +985,120 @@ func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopT
 		currentTime: queryTime,
 	}, api.blockShiftTripIDsSortedByStartTime(ctx, ast.TripID, serviceMidnight))
 	return !discarded
+}
+
+// inheritedTimeInArrivalWindow reports whether a delay from another trip on the
+// block brings a row stopTimeInArrivalWindow rejected into the window. Java
+// applies the block's deviation to every candidate before its range check.
+//
+// Most padded candidates stay outside, so the block's deviation, resolved once
+// per request, is checked before the vehicle lookup and the block snapshot.
+func (api *RestAPI) inheritedTimeInArrivalWindow(ctx context.Context, row arrivalInput, before, after time.Duration, samples deviationSampleCache) bool {
+	st := row.stopTime
+	if nulls.StringOrEmpty(st.BlockID) == "" || len(api.GtfsManager.GetAllTripUpdates()) == 0 ||
+		len(api.GtfsManager.GetTripUpdatesForTrip(st.TripID)) > 0 {
+		return false
+	}
+	start, end := row.queryTime.Add(-before), row.queryTime.Add(after)
+	serviceStart := row.serviceDate.Start(row.location)
+	serviceMidnight := row.serviceDate.Midnight(row.location)
+	block := api.inheritedBlockDeviation(ctx, st.TripID, serviceMidnight, row.queryTime)
+	if !block.mayReachWindow(serviceStart, st.ArrivalTime, st.DepartureTime, start, end) {
+		return false
+	}
+
+	vehicle, err := api.vehicleForTrip(ctx, st.TripID, serviceMidnight)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", st.TripID),
+			"vehicle lookup failed for inherited arrival window check", err)
+	}
+	pending := statusPendingArrival{input: row, vehicle: vehicle}
+	api.applyPendingPrediction(ctx, &pending, samples)
+	inRange := func(t time.Time) bool {
+		return !t.IsZero() && !t.Before(start) && !t.After(end)
+	}
+	return inRange(pending.arrival.PredictedArrivalTime.Time) || inRange(pending.arrival.PredictedDepartureTime.Time)
+}
+
+// inheritedDeviation is what a block's trip updates say about the lateness of
+// its trips that have no update of their own.
+type inheritedDeviation struct {
+	seconds int
+	samples []deviationSample
+	// resolved reports that the updates give a usable deviation.
+	resolved bool
+	// severalRecords reports that the updates belong to more than one vehicle,
+	// so which deviation applies is known only once a trip's vehicle is.
+	severalRecords bool
+}
+
+// inheritedBlockDeviation resolves the deviation of tripID's block from its trip
+// updates alone. The request's snapshotCache keeps one result per block shift.
+func (api *RestAPI) inheritedBlockDeviation(ctx context.Context, tripID string, serviceMidnight, queryTime time.Time) inheritedDeviation {
+	tripIDs := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceMidnight)
+	if len(tripIDs) == 0 {
+		return inheritedDeviation{}
+	}
+	cache := snapshotCacheFrom(ctx)
+	key := blockShiftKey{tripID: tripIDs[0], serviceDateUnix: serviceMidnight.UnixNano()}
+	if cache != nil {
+		if block, ok := cache.inheritedDeviations[key]; ok {
+			return block
+		}
+	}
+
+	var block inheritedDeviation
+	if updates := api.blockTripUpdates(tripIDs); namesSeveralRecords(updates) {
+		block.severalRecords = true
+	} else if !api.vehicleRecordExpired(updates) {
+		block.seconds, block.resolved, _ = api.recordDeviation(ctx, updates, serviceMidnight, queryTime)
+		if block.resolved {
+			block.samples = api.recordDeviationSamples(ctx, updates, serviceMidnight, queryTime)
+		}
+	}
+	if cache != nil {
+		cache.inheritedDeviations[key] = block
+	}
+	return block
+}
+
+// namesSeveralRecords reports whether updates cannot all belong to one vehicle's
+// record: they name different vehicles, or only some of them name one.
+func namesSeveralRecords(updates []tripUpdateForTrip) bool {
+	vehicleID := func(update tripUpdateForTrip) string {
+		if namesVehicle(update.tu) {
+			return update.tu.Vehicle.ID.ID
+		}
+		return ""
+	}
+	return slices.ContainsFunc(updates, func(update tripUpdateForTrip) bool {
+		return vehicleID(update) != vehicleID(updates[0])
+	})
+}
+
+// mayReachWindow reports whether the deviation can move a stop time into
+// [start, end]. Slack only shrinks a late deviation, so the predicted time lies
+// between the scheduled time and the scheduled time plus the deviation.
+func (d inheritedDeviation) mayReachWindow(serviceStart time.Time, arrivalNanos, departureNanos int64, start, end time.Time) bool {
+	if d.severalRecords {
+		return true
+	}
+	if !d.resolved {
+		return false
+	}
+	seconds := d.seconds
+	if len(d.samples) > 0 {
+		var propagates bool
+		seconds, propagates = deviationAtScheduledArrival(d.samples, utils.NanosToSeconds(arrivalNanos))
+		if !propagates {
+			return false
+		}
+	}
+	deviation := time.Duration(seconds) * time.Second
+	arrival := serviceStart.Add(time.Duration(arrivalNanos))
+	departure := serviceStart.Add(time.Duration(departureNanos))
+	return spanOverlapsWindow(arrival, arrival.Add(deviation), start, end) ||
+		spanOverlapsWindow(departure, departure.Add(deviation), start, end)
 }
 
 // spanOverlapsWindow reports whether the range from scheduled to predicted
