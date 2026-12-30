@@ -665,6 +665,15 @@ func TestArrivalsAndDeparturesForLocationRouteTypeFiltersArrivalsNotStops(t *tes
 	// RABA is a bus agency, so routeType=3 keeps the arrivals.
 	_, buses := callArrivalsForLocation(t, api, url.Values{"routeType": {"3"}})
 	assert.NotEmpty(t, buses.Data.Entry.ArrivalsAndDepartures)
+
+	// Repeated routeType=0&routeType=3 must include bus arrivals too.
+	_, repeated := callArrivalsForLocation(t, api, url.Values{"routeType": {"0", "3"}})
+	assert.NotEmpty(t, repeated.Data.Entry.ArrivalsAndDepartures)
+
+	// An invalid second routeType must fail validation.
+	badResp, badModel := callArrivalsForLocation(t, api, url.Values{"routeType": {"3", "garbage"}})
+	assert.Equal(t, http.StatusBadRequest, badResp.StatusCode)
+	assert.NotEmpty(t, badModel.Data.FieldErrors["routeType"])
 }
 
 func TestArrivalsAndDeparturesForLocationEmptyArea(t *testing.T) {
@@ -805,13 +814,13 @@ func TestTruncateLocationListsCapsAtEndpointCeiling(t *testing.T) {
 		stops:    stops,
 		stopIDs:  stopIDs,
 		arrivals: arrivals,
-		nearby:   nearby,
+		nearby:   nearbyLocationStops{stops: nearby},
 	}, models.MaxCountForArrivalsForLocation)
 
 	assert.Len(t, lists.stops, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.stopIDs, models.MaxCountForArrivalsForLocation)
 	assert.Len(t, lists.arrivals, models.MaxCountForArrivalsForLocation)
-	assert.Len(t, lists.nearby, models.MaxCountForArrivalsForLocation)
+	assert.Len(t, lists.nearby.stops, models.MaxCountForArrivalsForLocation)
 	assert.True(t, lists.limitExceeded, "truncating any list must set limitExceeded")
 }
 
@@ -873,12 +882,12 @@ func TestParseMinutesValueCapsBeforeDurationOverflow(t *testing.T) {
 		collected[field] = append(collected[field], msg)
 	}
 
-	assert.Equal(t, maxArrivalWindow,
-		parseMinutesValue(url.Values{"minutesAfter": {"153722868"}}, "minutesAfter", 35*time.Minute, maxArrivalWindow, addError))
+	assert.Equal(t, 35791*time.Minute,
+		parseMinutesValue(url.Values{"minutesAfter": {"153722868"}}, "minutesAfter", 35*time.Minute, addError))
 	assert.Empty(t, collected)
 
 	assert.Equal(t, 5*time.Minute,
-		parseMinutesValue(url.Values{"minutesBefore": {"-5"}}, "minutesBefore", 5*time.Minute, maxArrivalWindow, addError))
+		parseMinutesValue(url.Values{"minutesBefore": {"-5"}}, "minutesBefore", 5*time.Minute, addError))
 	assert.Contains(t, collected, "minutesBefore")
 }
 
@@ -985,7 +994,8 @@ func TestBuildNearbyResultsDropsStopsInactiveOnDate(t *testing.T) {
 	combined := map[string]string{"active": "25_active", "inactive": "25_inactive"}
 	loc := &internalgtfs.LocationParams{Lat: 40.0, Lon: -122.0}
 
-	results := buildNearbyResults(stops, nil, map[string]bool{"active": true, "inactive": false}, combined, loc)
+	routes := stopRouteSets{"active": {"25_route": true}, "inactive": nil}
+	results := buildNearbyResults(stops, routes, combined, loc)
 
 	require.Len(t, results, 1, "stops with no active routes must be dropped")
 	assert.Equal(t, "25_active", results[0].StopID)
@@ -1053,6 +1063,29 @@ func TestAddRouteAlertsForStopsKeepsAgencyUnderscore(t *testing.T) {
 	assert.NotContains(t, ids, utils.FormCombinedID("a", alertID))
 }
 
+func TestArrivalsAndDeparturesForLocation_VehiclePositionAloneIsNotPredicted(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+	vehicleTimestamp := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", tripID, "dp-route", internalgtfs.MockVehicleOptions{
+		Timestamp: &vehicleTimestamp,
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=47&lon=-122&radius=500")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	require.NotNil(t, a.TripStatus)
+	assert.False(t, a.Predicted, "a vehicle position alone does not predict the arrival")
+	assert.True(t, a.PredictedArrivalTime.IsZero())
+	assert.True(t, a.PredictedDepartureTime.IsZero())
+}
+
 func TestRetainRoute_AgencyWithUnderscore(t *testing.T) {
 	acc := newArrivalsAccumulator()
 	refAcc := newArrivalsAccumulator()
@@ -1090,6 +1123,25 @@ func TestRetainRoute_EmptyCombinedID(t *testing.T) {
 	retainRoute(refAcc, "", buildCombinedRouteIndex(acc, nil))
 
 	assert.Empty(t, refAcc.routes)
+}
+
+func TestArrivalsAndDeparturesForLocationHandler_MultiDayWindow(t *testing.T) {
+	api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
+	defer api.Shutdown()
+
+	resp, model := callArrivalsForLocation(t, api, url.Values{
+		"minutesBefore": {"60"},
+		"minutesAfter":  {"2000"},
+	})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, model.Code)
+	beyondDay := 0
+	for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
+		if arrival.ScheduledArrivalTime.Time.Sub(arrivalsTestClock) > 1440*time.Minute {
+			beyondDay++
+		}
+	}
+	assert.Positive(t, beyondDay, "multi-day window should return arrivals beyond 1440 minutes out")
 }
 
 // A route alert for a stop whose agency id contains an underscore must still

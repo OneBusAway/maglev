@@ -242,6 +242,7 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 			Lat:            stop.Lat,
 			Lon:            stop.Lon,
 			Direction:      api.DirectionCalculator.CalculateStopDirection(ctx, stop.ID, stop.Direction),
+			TTSStopName:    nulls.StringOrEmpty(stop.TtsStopName),
 			RouteIDs:       []string{},
 			StaticRouteIDs: []string{},
 		})
@@ -261,13 +262,14 @@ func (api *RestAPI) getReferences(ctx context.Context, agencyID string, block []
 	trips := make([]models.Trip, 0)
 	for _, trip := range batchedTrips {
 		trips = append(trips, models.Trip{
-			ID:           utils.FormCombinedID(agencyID, trip.ID),
-			RouteID:      utils.FormCombinedID(agencyID, trip.RouteID),
-			ServiceID:    utils.FormCombinedID(agencyID, trip.ServiceID),
-			DirectionID:  nulls.DirectionIDString(trip.DirectionID),
-			BlockID:      utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
-			ShapeID:      utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
-			TripHeadsign: nulls.StringOrEmpty(trip.TripHeadsign),
+			ID:                   utils.FormCombinedID(agencyID, trip.ID),
+			RouteID:              utils.FormCombinedID(agencyID, trip.RouteID),
+			ServiceID:            utils.FormCombinedID(agencyID, trip.ServiceID),
+			DirectionID:          nulls.DirectionIDString(trip.DirectionID),
+			BlockID:              utils.FormBlockID(agencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
+			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
+			TripHeadsign:         nulls.StringOrEmpty(trip.TripHeadsign),
+			WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
 		})
 	}
 

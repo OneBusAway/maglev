@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 )
 
 // collectSituationIDs walks a decoded response and returns every situationIds
@@ -58,6 +59,21 @@ func referencedSituationIDs(t *testing.T, body map[string]any) map[string]bool {
 		}
 	}
 	return ids
+}
+
+func TestSituationRefsFromAlertsUseAgencyScopedIDs(t *testing.T) {
+	alerts := []internalgtfs.FeedAlert{
+		{Alert: gogtfs.Alert{ID: "shared-alert"}, FeedAgencyID: "agency-a"},
+		{Alert: gogtfs.Alert{ID: "shared-alert"}, FeedAgencyID: "agency-b"},
+	}
+
+	refs := situationRefsFromAlerts(alerts, "static-agency")
+	require.Len(t, refs, 2)
+
+	collector := newSituationCollector()
+	ids := collector.addRefs(refs)
+	assert.Equal(t, []string{"agency-a_shared-alert", "agency-b_shared-alert"}, ids)
+	assert.Len(t, collector.refs, 2)
 }
 
 // TestSituationIDsResolveToReferences covers every endpoint that emits

@@ -2720,7 +2720,7 @@ func (f *duplicatedTripLookupFailDB) QueryRowContext(ctx context.Context, query 
 	return f.DBTX.QueryRowContext(ctx, query, args...)
 }
 
-func TestTripsForRouteHandler_DuplicatedTripKeepsUnresolvedFeedID(t *testing.T) {
+func TestTripsForRouteHandler_OmitsUnresolvedDuplicatedTrip(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tripsForRouteTestClock), "trips-for-route.zip", basicTripsForRouteFiles())
 	api.GtfsManager.MockResetRealTimeData()
 
@@ -2743,16 +2743,10 @@ func TestTripsForRouteHandler_DuplicatedTripKeepsUnresolvedFeedID(t *testing.T) 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	dupTripID := utils.FormCombinedID(tripsForRouteAgencyID, "no-such-trip.00060")
-	var dupEntry *models.TripsForRouteListEntry
-	for i := range model.Data.List {
-		if model.Data.List[i].TripId == dupTripID {
-			dupEntry = &model.Data.List[i]
-			break
-		}
+	require.NotEmpty(t, model.Data.List, "the scheduled trip still appears")
+	for _, entry := range model.Data.List {
+		assert.NotEqual(t, dupTripID, entry.TripId)
 	}
-	require.NotNil(t, dupEntry)
-	require.NotNil(t, dupEntry.Status)
-	assert.Equal(t, dupTripID, dupEntry.Status.ActiveTripID)
 }
 
 func TestTripsForRouteHandler_DuplicatedTripLookupFailures(t *testing.T) {
@@ -3185,4 +3179,34 @@ func shapedTripsForRouteFiles() map[string]string {
 		"tfr-shape,1,37.7849,-122.4094,1400\n"
 
 	return files
+}
+
+func TestTripsForRouteHandler_ScheduleFrequencyMatchesActiveWindow(t *testing.T) {
+	api := createTestApiWithNewWindowFrequencyData(t)
+	combinedRouteID := utils.FormCombinedID(freqAgencyID, freqRouteID)
+
+	url := fmt.Sprintf(
+		"/api/where/trips-for-route/%s.json?key=TEST&time=%d&includeSchedule=true",
+		combinedRouteID,
+		frequencyNewWindowFixtureClock.UnixMilli(),
+	)
+
+	resp, model := callAPIHandler[TripsForRouteResponse](t, api, url)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var matched *models.TripsForRouteListEntry
+	for i := range model.Data.List {
+		if model.Data.List[i].TripId == utils.FormCombinedID(freqAgencyID, freqTwoWindowTripID) {
+			matched = &model.Data.List[i]
+			break
+		}
+	}
+
+	require.NotNil(t, matched, "expected frequency trip %q in response", freqTwoWindowTripID)
+	require.NotNil(t, matched.Frequency, "expected entry frequency to be populated")
+	require.NotNil(t, matched.Schedule, "expected trip schedule to be included")
+	require.NotNil(t, matched.Schedule.Frequency, "expected schedule frequency to be populated")
+
+	assert.Equal(t, matched.Frequency.Headway, matched.Schedule.Frequency.Headway)
+	assert.Equal(t, 1200*time.Second, matched.Schedule.Frequency.Headway.Duration)
 }

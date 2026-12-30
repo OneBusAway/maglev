@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -643,7 +644,7 @@ func TestBuildApplicationWithConfigFile(t *testing.T) {
   "env": "test",
   "api-keys": ["test-key"],
   "rate-limit": 50,
-  "gtfs-url": "` + absTestDataPath + `",
+  "gtfs-static-feeds": [{"id": "raba", "url": "` + absTestDataPath + `", "enable-gtfs-tidy": false}],
   "data-path": ":memory:"
 }`
 		err = os.WriteFile(testConfigPath, []byte(testConfigContent), 0644)
@@ -660,6 +661,8 @@ func TestBuildApplicationWithConfigFile(t *testing.T) {
 		cfg := jsonConfig.ToAppConfig()
 		gtfsCfgData, err := jsonConfig.ToGtfsConfigData()
 		require.NoError(t, err)
+		require.Len(t, gtfsCfgData.StaticFeeds, 1)
+		require.Equal(t, absTestDataPath, gtfsCfgData.StaticFeeds[0].URL)
 		gtfsCfg := gtfsConfigFromData(gtfsCfgData)
 
 		// Build application
@@ -672,6 +675,53 @@ func TestBuildApplicationWithConfigFile(t *testing.T) {
 		assert.Equal(t, []string{"test-key"}, coreApp.Config.ApiKeys)
 		assert.Equal(t, 50, coreApp.Config.RateLimit)
 	})
+}
+
+func TestRun_ServerStartFailureCleansUpApplication(t *testing.T) {
+	testDataPath := filepath.Join("..", "..", "testdata", "raba.zip")
+	if _, err := os.Stat(testDataPath); os.IsNotExist(err) {
+		t.Skip("Test data not available, skipping test")
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	coreApp, err := BuildApplication(context.Background(), appconf.Config{
+		Env:       appconf.Test,
+		ApiKeys:   []string{"test"},
+		RateLimit: 100,
+	}, gtfs.Config{
+		GTFSDataPath: ":memory:",
+		GtfsURL:      testDataPath,
+	}, logger)
+	require.NoError(t, err)
+	require.NotNil(t, coreApp.GtfsManager)
+	require.NotNil(t, coreApp.GtfsManager.GtfsDB)
+
+	// Keep a fallback cleanup for test failures. The production path under
+	// test should already have stopped both resources before these callbacks run.
+	t.Cleanup(func() {
+		if coreApp.Metrics != nil {
+			coreApp.Metrics.Shutdown()
+		}
+		if coreApp.GtfsManager != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), gtfsShutdownTimeout)
+			defer cancel()
+			_ = coreApp.GtfsManager.Shutdown(shutdownCtx)
+		}
+	})
+
+	// Keep the port occupied so ListenAndServe fails before it can accept
+	// requests. Run must still release the resources created by BuildApplication.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	srv := &http.Server{Addr: listener.Addr().String()}
+	err = Run(context.Background(), srv, coreApp, nil, logger)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "server failed to start")
+	require.Error(t, coreApp.GtfsManager.GtfsDB.Ping(context.Background()),
+		"the GTFS database should be closed after the server fails to start")
 }
 
 func TestRun_GracefulShutdown(t *testing.T) {
@@ -911,8 +961,9 @@ func captureDumpConfig(t *testing.T, cfg appconf.Config, gtfsCfg gtfs.Config) []
 }
 
 func TestGtfsConfigFromData_DerivesFlattenedFieldsFromFirstFeed(t *testing.T) {
+	headers := map[string]string{"Authorization": "Bearer token", "X-Custom": "val"}
 	staticFeeds := []appconf.GtfsStaticFeed{
-		{ID: "a", URL: "https://example.com/a.zip", AuthHeaderName: "X-Key", AuthHeaderValue: "secret", EnableGTFSTidy: true},
+		{ID: "a", URL: "https://example.com/a.zip", AuthHeaderName: "X-Key", AuthHeaderValue: "secret", Headers: headers, EnableGTFSTidy: true},
 		{ID: "b", URL: "https://example.com/b.zip"},
 	}
 
@@ -922,6 +973,7 @@ func TestGtfsConfigFromData_DerivesFlattenedFieldsFromFirstFeed(t *testing.T) {
 	assert.Equal(t, "https://example.com/a.zip", gtfsCfg.GtfsURL)
 	assert.Equal(t, "X-Key", gtfsCfg.StaticAuthHeaderKey)
 	assert.Equal(t, "secret", gtfsCfg.StaticAuthHeaderValue)
+	assert.Equal(t, headers, gtfsCfg.StaticHeaders)
 	assert.True(t, gtfsCfg.EnableGTFSTidy)
 }
 

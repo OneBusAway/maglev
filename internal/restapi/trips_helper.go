@@ -30,9 +30,12 @@ type tripStatusExtras struct {
 	snapshot   *scheduledBlockSnapshot
 	situations []situationRef
 	// deviationResolved reports that status.ScheduleDeviation came from a
-	// TripUpdate inside Java's blockNotActive window, rather than defaulting
-	// to 0.
+	// TripUpdate inside Java's blockNotActive window. A vehicle position
+	// alone does not resolve a deviation.
 	deviationResolved bool
+	// recordDiscarded reports that the TripUpdate's deviation exceeded one
+	// hour, so Java drops the VehicleLocationRecord and predicted stays false.
+	recordDiscarded bool
 	// blockTripIDs are the block's trips in start order, from which Java
 	// builds its per-stop deviation samples.
 	blockTripIDs  []string
@@ -76,13 +79,40 @@ type preparedTripStatus struct {
 	err    error
 }
 
+// activeTripAgencyID returns the agency that owns bareTripID in the static
+// GTFS (the agency of its route). That is the agency references emit the trip
+// under, so combined active-trip IDs built with it always resolve — matching
+// Java, which sets activeTripId from the active TripBean's own agency
+// (BeanFactoryV2.getTripStatus). Falls back to fallbackAgency when the trip
+// or its route is unknown.
+func (api *RestAPI) activeTripAgencyID(ctx context.Context, bareTripID, fallbackAgency string) string {
+	memo := api.GtfsManager.GtfsDB.Queries.Memo(ctx)
+	trip, err := memo.GetTrip(ctx, bareTripID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Debug("failed to query trip for active trip agency", "trip_id", bareTripID, "error", err)
+		}
+		return fallbackAgency
+	}
+	route, err := memo.GetRoute(ctx, trip.RouteID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Debug("failed to query route for active trip agency", "route_id", trip.RouteID, "error", err)
+		}
+		return fallbackAgency
+	}
+	return route.AgencyID
+}
+
 // BuildTripStatus builds a TripStatus for the given trip.
 //
 // Pass a non-nil vehicle when it is already known (e.g. DUPLICATED trips, or when
 // the caller has already looked up the vehicle). A supplied position-reporting
 // vehicle remains usable after its trip-update record expires; a trip-update-only
 // vehicle still requires a live record. Pass nil to apply automatic record-based
-// retention via vehicleForTrip.
+// retention via vehicleForTrip. A failed lookup is logged and the status is
+// built without a vehicle, so one list entry degrades instead of losing its
+// whole status. Single-item endpoints look the vehicle up themselves and fail.
 //
 // tripID is used for DB lookups (stop times, shapes, block sequence). For DUPLICATED
 // trips whose synthetic ActiveTripID has no DB entry, set tripID to the base/static
@@ -104,7 +134,12 @@ func (api *RestAPI) BuildTripStatus(
 	freqMap map[string][]gtfsdb.Frequency,
 ) (*models.TripStatus, *tripStatusExtras, error) {
 	if vehicle == nil {
-		vehicle = api.vehicleForTrip(ctx, tripID, serviceDate)
+		var err error
+		vehicle, err = api.vehicleForTrip(ctx, tripID, serviceDate)
+		if err != nil {
+			logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
+				"vehicle lookup failed for trip status", err)
+		}
 	} else {
 		checked := api.positionVehicleWithRecord(ctx, vehicle, serviceDate)
 		if checked != nil || isTripUpdateVehicle(vehicle) {
@@ -280,13 +315,13 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 	// buses under one block) leak the last shift's delay into the first
 	// shift's scheduleDeviation, and status.ScheduleDeviation flows onward
 	// into effectiveTime / stop-offset math for every arrival on this trip.
-	updates := api.statusRecordUpdates(ctx, input, extras.blockTripIDs)
-	scheduleDeviation, hasRealtimeTripUpdate, _ := api.recordDeviation(ctx, updates, input.serviceDate, input.currentTime)
+	updates, scheduleDeviation, hasRealtimeTripUpdate, discarded := api.statusRecordDeviation(ctx, input, extras.blockTripIDs)
 
 	if hasRealtimeTripUpdate {
 		status.ScheduleDeviation = scheduleDeviation
 	}
 	extras.deviationResolved = hasRealtimeTripUpdate
+	extras.recordDiscarded = discarded
 	extras.recordUpdates = updates
 	extras.recordKey = deviationRecordKey{agencyID: input.agencyID, tripID: input.dbTripID}
 	if input.vehicle != nil && input.vehicle.ID != nil {
@@ -297,7 +332,26 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 	}
 
 	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
-	status.SetPredicted(extras.record.present || hasVehicleRealtimeData || hasRealtimeTripUpdate)
+	if discarded {
+		status.SetPredicted(false)
+	} else {
+		status.SetPredicted(extras.record.present || hasVehicleRealtimeData || hasRealtimeTripUpdate)
+	}
+}
+
+// statusRecordDeviation is the deviation applyBlockDeviation publishes, and the
+// decision stopTimeInArrivalWindow uses to drop a row. ADDED and DUPLICATED
+// vehicles leave the static block, so Java does not apply blockNotActive to
+// them (GtfsRealtimeSource.handleCombinedUpdates). recordDeviation has already
+// dropped a deviation past one hour, so this only keeps the predicted flag.
+// Java would also keep the 90 minutes.
+func (api *RestAPI) statusRecordDeviation(ctx context.Context, input tripStatusInput, blockTripIDs []string) (updates []tripUpdateForTrip, deviation int, ok, discarded bool) {
+	updates = api.statusRecordUpdates(ctx, input, blockTripIDs)
+	deviation, ok, discarded = api.recordDeviation(ctx, updates, input.serviceDate, input.currentTime)
+	if runsOwnSchedule(input.vehicle) {
+		discarded = false
+	}
+	return updates, deviation, ok, discarded
 }
 
 // statusRecordUpdates uses one vehicle's fresh record. Without a vehicle there
@@ -440,11 +494,13 @@ func (api *RestAPI) applySnapshotToStatus(
 	if !snapshotLocatesActiveTrip(snap) {
 		return
 	}
-	status.ActiveTripID = utils.FormCombinedID(input.agencyID, snap.ActiveTripID)
-	// Java's TripStatusBeanServiceImpl reports the active trip's sequence.
+	activeAgency := input.agencyID
 	if snap.ActiveTripID != input.tripID {
+		activeAgency = api.activeTripAgencyID(ctx, snap.ActiveTripID, input.agencyID)
+		// Java's TripStatusBeanServiceImpl reports the active trip's sequence.
 		status.BlockTripSequence = api.activeTripBlockSequence(ctx, snap.ActiveTripID, input.serviceDate)
 	}
+	status.ActiveTripID = utils.FormCombinedID(activeAgency, snap.ActiveTripID)
 	status.ScheduledDistanceAlongTrip = snap.ActiveTripScheduledDistance
 	if snap.ActiveTripTotalDistance > 0 {
 		status.TotalDistanceAlongTrip = snap.ActiveTripTotalDistance
@@ -737,17 +793,11 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 }
 
 func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, stopTimes []gtfsdb.StopTime, err error) {
-	if !trip.BlockID.Valid {
-		stopTimes, stopErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(*trip)
 
 	navResult, err := api.GtfsManager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
 		TripID:     trip.ID,
-		BlockID:    trip.BlockID,
+		BlockID:    effectiveBlockID,
 		ServiceIds: []string{trip.ServiceID},
 	})
 	if err != nil {
@@ -882,8 +932,10 @@ type scheduleDeviationFallback struct {
 // and applyBlockLocationToBean:
 //
 //   - Canceled trips are never predicted.
-//   - Without a resolved deviation there is nothing to apply: either no
-//     TripUpdate exists, or Java's blockNotActive guard discarded it.
+//   - A TripUpdate whose deviation exceeds one hour does not resolve a
+//     deviation, so the usable-deviation check leaves it unpredicted.
+//   - A fresh vehicle position with no TripUpdate is not an arrival
+//     record, so predicted stays false and both predicted times stay zero.
 //   - When the block's StopTimeUpdates yield deviation samples,
 //     getBestScheduleDeviation takes the last sample at or before the stop
 //     and refuses to propagate upstream, so a stop before every sample is
@@ -893,10 +945,10 @@ type scheduleDeviationFallback struct {
 //   - The deviation is applied less any scheduled slack the vehicle can
 //     absorb before reaching the stop.
 func (api *RestAPI) predictedTimesFromScheduleDeviation(ctx context.Context, in scheduleDeviationFallback) (predictedArrival, predictedDeparture time.Time, predicted bool) {
-	hasUsableDeviation := in.status != nil &&
-		in.extras != nil &&
-		in.status.Status != "CANCELED" &&
-		in.extras.deviationResolved
+	if in.status != nil && in.status.Status == "CANCELED" {
+		return time.Time{}, time.Time{}, false
+	}
+	hasUsableDeviation := in.status != nil && in.extras != nil && in.extras.deviationResolved
 	if !hasUsableDeviation {
 		return time.Time{}, time.Time{}, false
 	}
@@ -1110,9 +1162,7 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 		return 0, false
 	}
 
-	if !trip.BlockID.Valid {
-		return 0, false
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
 
 	// Map local-midnight/Start instants back to the intended service date on
 	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
@@ -1133,7 +1183,7 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 	// Use optimized query with ROW_NUMBER() window function
 	seq, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
 		TripID:     tripID,
-		BlockID:    trip.BlockID,
+		BlockID:    effectiveBlockID,
 		ServiceIds: activeServiceIDs,
 	})
 	if err != nil {
@@ -1491,13 +1541,11 @@ func (api *RestAPI) getFirstStopOfNextTripInBlock(ctx context.Context, currentTr
 			slog.String("error", err.Error()))
 		return nil
 	}
-	if !trip.BlockID.Valid {
-		return nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
 
 	// Use optimized query with LEAD() window function
 	stopTime, err := api.GtfsManager.GtfsDB.Queries.GetFirstStopOfNextTripInBlock(ctx, gtfsdb.GetFirstStopOfNextTripInBlockParams{
-		BlockID:    trip.BlockID,
+		BlockID:    effectiveBlockID,
 		ServiceIds: []string{trip.ServiceID},
 		TripID:     currentTripID,
 	})
@@ -1562,6 +1610,7 @@ func interpolateDistance(cumulativeDistances []float64, segmentLength float64, i
 
 // inferOrientationFromShape computes the OBA orientation (degrees, 0=East, 90=North)
 // for a vehicle at (lat, lon) by finding the closest shape segment and returning its heading.
+// The geometry loader skips consecutive duplicate points.
 // Returns -1 if the shape has fewer than 2 points.
 func inferOrientationFromShape(lat, lon float64, shape []gtfs.ShapePoint) float64 {
 	if len(shape) < 2 {

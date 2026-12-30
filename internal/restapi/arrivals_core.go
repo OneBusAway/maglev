@@ -65,9 +65,6 @@ func newArrivalsAccumulator() *arrivalsAccumulator {
 // stopArrivalsResult is what one stop contributed to a request.
 type stopArrivalsResult struct {
 	Arrivals []models.ArrivalAndDeparture
-
-	// Matched reports whether the stop was registered in the accumulator.
-	Matched bool
 }
 
 // activeStopTime pairs a stop_time row with the service date it was matched on,
@@ -76,6 +73,25 @@ type activeStopTime struct {
 	gtfsdb.GetStopTimesForStopInWindowRow
 	ServiceDate servicedate.Date
 	Location    *time.Location
+}
+
+// arrivalWindow is the scheduled window and the frequency window for one
+// request. Grouped so the choice between them is not four same-typed
+// durations in a row.
+type arrivalWindow struct {
+	before          time.Duration
+	after           time.Duration
+	frequencyBefore time.Duration
+	frequencyAfter  time.Duration
+}
+
+// forTrip returns the frequency window for a frequency trip and the
+// scheduled window otherwise.
+func (w arrivalWindow) forTrip(frequency bool) (before, after time.Duration) {
+	if frequency {
+		return w.frequencyBefore, w.frequencyAfter
+	}
+	return w.before, w.after
 }
 
 // arrivalsForStop computes the arrivals and departures for a single stop over
@@ -111,10 +127,16 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 
 		st := ast.GetStopTimesForStopInWindowRow
 
-		before, after := in.Before, in.After
-		if len(lookups.frequencies[st.TripID]) > 0 {
-			before, after = in.FrequencyBefore, in.FrequencyAfter
+		window := arrivalWindow{
+			before: in.Before, after: in.After,
+			frequencyBefore: in.FrequencyBefore, frequencyAfter: in.FrequencyAfter,
 		}
+		before, after := window.forTrip(len(lookups.frequencies[st.TripID]) > 0)
+		if !api.stopTimeInArrivalWindow(ctx, ast, ast.Location, in.QueryTime, before, after) {
+			continue
+		}
+
+		acc.stopIDs[in.StopCode] = true
 
 		route, trip, reportable := lookups.resolveRouteAndTrip(st, in.RouteTypes, reqLogger)
 		if !reportable {
@@ -133,19 +155,16 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		pending := api.arrivalInWindow(ctx, row, before, after, acc)
-		if pending == nil {
+		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		if arrival == nil {
 			continue
 		}
 
-		result.Matched = true
-		acc.stopIDs[in.StopCode] = true
 		rCopy := route
 		acc.routes[route.ID] = &rCopy
 		tCopy := trip
 		acc.trips[trip.ID] = &tCopy
-		arrival := &pending.arrival
-		extras := api.attachTripStatus(ctx, arrival, pending, acc)
+		extras := api.attachTripStatus(ctx, arrival, &statusPendingArrival{input: row, vehicle: vehicle}, acc)
 		api.applyTripStatusPrediction(ctx, arrival, arrival.TripStatus, extras, row, acc.deviationSamples)
 
 		result.Arrivals = append(result.Arrivals, *arrival)
@@ -163,12 +182,10 @@ type timezoneGroup struct {
 	agencies map[string]struct{}
 }
 
-// activeStopTimesForWindow collects the stop_times falling inside the request
-// window across yesterday, today and tomorrow, resolving each serving agency
-// in its own timezone so trips from agencies in other timezones are not dropped.
-//
-// Agencies are grouped by distinct timezone: a stop served by five agencies in
-// one timezone costs the same six service/window queries as a single agency.
+// activeStopTimesForWindow collects stop_times across the service days reached
+// by the candidate window, resolving each agency in its own timezone.
+// Agencies sharing a timezone share one scan, with one active-service lookup
+// and at most one stop-time query per scanned service day.
 func (api *RestAPI) activeStopTimesForWindow(ctx context.Context, in stopArrivalsInput) ([]activeStopTime, error) {
 	discovery, err := api.discoverStopAgencies(ctx, in)
 	if err != nil {
@@ -292,15 +309,47 @@ func groupAgenciesByTimezone(locations map[string]*time.Location) (map[string]*t
 	return groups, slices.Sorted(maps.Keys(groups))
 }
 
-// collectGroupWindow gathers the stop_times of yesterday, today and tomorrow for
-// one timezone group that fall inside the request window. A day-0 failure in any
-// group is returned so the request fails loud instead of emitting a 200
-// with the most important day's arrivals missing; window-spillover days are
-// best-effort and only log on error.
+// arrivalDayRange returns the first and last service day, as offsets from the
+// query's service day, that can have stop times inside the window. It starts one
+// day early because trips can run past midnight. GTFS days start at noon minus
+// twelve hours, so on a spring-forward date the next service day can start before
+// midnight.
+func arrivalDayRange(queryTime, windowStart, windowEnd time.Time, loc *time.Location) (int, int) {
+	queryDay := servicedate.Of(queryTime.In(loc))
+	minDay := serviceDayOffset(queryDay, servicedate.Of(windowStart.In(loc))) - 1
+	endDay := servicedate.Of(windowEnd.In(loc))
+	for next := endDay.AddDays(1); !next.Start(loc).After(windowEnd); next = endDay.AddDays(1) {
+		endDay = next
+	}
+	maxDay := serviceDayOffset(queryDay, endDay)
+	return minDay, maxDay
+}
+
+// serviceDayOffset returns the number of calendar days from reference to d.
+// It counts in UTC so DST changes do not matter.
+func serviceDayOffset(reference, d servicedate.Date) int {
+	ref := time.Date(reference.Year, reference.Month, reference.Day, 12, 0, 0, 0, time.UTC)
+	day := time.Date(d.Year, d.Month, d.Day, 12, 0, 0, 0, time.UTC)
+	return int(day.Sub(ref) / (24 * time.Hour))
+}
+
+// collectGroupWindow gathers the stop_times across the service days covering the
+// request window for one timezone group. A day-0 failure in any group is returned
+// so the request fails loud instead of emitting a 200 with the most important day's
+// arrivals missing; window-spillover days are best-effort and only log on error.
 func (api *RestAPI) collectGroupWindow(ctx context.Context, in stopArrivalsInput, routeAgencyMap map[string]string, group *timezoneGroup, isPrimaryGroup bool) ([]activeStopTime, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
+	windowStart, windowEnd := arrivalCandidateWindow(in.QueryTime,
+		max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
+	queryDate := servicedate.Of(in.QueryTime.In(group.location))
+
 	var groupRows []activeStopTime
-	for dayOffset := -1; dayOffset <= 1; dayOffset++ {
+	// A trip can run for days, so look back as far as the feed needs. Always
+	// include tomorrow, whose trips can run early into the window.
+	minDay, maxDay := arrivalDayRange(in.QueryTime, windowStart, windowEnd, group.location)
+	minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, []string{in.StopCode}))
+	maxDay = max(maxDay, 1)
+	for dayOffset := minDay; dayOffset <= maxDay; dayOffset++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -518,28 +567,38 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 		return result, err
 	}
 
-	return result, nil
+	return result, api.applyLocationArrivalPredictions(ctx, result.Arrivals, acc.deviationSamples)
 }
 
-// prepareArrivalPrediction resolves the block prediction before filtering or
-// ranking. Keep the prepared record for trip status on retained arrivals.
-func (api *RestAPI) prepareArrivalPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache) {
-	if pending.arrival.Predicted || len(api.GtfsManager.GetAllTripUpdates()) == 0 {
-		return
+// applyLocationArrivalPredictions resolves fallback times before sorting so
+// maxCount ranks the same arrival times that the response will publish.
+func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrivals []statusPendingArrival, samples deviationSampleCache) error {
+	if len(api.GtfsManager.GetAllTripUpdates()) == 0 {
+		return nil
 	}
-	// Without a vehicle, only the trip's own update can supply a deviation.
-	if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
-		return
+	for i := range arrivals {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pending := &arrivals[i]
+		if pending.arrival.Predicted {
+			continue
+		}
+		// Without a vehicle, only the trip's own update can supply a deviation.
+		if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
+			continue
+		}
+		prepared := api.prepareArrivalTripStatus(ctx, pending)
+		pending.prepared = prepared
+		if !prepared.extras.deviationResolved {
+			continue
+		}
+		if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
+			prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
+		}
+		api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
 	}
-	prepared := api.prepareArrivalTripStatus(ctx, pending)
-	pending.prepared = prepared
-	if !prepared.extras.deviationResolved {
-		return
-	}
-	if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {
-		prepared.extras.snapshot = api.statusBlockSnapshot(ctx, nil, prepared.input, prepared.extras.record, prepared.status.ScheduleDeviation)
-	}
-	api.applyTripStatusPrediction(ctx, &pending.arrival, prepared.status, &prepared.extras, pending.input, samples)
+	return nil
 }
 
 // finishArrivalTripStatus fills trip status on arrivals that survived maxCount.
@@ -636,13 +695,20 @@ func groupStopsByAgency(stops []gtfsdb.Stop, agencies *stopAgencyIndex, queryTim
 	return groups
 }
 
-// loadBatchedStopTimes collects the active stop_times for every group, keeping
-// first-seen group order, dayOffset -1..1 within a group, and query-row order
-// within a day.
+// loadBatchedStopTimes collects the active stop_times for every group across the
+// service days covering the request window, keeping first-seen group order and
+// query-row order within a day.
 func (api *RestAPI) loadBatchedStopTimes(ctx context.Context, in multiStopArrivalsInput, groups []agencyGroup, activeByDate map[string]map[string]bool) ([]batchedActiveStopTime, error) {
 	var allActive []batchedActiveStopTime
 	for _, group := range groups {
-		for dayOffset := -1; dayOffset <= 1; dayOffset++ {
+		windowStart, windowEnd := arrivalCandidateWindow(group.queryTime,
+			max(in.Before, in.FrequencyBefore), max(in.After, in.FrequencyAfter))
+		queryDate := servicedate.Of(group.queryTime.In(group.location))
+		// Same day range as collectGroupWindow.
+		minDay, maxDay := arrivalDayRange(group.queryTime, windowStart, windowEnd, group.location)
+		minDay = min(minDay, api.firstServiceDayOffset(ctx, queryDate, group.location, windowStart, group.stopIDs))
+		maxDay = max(maxDay, 1)
+		for dayOffset := minDay; dayOffset <= maxDay; dayOffset++ {
 			if err := api.appendBatchedStopTimesForDay(ctx, group, dayOffset, in, activeByDate, &allActive); err != nil {
 				return nil, err
 			}
@@ -715,7 +781,7 @@ func (api *RestAPI) appendBatchedStopTimesForDay(ctx context.Context, group agen
 
 // activeServicesForDate resolves the active service IDs for one service date,
 // memoizing them in activeByDate. A nil map (with nil error) means the caller
-// should skip the day: a ±1-day window-spillover failure is best-effort, while
+// should skip the day: a window-spillover day's failure is best-effort, while
 // a dayOffset==0 failure is fatal because the user's actual service date is
 // the most important day's arrivals.
 func (api *RestAPI) activeServicesForDate(ctx context.Context, serviceDateStr string, dayOffset int, activeByDate map[string]map[string]bool) (map[string]bool, error) {
@@ -761,9 +827,13 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			continue
 		}
 
-		before, after := in.Before, in.After
-		if len(lookups.frequencies[st.TripID]) > 0 {
-			before, after = in.FrequencyBefore, in.FrequencyAfter
+		window := arrivalWindow{
+			before: in.Before, after: in.After,
+			frequencyBefore: in.FrequencyBefore, frequencyAfter: in.FrequencyAfter,
+		}
+		before, after := window.forTrip(len(lookups.frequencies[st.TripID]) > 0)
+		if !api.stopTimeInArrivalWindow(ctx, b.activeStopTime, b.Location, b.QueryTime, before, after) {
+			continue
 		}
 
 		row := arrivalInput{
@@ -778,8 +848,8 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			stopPosition:     lookups.tripStops.stopPosition(st.TripID, st.StopSequence),
 			freqMap:          lookups.frequencies,
 		}
-		pending := api.arrivalInWindow(ctx, row, before, after, acc)
-		if pending == nil {
+		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		if arrival == nil {
 			continue
 		}
 
@@ -787,8 +857,11 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 		acc.routes[route.ID] = &rCopy
 		tCopy := trip
 		acc.trips[trip.ID] = &tCopy
-		api.prepareArrivalPrediction(ctx, pending, acc.deviationSamples)
-		arrivals = append(arrivals, *pending)
+		arrivals = append(arrivals, statusPendingArrival{
+			arrival: *arrival,
+			input:   row,
+			vehicle: vehicle,
+		})
 	}
 	return arrivals, nil
 }
@@ -797,10 +870,126 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 // Java's getArrivalsAndDeparturesForStopInTimeRange, it pads the requested
 // window by runningLate before and runningEarly after, so a late or early bus
 // whose scheduled time falls outside the window still becomes a candidate.
-// arrivalInWindow then applies the requested window to scheduled and
+// stopTimeInArrivalWindow then applies the requested window to scheduled and
 // predicted times.
 func arrivalCandidateWindow(queryTime time.Time, before, after time.Duration) (start, end time.Time) {
 	return queryTime.Add(-before - runningLate), queryTime.Add(after + runningEarly)
+}
+
+// yesterdayOffset is the service-day offset every arrivals window reads back
+// to, whatever the feed's trip lengths.
+const yesterdayOffset = -1
+
+// earliestServiceDayOffset returns the oldest service day, relative to the
+// query's service date, whose trips can still reach the stops inside the
+// window. It is never later than yesterday. A trip can stop days after its
+// service date (GTFS times past 48:00:00 on long-distance rail), so it steps
+// back while that day's start plus the stops' latest departure still reaches
+// windowStart, like Java's ServiceInterval-based service date lookup.
+func earliestServiceDayOffset(queryDate servicedate.Date, location *time.Location, windowStart time.Time, latestDeparture time.Duration) int {
+	offset := yesterdayOffset
+	for !queryDate.AddDays(offset - 1).Start(location).Add(latestDeparture).Before(windowStart) {
+		offset--
+	}
+	return offset
+}
+
+// firstServiceDayOffset returns earliestServiceDayOffset for the stops. It
+// first tries the feed's latest trip departure, cached at load: when even the
+// longest trip cannot reach the window from before yesterday, no trip at these
+// stops can either, so the per-stop query is skipped. Only feeds with trips
+// running more than a day past their service date, or whose bound is
+// unknown, pay for that query.
+func (api *RestAPI) firstServiceDayOffset(ctx context.Context, queryDate servicedate.Date, location *time.Location, windowStart time.Time, stopIDs []string) int {
+	feedLatest, feedLatestKnown := api.GtfsManager.LatestTripDeparture()
+	feedEndsByYesterday := feedLatestKnown &&
+		earliestServiceDayOffset(queryDate, location, windowStart, feedLatest) == yesterdayOffset
+	if feedEndsByYesterday {
+		return yesterdayOffset
+	}
+	return earliestServiceDayOffset(queryDate, location, windowStart, api.latestDepartureForStops(ctx, stopIDs))
+}
+
+// latestDepartureForStops returns the latest departure offset served at the
+// stops, reading them in batches under SQLite's bind limit. A failed lookup is
+// logged and returns zero, which keeps the yesterday-to-tomorrow window.
+func (api *RestAPI) latestDepartureForStops(ctx context.Context, stopIDs []string) time.Duration {
+	latestPerBatch, err := utils.QueryInBatches(ctx, stopIDs, func(ctx context.Context, batch []string) ([]int64, error) {
+		latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestDepartureForStops(ctx, batch)
+		return []int64{latest}, err
+	})
+	if err != nil {
+		logging.ForComponent(ctx, "http_server").Warn("failed to query latest departure for stops",
+			slog.Any("error", err))
+		return 0
+	}
+	var latest int64
+	for _, batchLatest := range latestPerBatch {
+		latest = max(latest, batchLatest)
+	}
+	return time.Duration(latest)
+}
+
+// stopTimeInArrivalWindow checks scheduled and available predicted times against
+// the trip's window before expensive trip-status and reference construction.
+// Bounds are inclusive, matching the candidate queries and Java's range check.
+func (api *RestAPI) stopTimeInArrivalWindow(ctx context.Context, ast activeStopTime, location *time.Location, queryTime time.Time, before, after time.Duration) bool {
+	start, end := queryTime.Add(-before), queryTime.Add(after)
+	inRange := func(t time.Time) bool {
+		return !t.IsZero() && !t.Before(start) && !t.After(end)
+	}
+	serviceStart := ast.ServiceDate.Start(location)
+	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
+	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
+	if inRange(arrival) || inRange(departure) {
+		return true
+	}
+	// Slack only shrinks a positive deviation, so an adjusted time stays
+	// between the scheduled time and the dwell-only prediction. The block
+	// snapshot is needed only when that span overlaps the window. The
+	// dwell-only call still carries the service date, so a predicted Time
+	// is measured from the offset base instead of a zero clock.
+	serviceMidnight := ast.ServiceDate.Midnight(location)
+	scheduled := scheduledTimes{arrival: arrival, departure: departure}
+	rawClock := predictionClock{queryTime: queryTime, serviceDate: serviceMidnight, dwellOnly: true}
+	rawArrival, rawDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence), scheduled, rawClock)
+	if !predicted || (!spanOverlapsWindow(arrival, rawArrival, start, end) && !spanOverlapsWindow(departure, rawDeparture, start, end)) {
+		return false
+	}
+	fullClock := predictionClock{queryTime: queryTime, serviceDate: serviceMidnight}
+	predictedArrival, predictedDeparture, predicted, _ := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence), scheduled, fullClock)
+	if !predicted || (!inRange(predictedArrival) && !inRange(predictedDeparture)) {
+		return false
+	}
+	// The row drops a discarded record and shows the scheduled time, which is
+	// already outside the window. Use that record, not this stop's own gap: a
+	// block 65 minutes late with a stop update 50 minutes late would otherwise
+	// stay, and the reverse would drop a row the record still predicts.
+	vehicle, err := api.vehicleForTrip(ctx, ast.TripID, serviceMidnight)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", ast.TripID),
+			"vehicle lookup failed for arrival window check", err)
+	}
+	_, _, _, discarded := api.statusRecordDeviation(ctx, tripStatusInput{
+		dbTripID:    ast.TripID,
+		vehicle:     vehicle,
+		serviceDate: serviceMidnight,
+		currentTime: queryTime,
+	}, api.blockShiftTripIDsSortedByStartTime(ctx, ast.TripID, serviceMidnight))
+	return !discarded
+}
+
+// spanOverlapsWindow reports whether the range from scheduled to predicted
+// intersects [start, end]. Both ends are inclusive.
+func spanOverlapsWindow(scheduled, predicted, start, end time.Time) bool {
+	if predicted.IsZero() {
+		return false
+	}
+	lo, hi := scheduled, predicted
+	if hi.Before(lo) {
+		lo, hi = hi, lo
+	}
+	return !hi.Before(start) && !lo.After(end)
 }
 
 // convertStopsInWindowRow adapts the multi-stop window row to the single-stop
@@ -986,9 +1175,14 @@ type arrivalInput struct {
 	freqMap          map[string][]gtfsdb.Frequency
 }
 
-// arrivalInWindow checks scheduled and direct predictions before looking up
-// the vehicle. Only trips missing both can need a block prediction to qualify.
-func (api *RestAPI) arrivalInWindow(ctx context.Context, in arrivalInput, before, after time.Duration, acc *arrivalsAccumulator) *statusPendingArrival {
+// buildScheduledArrival fills the schedule, prediction and vehicle fields an
+// arrival needs in order to be sorted and trimmed. Trip status stays empty, for
+// attachTripStatus to fill. The vehicle is returned so attachTripStatus does not
+// look it up again.
+//
+// A canceled trip's arrival is nil: Java hides it by default (hideCanceledTrips,
+// ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
+func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
 	st := in.stopTime
 	route := in.route
 	serviceStart := in.serviceDate.Start(in.location)
@@ -996,45 +1190,40 @@ func (api *RestAPI) arrivalInWindow(ctx context.Context, in arrivalInput, before
 	scheduledArrivalTime := serviceStart.Add(time.Duration(st.ArrivalTime))
 	scheduledDepartureTime := serviceStart.Add(time.Duration(st.DepartureTime))
 
-	// The raw feed stop_sequence, not in.stopPosition: GTFS-RT
-	// stop_time_update.stop_sequence refers to the feed's own numbering, so
-	// matching a prediction needs the unmodified value. The response's
-	// stopSequence field is a position within the trip instead — see
-	// tripStopIndex.stopPosition.
-	predictedArrivalTime, predictedDepartureTime, predicted := api.getPredictedTimes(
-		ctx,
-		st.TripID,
-		in.serviceDate.Midnight(in.location),
-		in.stopCode,
-		int64(st.StopSequence),
-		scheduledArrivalTime,
-		scheduledDepartureTime,
-	)
-
-	start, end := in.queryTime.Add(-before), in.queryTime.Add(after)
-	inRange := func(t time.Time) bool {
-		return !t.IsZero() && !t.Before(start) && !t.After(end)
-	}
-	needsBlockPrediction := !inRange(scheduledArrivalTime) && !inRange(scheduledDepartureTime) &&
-		!inRange(predictedArrivalTime) && !inRange(predictedDepartureTime)
-	if needsBlockPrediction && (predicted || nulls.StringOrEmpty(st.BlockID) == "" ||
-		len(api.GtfsManager.GetAllTripUpdates()) == 0 || len(api.GtfsManager.GetTripUpdatesForTrip(st.TripID)) > 0) {
-		return nil
-	}
-
 	// Get vehicle if available. The response's top-level `vehicleId`
 	// is the combined {agencyId}_{vehicleId} form per spec, matching
 	// tripStatus.vehicleId (set by BuildTripStatus below). Internal
 	// lookups (GetVehicleForTrip / GetVehicleByID) use the raw RT id
 	// unchanged; the combined form is an output-only concern.
-	vehicle := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
-	if needsBlockPrediction && vehicle == nil {
-		return nil
+	// One row's failed lookup leaves that row without a vehicle rather than
+	// failing the whole list, as tripStatusForArrival does for its status.
+	vehicle, err := api.vehicleForTrip(ctx, st.TripID, in.serviceDate.Midnight(in.location))
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", st.TripID),
+			"vehicle lookup failed for arrival", err)
 	}
 	if api.arrivalCanceled(ctx, st.TripID, vehicle, in.serviceDate.Midnight(in.location)) {
-		return nil
+		return nil, nil
 	}
 	vehicleID := api.combinedVehicleID(ctx, vehicle, route.AgencyID, st.TripID)
+
+	// The raw feed stop_sequence, not in.stopPosition: GTFS-RT
+	// stop_time_update.stop_sequence refers to the feed's own numbering, so
+	// matching a prediction needs the unmodified value. The response's
+	// stopSequence field is a position within the trip instead — see
+	// tripStopIndex.stopPosition.
+	predictedArrivalTime, predictedDepartureTime, predicted, skipped := api.getPredictedTimes(
+		ctx,
+		st.TripID,
+		in.stopCode,
+		int64(st.StopSequence),
+		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
+		predictionClock{queryTime: in.queryTime, serviceDate: in.serviceDate.Midnight(in.location)},
+	)
+
+	if skipped {
+		return nil, nil
+	}
 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 
@@ -1072,17 +1261,10 @@ func (api *RestAPI) arrivalInWindow(ctx context.Context, in arrivalInput, before
 
 	applyFrequency(arrival, in.freqMap[st.TripID], serviceStart, in.queryTime)
 
-	pending := &statusPendingArrival{arrival: *arrival, input: in, vehicle: vehicle}
-	if needsBlockPrediction {
-		api.prepareArrivalPrediction(ctx, pending, acc.deviationSamples)
-		if !inRange(pending.arrival.PredictedArrivalTime.Time) && !inRange(pending.arrival.PredictedDepartureTime.Time) {
-			return nil
-		}
-	}
-	return pending
+	return arrival, vehicle
 }
 
-// attachTripStatus fills the block-derived fields arrivalInWindow left
+// attachTripStatus fills the block-derived fields buildScheduledArrival left
 // empty. Trip-scoped situations come from BuildTripStatus; route+stop and
 // trip+stop alerts are merged on here for this arrival's stop.
 func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.ArrivalAndDeparture, pending *statusPendingArrival, acc *arrivalsAccumulator) *tripStatusExtras {
@@ -1113,6 +1295,12 @@ func (api *RestAPI) attachTripStatus(ctx context.Context, arrival *models.Arriva
 // from its trip status's schedule deviation when getPredictedTimes found no
 // per-stop prediction.
 func (api *RestAPI) applyTripStatusPrediction(ctx context.Context, arrival *models.ArrivalAndDeparture, tripStatus *models.TripStatus, statusExtras *tripStatusExtras, in arrivalInput, sampleCache deviationSampleCache) {
+	if statusExtras != nil && statusExtras.recordDiscarded {
+		arrival.Predicted = false
+		arrival.PredictedArrivalTime = models.ModelTime{}
+		arrival.PredictedDepartureTime = models.ModelTime{}
+		return
+	}
 	if arrival.Predicted {
 		return
 	}
@@ -1314,13 +1502,16 @@ func isRouteTypeAllowed(routeType int64, allowed []int) bool {
 	return false
 }
 
-// arrivalsReferencesInput describes how to namespace the entities gathered in an
-// arrivalsAccumulator. stopAgencies maps a bare stop ID to its owning agency;
-// stops missing from it fall back to fallbackAgencyID.
+// stopRouteSets holds agency-prefixed route IDs per stop.
+type stopRouteSets map[string]map[string]bool
+
+// arrivalsReferencesInput supplies agency IDs and optional route filters for the
+// entities gathered in an arrivalsAccumulator.
 type arrivalsReferencesInput struct {
 	fallbackAgencyID string
 	stopAgencies     map[string]string
 	primaryAgency    *gtfsdb.Agency
+	stopRouteIDs     stopRouteSets // keyed by serialized stop ID; an empty set means no routes qualify
 }
 
 // buildArrivalsReferences assembles the references block for a set of arrivals:
@@ -1372,6 +1563,7 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
+		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 }
@@ -1421,7 +1613,7 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			continue
 		}
 
-		combinedRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
+		staticRouteIDs := collectStopRoutes(routesByStop[stopID], acc)
 		stop := models.Stop{
 			Name:               nulls.StringOrEmpty(stopData.Name),
 			Lat:                stopData.Lat,
@@ -1429,12 +1621,13 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
 			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
 			LocationType:       int(stopData.LocationType.Int64),
+			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
 			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
-			RouteIDs:           combinedRouteIDs,
-			StaticRouteIDs:     combinedRouteIDs,
+			StaticRouteIDs:     staticRouteIDs,
 		}
 		for _, agencyID := range agencyIDs {
 			stop.ID = utils.FormCombinedID(agencyID, stopID)
+			stop.RouteIDs = filterStopRouteIDs(staticRouteIDs, in.stopRouteIDs, stop.ID)
 			stop.Parent = parentStationID(agencyID, stopData)
 			if stop.Parent != "" {
 				agenciesByReferenceID[stop.ID] = agencyID
@@ -1452,6 +1645,21 @@ func (api *RestAPI) appendStopReferences(ctx context.Context, references *models
 	collectStopRoutes(parentRoutes, acc)
 
 	return nil
+}
+
+func filterStopRouteIDs(staticRouteIDs []string, stopRouteIDs stopRouteSets, stopID string) []string {
+	eligibleRoutes, filtered := stopRouteIDs[stopID]
+	if !filtered {
+		return staticRouteIDs
+	}
+
+	routeIDs := make([]string, 0, len(eligibleRoutes))
+	for _, routeID := range staticRouteIDs {
+		if eligibleRoutes[routeID] {
+			routeIDs = append(routeIDs, routeID)
+		}
+	}
+	return routeIDs
 }
 
 // loadStopReferenceData batch-fetches the stops and their routes in one shot

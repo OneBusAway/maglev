@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -137,6 +139,93 @@ func TestDownloadFeedFileDoesNotForwardAuthHeaderAcrossOrigins(t *testing.T) {
 
 	assert.Equal(t, "Bearer "+secret, <-sourceHeader)
 	assert.Empty(t, <-targetHeader, "static feed credentials must not cross origins")
+}
+
+func TestDownloadFeedFileStaticHeaders(t *testing.T) {
+	tests := []struct {
+		name          string
+		authKey       string
+		authValue     string
+		staticHeaders map[string]string
+		wantHeaders   map[string]string
+	}{
+		{
+			name:          "headers map only authenticates download",
+			staticHeaders: map[string]string{"Authorization": "Bearer map-token", "X-Feed": "metro"},
+			wantHeaders:   map[string]string{"Authorization": "Bearer map-token", "X-Feed": "metro"},
+		},
+		{
+			name:          "merges non-conflicting legacy auth and headers map",
+			authKey:       "X-Api-Key",
+			authValue:     "legacy-secret",
+			staticHeaders: map[string]string{"X-Feed": "metro"},
+			wantHeaders:   map[string]string{"X-Api-Key": "legacy-secret", "X-Feed": "metro"},
+		},
+		{
+			name:          "headers map wins over legacy auth on key conflict",
+			authKey:       "authorization",
+			authValue:     "Bearer legacy-token",
+			staticHeaders: map[string]string{"Authorization": "Bearer map-token"},
+			wantHeaders:   map[string]string{"Authorization": "Bearer map-token"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotHeaders http.Header
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHeaders = r.Header.Clone()
+				_, _ = w.Write([]byte("static-feed-content"))
+			}))
+			defer server.Close()
+
+			config := Config{
+				GtfsURL:               server.URL + "/feed.zip",
+				GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+				StaticAuthHeaderKey:   tt.authKey,
+				StaticAuthHeaderValue: tt.authValue,
+				StaticHeaders:         tt.staticHeaders,
+			}
+
+			feed, err := downloadFeedFile(context.Background(), config)
+			require.NoError(t, err)
+			defer feed.close()
+
+			for key, want := range tt.wantHeaders {
+				assert.Equal(t, want, gotHeaders.Get(key))
+			}
+		})
+	}
+}
+
+func TestDownloadFeedFileDoesNotForwardStaticHeadersAcrossOrigins(t *testing.T) {
+	sourceHeader := make(chan string, 1)
+	targetHeader := make(chan string, 1)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHeader <- r.Header.Get("X-Feed-Token")
+		_, _ = w.Write([]byte("static-feed-content"))
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHeader <- r.Header.Get("X-Feed-Token")
+		http.Redirect(w, r, target.URL+"/feed.zip", http.StatusFound)
+	}))
+	defer source.Close()
+
+	config := Config{
+		GtfsURL:       source.URL + "/feed.zip",
+		GTFSDataPath:  filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticHeaders: map[string]string{"X-Feed-Token": "secret-map-token"},
+	}
+
+	feed, err := downloadFeedFile(context.Background(), config)
+	require.NoError(t, err)
+	defer feed.close()
+
+	assert.Equal(t, "secret-map-token", <-sourceHeader)
+	assert.Empty(t, <-targetHeader, "static feed headers must not cross origins")
 }
 
 func TestFeedHashIncludesGTFSTidy(t *testing.T) {
@@ -563,4 +652,26 @@ func TestFetchFeedFileLogRedactsSource(t *testing.T) {
 	require.Contains(t, output, `"msg":"reading_gtfs_data"`)
 	assert.Contains(t, output, server.URL+"/feed.zip?"+appconf.RedactedValue)
 	assert.NotContains(t, output, secret)
+}
+
+func TestRemoteStaticRefreshUsesConfiguredInterval(t *testing.T) {
+	raba, err := os.ReadFile(models.GetFixturePath(t, "raba.zip"))
+	require.NoError(t, err)
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write(raba)
+	}))
+	t.Cleanup(server.Close)
+
+	ctx := context.Background()
+	manager, err := InitGTFSManager(ctx, Config{
+		GtfsURL:               server.URL,
+		GTFSDataPath:          filepath.Join(t.TempDir(), "gtfs.db"),
+		StaticRefreshInterval: 50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, manager.Shutdown(ctx)) })
+	require.Eventually(t, func() bool { return downloads.Load() >= 2 }, 5*time.Second, 10*time.Millisecond,
+		"the background worker should fetch the remote feed again using the configured interval")
 }
