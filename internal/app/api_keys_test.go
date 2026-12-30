@@ -152,3 +152,28 @@ func TestRequestHasInvalidAPIKeyWithNoQueryParam(t *testing.T) {
 	result := app.RequestHasInvalidAPIKey(req)
 	assert.True(t, result, "Request without API key should be invalid")
 }
+
+func TestAPIKeyFromRequest(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		header string
+		want   string
+	}{
+		{name: "query parameter only", target: "/?key=from-query", want: "from-query"},
+		{name: "header only", target: "/", header: "from-header", want: "from-header"},
+		{name: "query parameter wins over header", target: "/?key=from-query", header: "from-header", want: "from-query"},
+		{name: "empty query parameter falls back to header", target: "/?key=", header: "from-header", want: "from-header"},
+		{name: "neither", target: "/", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tt.target, nil)
+			if tt.header != "" {
+				req.Header.Set("X-API-Key", tt.header)
+			}
+			assert.Equal(t, tt.want, APIKeyFromRequest(req))
+		})
+	}
+}
