@@ -200,11 +200,11 @@ func (api *RestAPI) resolveVehicleActiveTrip(ctx context.Context, tripID gtfs.Tr
 	}
 	serviceDay := servicedate.Of(tripID.StartDate)
 	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID.ID)
-	if err != nil || nulls.StringOrEmpty(nominalTrip.BlockID) == "" {
+	if err != nil {
 		return tripID.ID, serviceDay
 	}
 	offset := int64(referenceTime.Sub(serviceDay.Start(referenceTime.Location())))
-	if activeTripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, serviceDay, offset); ok {
+	if activeTripID, ok := api.activeTripInBlockAt(ctx, gtfsdb.EffectiveBlockID(nominalTrip), serviceDay, offset); ok {
 		return activeTripID, serviceDay
 	}
 	return tripID.ID, serviceDay

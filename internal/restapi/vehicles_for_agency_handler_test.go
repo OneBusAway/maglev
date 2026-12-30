@@ -1914,3 +1914,35 @@ func TestVehiclesForAgencyStartDateResolvesInterlinedTrip(t *testing.T) {
 	assert.Equal(t, 1, status.BlockTripSequence)
 	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli())
 }
+
+// TestVehiclesForAgencyStartDateBlocklessTripSharesBlockID checks that a
+// blockless trip reported with a start_date uses the block named after its own
+// ID (#1995), as it does without a start_date.
+func TestVehiclesForAgencyStartDateBlocklessTripSharesBlockID(t *testing.T) {
+	saturday := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2025, 6, 14, 1, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "start-date-blockless.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\ne,Early,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,e,E1,Early,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\nr,sat,b1,\nr,sat,second,b1\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,A,47.60,-122.33\ns2,B,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"b1,00:10:00,00:10:00,s1,1\nb1,00:50:00,00:50:00,s2,2\n" +
+			"second,01:00:00,01:00:00,s2,1\nsecond,01:40:00,01:40:00,s1,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("_test", "e", []gogtfs.Vehicle{{
+		ID:        &gogtfs.VehicleID{ID: "v1"},
+		Trip:      &gogtfs.Trip{ID: gogtfs.TripID{ID: "b1", RouteID: "r", HasStartDate: true, StartDate: saturday}},
+		Timestamp: &now,
+	}})
+
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("e"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	status := model.Data.List[0].TripStatus
+	require.NotNil(t, status)
+	assert.Equal(t, "e_second", status.ActiveTripID)
+	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli())
+}
