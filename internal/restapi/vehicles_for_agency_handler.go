@@ -12,11 +12,18 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
 // vehiclesForAgencyHandler returns real-time vehicle positions for all vehicles operated by a given agency.
 func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Request) {
+	reqLogger := logging.ForComponent(r.Context(), "http_server")
+	id, ok := api.extractAndValidateID(w, r)
+	if !ok {
+		return
+	}
+
 	includeReferences, fieldErrors := ShouldIncludeReferences(r, nil)
 
 	var ageInSeconds *int32
@@ -36,10 +43,16 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		api.validationErrorResponse(w, r, fieldErrors)
 		return
 	}
-	reqLogger := logging.ForComponent(r.Context(), "http_server")
-	id, ok := api.extractAndValidateID(w, r)
-	if !ok {
-		return
+
+	// Format errors do not need the agency timezone. Catch them before FindAgency so
+	// an unknown ID still returns a field error instead of 200 (empty list). Localized parse
+	// stays after the lookup, where loc is available.
+	if timeParam := r.URL.Query().Get("time"); timeParam != "" {
+		_, _, fieldErrors, ok := utils.ParseTimeParameterOrNow(timeParam, time.UTC, api.Clock)
+		if !ok {
+			api.validationErrorResponse(w, r, fieldErrors)
+			return
+		}
 	}
 
 	// Vehicles frequently share a block, and BuildTripStatus resolves the whole
@@ -75,9 +88,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		referenceTime = parsedTime
 	}
 
-	// Service date is midnight of the reference date in the agency timezone.
-	serviceDate := models.NewModelTime(utils.CalculateServiceDate(referenceTime))
-
 	vehiclesForAgency, err := api.GtfsManager.VehiclesForAgencyID(ctx, id)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
@@ -97,6 +107,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	vehiclesList := make([]models.VehicleStatus, 0, len(vehiclesForAgency))
+	tripCutoff := referenceTime.Add(-tripUpdateMaxAge)
 
 	// Collect unique route IDs and batch-fetch routes
 	routeIDSet := make(map[string]struct{})
@@ -128,10 +139,6 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	// references.stops, otherwise those IDs point at nothing.
 	var stopIDs []string
 
-	// serviceDate above is the response-shaped value; BuildTripStatus wants the
-	// underlying time.
-	serviceDateTime := utils.CalculateServiceDate(referenceTime)
-
 	// Populated lazily by frequencyForEntry, so trips shared by several vehicles
 	// are queried once per request rather than once per vehicle.
 	freqMap := make(map[string][]gtfsdb.Frequency)
@@ -147,9 +154,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		vid := vehicle.ID.ID
-		vehicleStatus := models.VehicleStatus{
-			VehicleID: vid,
-		}
+		vehicleStatus := models.NewVehicleStatus()
+		vehicleStatus.VehicleID = vid
 
 		// Update times default to 0 when no real update exists.
 		if vehicle.Timestamp != nil {
@@ -168,18 +174,37 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 		// Set status and phase based on current status
 		vehicleStatus.Status, vehicleStatus.Phase = GetVehicleStatusAndPhase(&vehicle)
+		if vehicle.Trip != nil && vehicle.OccupancyStatus != nil {
+			vehicleStatus.OccupancyStatus = vehicle.OccupancyStatus.String()
+		}
 
-		// Build trip status if trip is available
 		if vehicle.Trip != nil {
-			vehicleStatus.TripID = utils.FormCombinedID(id, vehicle.Trip.ID.ID)
+			// Resolve the executing trip and the service date for an overnight run.
+			activeTripID, serviceDay := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
+			loc := referenceTime.Location()
+			serviceDateTime := serviceDay.Midnight(loc)
+			// Where midnight is skipped, Go can move it into the previous day.
+			// Use an instant on the service day to match trip update start dates.
+			updateServiceDate := serviceDateTime
+			if servicedate.Of(updateServiceDate) != serviceDay {
+				updateServiceDate = time.Date(serviceDay.Year, serviceDay.Month, serviceDay.Day, 12, 0, 0, 0, loc)
+			}
+			if api.agencyVehicleTripExpired(ctx, &vehicle, updateServiceDate, tripCutoff) {
+				vehiclesList = append(vehiclesList, vehicleStatus)
+				continue
+			}
 
+			vehicleStatus.TripID = utils.FormCombinedID(id, vehicle.Trip.ID.ID)
 			tripStatus := models.NewTripStatus()
-			// Resolve the executing trip; may differ from the nominal trip when interlining.
-			activeTripID := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
 			// so it reflects the position of the trip actually being executed.
-			if seq, ok := api.blockTripSequence(ctx, activeTripID, referenceTime); ok {
+			// Pass the calendar service date (local midnight), not referenceTime:
+			// blockTripSequence uses servicedate.FromInstant, and on DST days that
+			// skip 00:00 the day's Start instant equals 23:00 of the previous
+			// calendar day — FromInstant would then look up the next day's
+			// services and miss a still-active previous-day trip.
+			if seq, ok := api.blockTripSequence(ctx, activeTripID, serviceDateTime); ok {
 				tripStatus.BlockTripSequence = seq
 			} else {
 				tripStatus.BlockTripSequence = -1
@@ -213,16 +238,9 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				tripStatus.LastLocationUpdateTime = ts
 			}
 
-			tripStatus.ServiceDate = serviceDate
+			tripStatus.ServiceDate = models.NewModelTime(serviceDateTime)
 
-			// Propagate occupancy status from GTFS-RT to both TripStatus and VehicleStatus.
-			// There is no source for occupancyCapacity or occupancyCount anywhere in maglev — not in the SQLite DB,
-			// not in GTFS-RT. Those fields will remain omitted.
-			if vehicle.OccupancyStatus != nil {
-				occupancy := vehicle.OccupancyStatus.String()
-				tripStatus.OccupancyStatus = occupancy
-				vehicleStatus.OccupancyStatus = occupancy
-			}
+			tripStatus.OccupancyStatus = vehicleStatus.OccupancyStatus
 
 			vehicleStatus.TripStatus = tripStatus
 
@@ -269,18 +287,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 				routeByID,
 			))
 
-			// The vehicle's nominal trip, not activeTripID. BuildVehicleStatus
-			// replaces the status's ActiveTripID with vehicle.Trip.ID.ID for a
-			// vehicle it considers fresh (vehicles_helper.go), and BuildTripStatus
-			// then reads that back as its dbTripID, so passing activeTripID here
-			// would only take effect for stale vehicles and the same vehicle would
-			// report different stops either side of the staleness window. The
-			// vehicle's StopID and CurrentStopSequence refer to the nominal trip
-			// anyway, so these fields agree with the real-time data they come from.
-			//
-			// activeTripId can therefore name a different trip from the one these
-			// fields describe. Making the two agree means changing what
-			// BuildVehicleStatus does to ActiveTripID, which is beyond this change.
+			// The vehicle's StopID and CurrentStopSequence refer to its nominal
+			// trip, even if activeTripId is an interlined trip.
 			api.fillTripStatusFromSharedBuilder(ctx, tripStatus, id, vehicle.Trip.ID.ID, &vehicle,
 				serviceDateTime, referenceTime, freqMap)
 
@@ -347,9 +355,25 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	api.sendResponse(w, r, response)
 }
 
+// agencyVehicleTripExpired applies the trip visibility window without
+// removing the vehicle record. An undated report retains its existing trip.
+func (api *RestAPI) agencyVehicleTripExpired(ctx context.Context, vehicle *gtfs.Vehicle, serviceDate, cutoff time.Time) bool {
+	lastUpdate := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
+	if !lastUpdate.IsZero() && !lastUpdate.Before(cutoff) {
+		return false
+	}
+	for _, update := range api.vehicleBlockTripUpdates(ctx, vehicle, serviceDate) {
+		if ts := update.tu.Timestamp; ts != nil && ts.After(lastUpdate) && tripUpdateOnServiceDate(update.tu, serviceDate) {
+			lastUpdate = *ts
+		}
+	}
+	return !lastUpdate.IsZero() && lastUpdate.Before(cutoff)
+}
+
 // fillTripStatusFromSharedBuilder populates the tripStatus fields this handler
 // does not compute itself: the stop-relative fields, the distance fields,
-// scheduleDeviation and predicted. Every other real-time endpoint gets them from
+// scheduleDeviation, predicted and lastKnownLocation, plus orientation when the
+// vehicle has no bearing. Every other real-time endpoint gets them from
 // BuildTripStatus; this one carried a reduced copy of the logic and left them at
 // their zero values (#1195).
 //
@@ -390,6 +414,16 @@ func (api *RestAPI) fillTripStatusFromSharedBuilder(
 	status.DistanceAlongTrip = built.DistanceAlongTrip
 	// SetPredicted keeps Scheduled as its inverse.
 	status.SetPredicted(built.Predicted)
+
+	// The builder only sets LastKnownLocation from a live position, so a stale
+	// vehicle keeps its old output. Without a bearing, the handler has no
+	// orientation of its own and the builder's is inferred from the shape (#2483).
+	if built.LastKnownLocation != nil {
+		status.LastKnownLocation = built.LastKnownLocation
+		if vehicle.Position == nil || vehicle.Position.Bearing == nil {
+			status.Orientation = built.Orientation
+		}
+	}
 }
 
 // addRouteReference inserts a route reference keyed by its combined agencyID_routeID.

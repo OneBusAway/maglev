@@ -10,7 +10,7 @@ import (
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
-	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -146,53 +146,64 @@ func (api *RestAPI) BuildVehicleStatus(
 	status.Status, status.Phase = GetVehicleStatusAndPhase(vehicle)
 
 	if vehicle.Trip != nil && vehicle.Trip.ID.ID != "" {
-		status.ActiveTripID = utils.FormCombinedID(agencyID, vehicle.Trip.ID.ID)
+		activeAgency := agencyID
+		if vehicle.Trip.ID.ID != tripID {
+			activeAgency = api.activeTripAgencyID(ctx, vehicle.Trip.ID.ID, agencyID)
+		}
+		status.ActiveTripID = utils.FormCombinedID(activeAgency, vehicle.Trip.ID.ID)
 	} else {
 		status.ActiveTripID = utils.FormCombinedID(agencyID, tripID)
 	}
 }
 
-// wallClockSinceMidnightNs returns nanoseconds from local midnight to t using its
-// wall-clock fields, so the value is unaffected by DST offset changes.
-func wallClockSinceMidnightNs(t time.Time) int64 {
-	d := time.Duration(t.Hour())*time.Hour +
-		time.Duration(t.Minute())*time.Minute +
-		time.Duration(t.Second())*time.Second +
-		time.Duration(t.Nanosecond())
-	return int64(d)
-}
-
 // resolveActiveTripID returns the trip actually being executed at referenceTime
-// within nominalTripID's block (interlining, spec Extension 5b). It falls back to
-// nominalTripID when there is no block or no better match.
-func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) string {
+// within nominalTripID's block (interlining, spec Extension 5b), and the service
+// calendar date it runs on. That date is the previous day's when the
+// match is a trip from the previous service day running past 24:00. A blockless
+// trip uses the block named after its own ID. When no block trip's window
+// contains referenceTime, it falls back to nominalTripID on the date trip-details
+// reports for it, which also allows for a trip running late.
+func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) (string, servicedate.Date) {
+	serviceDay := servicedate.Of(referenceTime)
 	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, nominalTripID)
-	if err != nil || nulls.StringOrEmpty(nominalTrip.BlockID) == "" {
-		return nominalTripID
+	if err != nil {
+		return nominalTripID, serviceDay
 	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(nominalTrip)
 
-	// Wall-clock time since midnight, matching GTFS times which are wall-clock
-	// durations (not elapsed physical time, which shifts by an hour across DST).
-	sinceMidnightNs := wallClockSinceMidnightNs(referenceTime)
+	loc := referenceTime.Location()
 
 	// Check the current service day, then the previous day for trips whose windows
-	// run past 24:00 (GTFS allows e.g. 25:30:00). A trip belonging to the previous
-	// service day is matched against referenceTime offset by +24h.
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, referenceTime, sinceMidnightNs); ok {
-		return tripID
+	// run past 24:00 (GTFS allows e.g. 25:30:00). Each day's offset is measured from
+	// its own Start, because two Starts are 23h or 25h apart when the clocks change.
+	if tripID, ok := api.activeTripInBlockAt(ctx, effectiveBlockID, serviceDay, int64(referenceTime.Sub(serviceDay.Start(loc)))); ok {
+		return tripID, serviceDay
 	}
-	prevDay := referenceTime.AddDate(0, 0, -1)
-	if tripID, ok := api.activeTripInBlockAt(ctx, nominalTrip.BlockID, prevDay, sinceMidnightNs+int64(24*time.Hour)); ok {
-		return tripID
+	// Step back by calendar date: subtracting a day from referenceTime can land in
+	// a skipped midnight hour, which Go moves to the day before.
+	prevDay := serviceDay.AddDays(-1)
+	if tripID, ok := api.activeTripInBlockAt(ctx, effectiveBlockID, prevDay, int64(referenceTime.Sub(prevDay.Start(loc)))); ok {
+		return tripID, prevDay
 	}
 
-	return nominalTripID
+	return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
+}
+
+// nominalTripServiceDate returns the calendar date of the
+// instance of trip running at referenceTime, or referenceTime's date when the
+// calendar can't be read.
+func (api *RestAPI) nominalTripServiceDate(ctx context.Context, trip gtfsdb.Trip, referenceTime time.Time) servicedate.Date {
+	date, err := api.runningServiceDateForTrip(ctx, trip, referenceTime, referenceTime.Location())
+	if err != nil {
+		return servicedate.Of(referenceTime)
+	}
+	return date
 }
 
 // activeTripInBlockAt returns the block trip whose scheduled window contains
-// sinceMidnightNs on serviceDay's active services, if any.
-func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay time.Time, sinceMidnightNs int64) (string, bool) {
-	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.Format("20060102"))
+// offsetNs on serviceDay's active services, if any.
+func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullString, serviceDay servicedate.Date, offsetNs int64) (string, bool) {
+	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 	if err != nil || len(serviceIDs) == 0 {
 		return "", false
 	}
@@ -209,7 +220,7 @@ func (api *RestAPI) activeTripInBlockAt(ctx context.Context, blockID sql.NullStr
 		if !bt.EarliestTime.Valid || !bt.LatestTime.Valid {
 			continue
 		}
-		if sinceMidnightNs >= bt.EarliestTime.Int64 && sinceMidnightNs <= bt.LatestTime.Int64 {
+		if offsetNs >= bt.EarliestTime.Int64 && offsetNs <= bt.LatestTime.Int64 {
 			return bt.ID, true
 		}
 	}
@@ -318,7 +329,7 @@ func (api *RestAPI) vehicleSituationRefs(ctx context.Context, active, nominal tr
 			return api.situationRefsForTrip(ctx, ref.tripID)
 		}
 
-		return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(ref.tripID, ref.routeID, route.AgencyID), route.AgencyID)
+		return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(ref.tripID, ref.routeID, route.AgencyID), api.GtfsManager.FirstStaticAgencyID())
 	}
 
 	refs := refsFor(active)

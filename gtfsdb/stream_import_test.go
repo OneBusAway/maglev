@@ -343,3 +343,310 @@ func TestStreamedImportClearsMissingParentStation(t *testing.T) {
 	assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
 		`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
 }
+
+// TestStreamedImportClearsCoordinatelessParentStation checks that a stop whose
+// parent_station lacks coordinates (and is therefore omitted from stops) has
+// its parent_station cleared instead of failing foreign key validation on commit.
+func TestStreamedImportClearsCoordinatelessParentStation(t *testing.T) {
+	feed := smallFeed(t, map[string]string{
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+			"station1,Station One,,,1,\n" +
+			"st1,One,47.6,-122.3,0,station1\n" +
+			"st2,Two,47.7,-122.4,0,\n",
+		"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,st1,1\n" +
+			"t1,08:10:00,08:10:00,st2,2\n",
+	})
+	data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+	require.NoError(t, err)
+
+	client := newTestClient(t)
+	_, err = client.StoreGtfsData(t.Context(), data)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+	stop, err := client.Queries.GetStop(t.Context(), "st1")
+	require.NoError(t, err)
+	assert.False(t, stop.ParentStation.Valid)
+}
+
+// TestStreamedImportSkipsStopTimesForCoordinatelessStops checks that stop_times
+// referencing stops without coordinates are skipped (preventing FK failures)
+// and trips left with fewer than two valid stop times are omitted.
+func TestStreamedImportSkipsStopTimesForCoordinatelessStops(t *testing.T) {
+	t.Run("drops coordinateless stop time from trip with enough valid stops", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"node1,Node One,,,3\n" +
+				"st2,Two,47.7,-122.4,0\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,node1,2\n" +
+				"t1,08:10:00,08:10:00,st2,3\n",
+		})
+		data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+		require.NoError(t, err)
+
+		client := newTestClient(t)
+		_, err = client.StoreGtfsData(t.Context(), data)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+	})
+
+	t.Run("skips trip left with fewer than two valid stop times", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"node1,Node One,,,3\n" +
+				"st2,Two,47.7,-122.4,0\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\nr,s,short\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:10:00,08:10:00,st2,2\n" +
+				"short,09:00:00,09:00:00,st1,1\n" +
+				"short,09:05:00,09:05:00,node1,2\n",
+		})
+		data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+		require.NoError(t, err)
+
+		client := newTestClient(t)
+		_, err = client.StoreGtfsData(t.Context(), data)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+	})
+
+	t.Run("fails validation when all trips lack two coordinateless-free stop times", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"node1,Node One,,,3\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,node1,2\n",
+		})
+		_, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+		require.ErrorContains(t, err, "every trip was filtered out")
+	})
+}
+
+func TestNormalizeMissingAgencyIDs(t *testing.T) {
+	agencies := []gtfs.Agency{
+		{Id: "", Name: "Empty Cell Transit"},
+		{Id: "Named Transit_id", Name: "Named Transit"},
+		{Id: "keep-me", Name: "Explicit Transit"},
+	}
+	normalizeMissingAgencyIDs(agencies, false)
+	assert.Equal(t, "Empty Cell Transit", agencies[0].Id)
+	assert.Equal(t, "Named Transit", agencies[1].Id)
+	assert.Equal(t, "keep-me", agencies[2].Id)
+}
+
+func TestNormalizeMissingAgencyIDs_SkipsCollisionWithExplicitID(t *testing.T) {
+	// Pathological multi-agency feed: one agency is explicitly "Metro", another
+	// looks synthesized as Metro_id. Rewriting the second would INSERT OR
+	// REPLACE over the first.
+	agencies := []gtfs.Agency{
+		{Id: "Metro", Name: "Other"},
+		{Id: "Metro_id", Name: "Metro"},
+	}
+	normalizeMissingAgencyIDs(agencies, false)
+	assert.Equal(t, "Metro", agencies[0].Id)
+	assert.Equal(t, "Metro_id", agencies[1].Id, "must not overwrite the explicit Metro agency")
+}
+
+// TestParseGtfsStream_MissingAgencyIDUsesAgencyName covers #1607: go-gtfs
+// synthesizes "<name>_id" when the agency_id column is omitted, and leaves Id
+// empty when the cell is blank. Either form breaks Maglev's agency_code split.
+func TestParseGtfsStream_MissingAgencyIDUsesAgencyName(t *testing.T) {
+	const agencyName = "Redding Area Bus Authority"
+	baseFiles := map[string]string{
+		"calendar.txt": smallFeedCalendar,
+		"stops.txt":    "stop_id,stop_name,stop_lat,stop_lon\nst1,One,47.6,-122.3\nst2,Two,47.7,-122.4\n",
+		"trips.txt":    "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,st1,1\n" +
+			"t1,08:10:00,08:10:00,st2,2\n",
+	}
+
+	for _, tc := range []struct {
+		name       string
+		agencyTxt  string
+		routesTxt  string
+		wantAgency string
+	}{
+		{
+			name:       "agency_id column missing",
+			agencyTxt:  "agency_name,agency_url,agency_timezone\n" + agencyName + ",http://example.com,America/Los_Angeles\n",
+			routesTxt:  "route_id,route_type\nr,3\n",
+			wantAgency: agencyName,
+		},
+		{
+			name:       "agency_id cell empty",
+			agencyTxt:  "agency_id,agency_name,agency_url,agency_timezone\n," + agencyName + ",http://example.com,America/Los_Angeles\n",
+			routesTxt:  "route_id,route_type\nr,3\n",
+			wantAgency: agencyName,
+		},
+		{
+			name:       "explicit agency_id unchanged",
+			agencyTxt:  "agency_id,agency_name,agency_url,agency_timezone\n25," + agencyName + ",http://example.com,America/Los_Angeles\n",
+			routesTxt:  "route_id,agency_id,route_type\nr,25,3\n",
+			wantAgency: "25",
+		},
+		{
+			name:       "explicit agency_id matches synthesized form",
+			agencyTxt:  "\uFEFF agency_id ,agency_name,agency_url,agency_timezone\n" + agencyName + "_id," + agencyName + ",http://example.com,America/Los_Angeles\n",
+			routesTxt:  "route_id,agency_id,route_type\nr," + agencyName + "_id,3\n",
+			wantAgency: agencyName + "_id",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := maps.Clone(baseFiles)
+			files["agency.txt"] = tc.agencyTxt
+			files["routes.txt"] = tc.routesTxt
+			feed := zipFiles(t, files)
+
+			data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: smallFeedHash, Source: "source"})
+			require.NoError(t, err)
+			require.Len(t, data.Static.Agencies, 1)
+			assert.Equal(t, tc.wantAgency, data.Static.Agencies[0].Id)
+			require.NotNil(t, data.Static.Routes[0].Agency)
+			assert.Equal(t, tc.wantAgency, data.Static.Routes[0].Agency.Id)
+
+			client := newTestClient(t)
+			_, err = client.StoreGtfsData(t.Context(), data)
+			require.NoError(t, err)
+			assert.Equal(t, []string{tc.wantAgency}, queryStrings(t, client, `SELECT id FROM agencies`))
+			assert.Equal(t, []string{tc.wantAgency}, queryStrings(t, client, `SELECT agency_id FROM routes WHERE id = 'r'`))
+		})
+	}
+}
+
+// TestStreamedImportSkipsStopsWithNonFiniteCoordinates checks that stops with
+// NaN or Inf coordinates are omitted from stops, parent_station references to
+// them are cleared, and stop_times referencing them are skipped without
+// failing import.
+func TestStreamedImportSkipsStopsWithNonFiniteCoordinates(t *testing.T) {
+	t.Run("unused NaN and Inf stops and parent_station references", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+				"nan_lat,NaN Lat,NaN,-122.3,1,\n" +
+				"nan_lon,NaN Lon,47.6,NaN,1,\n" +
+				"inf_lat,Inf Lat,Inf,-122.3,1,\n" +
+				"neg_inf_lon,Neg Inf Lon,47.6,-Inf,1,\n" +
+				"st1,One,47.6,-122.3,0,nan_lat\n" +
+				"st2,Two,47.7,-122.4,0,inf_lat\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:10:00,08:10:00,st2,2\n",
+		})
+
+		data, err := ParseGtfsData(feed, "source")
+		require.NoError(t, err)
+		client := newTestClient(t)
+		_, err = client.StoreGtfsData(t.Context(), data)
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+		for _, id := range []string{"st1", "st2"} {
+			stop, err := client.Queries.GetStop(t.Context(), id)
+			require.NoError(t, err)
+			assert.False(t, stop.ParentStation.Valid)
+		}
+	})
+
+	t.Run("drops stop_times referencing NaN and Inf stops and skips short trips", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" +
+				"st1,One,47.6,-122.3,0\n" +
+				"nan_stop,NaN Stop,NaN,-122.3,0\n" +
+				"inf_stop,Inf Stop,47.6,+Inf,0\n" +
+				"st2,Two,47.7,-122.4,0\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\nr,s,short\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,nan_stop,2\n" +
+				"t1,08:10:00,08:10:00,st2,3\n" +
+				"short,09:00:00,09:00:00,st1,1\n" +
+				"short,09:05:00,09:05:00,inf_stop,2\n",
+		})
+
+		client := importStreamedFeed(t, feed)
+
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+	})
+
+	t.Run("skips out-of-range and swapped stop coordinates", func(t *testing.T) {
+		feed := smallFeed(t, map[string]string{
+			"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+				"bad_lat,Bad Lat,95.0,-122.3,1,\n" +
+				"bad_lon,Bad Lon,47.6,185.0,1,\n" +
+				"swapped,Swapped,-122.3,47.6,0,\n" +
+				"st1,One,47.6,-122.3,0,swapped\n" +
+				"st2,Two,47.7,-122.4,0,bad_lat\n",
+			"trips.txt": "route_id,service_id,trip_id\nr,s,t1\nr,s,short\n",
+			"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t1,08:00:00,08:00:00,st1,1\n" +
+				"t1,08:05:00,08:05:00,swapped,2\n" +
+				"t1,08:10:00,08:10:00,st2,3\n" +
+				"short,09:00:00,09:00:00,st1,1\n" +
+				"short,09:05:00,09:05:00,bad_lon,2\n",
+		})
+
+		client := importStreamedFeed(t, feed)
+
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client, `SELECT id FROM stops ORDER BY id`))
+		assert.Equal(t, []string{"t1"}, queryStrings(t, client, `SELECT id FROM trips ORDER BY id`))
+		assert.Equal(t, []string{"st1", "st2"}, queryStrings(t, client,
+			`SELECT stop_id FROM stop_times WHERE trip_id = 't1' ORDER BY stop_sequence`))
+		for _, id := range []string{"st1", "st2"} {
+			stop, err := client.Queries.GetStop(t.Context(), id)
+			require.NoError(t, err)
+			assert.False(t, stop.ParentStation.Valid)
+		}
+	})
+}
+
+func TestAgencyIDUpgradeReimportsAnUnchangedFeed(t *testing.T) {
+	const agencyID = "Metro_id"
+	feed := smallFeed(t, map[string]string{
+		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\nMetro_id,Metro,https://example.com,UTC\n",
+		"routes.txt":     "route_id,agency_id,route_type\nr,Metro_id,3\n",
+		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nst1,One,47.6,-122.3\nst2,Two,47.7,-122.4\n",
+		"trips.txt":      "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,08:00:00,08:00:00,st1,1\nt1,08:10:00,08:10:00,st2,2\n",
+	})
+	ctx := t.Context()
+	client := newTestClient(t)
+	data, err := ParseGtfsData(feed, "agency-upgrade")
+	require.NoError(t, err)
+	// Emulate a version 5 import of the same bytes with the rewritten ID.
+	data.Static.Agencies[0].Id = "Metro"
+	_, err = client.StoreGtfsData(ctx, data)
+	require.NoError(t, err)
+	_, err = client.DB.ExecContext(ctx, "PRAGMA user_version = 5")
+	require.NoError(t, err)
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
+
+	data, err = ParseGtfsData(feed, "agency-upgrade")
+	require.NoError(t, err)
+	changed, err := client.StoreGtfsData(ctx, data)
+	require.NoError(t, err)
+	require.True(t, changed)
+	route, err := client.Queries.GetRoute(ctx, "r")
+	require.NoError(t, err)
+	assert.Equal(t, agencyID, route.AgencyID)
+}

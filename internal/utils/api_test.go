@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"database/sql"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/servicedate"
 )
 
 // TestCalculateSecondsSinceServiceDate verifies that the function returns wall-clock
@@ -73,6 +76,44 @@ func TestCalculateSecondsSinceServiceDate(t *testing.T) {
 		serviceDate := time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC)
 		currentTime := time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC)
 		assert.Equal(t, int64(43200), CalculateSecondsSinceServiceDate(currentTime, serviceDate))
+	})
+
+	t.Run("DST spring forward with servicedate.Start and Midnight (America/Los_Angeles)", func(t *testing.T) {
+		spring := servicedate.New(2025, time.March, 9)
+		currentTime := time.Date(2025, time.March, 9, 8, 0, 0, 0, la)
+
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, spring.Start(la)))
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, spring.Midnight(la)))
+	})
+
+	t.Run("DST fall back with servicedate.Start and Midnight (America/Los_Angeles)", func(t *testing.T) {
+		fallBack := servicedate.New(2024, time.November, 3)
+		currentTime := time.Date(2024, time.November, 3, 8, 0, 0, 0, la)
+
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, fallBack.Start(la)))
+		assert.Equal(t, int64(28800), CalculateSecondsSinceServiceDate(currentTime, fallBack.Midnight(la)))
+
+		first130 := time.Date(2024, time.November, 3, 1, 30, 0, 0, la)
+		second130 := time.Date(2024, time.November, 3, 2, 0, 0, 0, la).Add(-30 * time.Minute)
+		assert.Equal(t, int64(5400), CalculateSecondsSinceServiceDate(first130, fallBack.Start(la)))
+		assert.Equal(t, int64(5400), CalculateSecondsSinceServiceDate(second130, fallBack.Start(la)))
+	})
+
+	t.Run("DST midnight spring forward (America/Santiago)", func(t *testing.T) {
+		santiago, err := time.LoadLocation("America/Santiago")
+		require.NoError(t, err)
+
+		spring := servicedate.New(2026, time.September, 6)
+		currentTime := time.Date(2026, time.September, 6, 10, 0, 0, 0, santiago)
+
+		assert.Equal(t, int64(36000), CalculateSecondsSinceServiceDate(currentTime, spring.Midnight(santiago)))
+		assert.Equal(t, int64(36000), CalculateSecondsSinceServiceDate(currentTime, spring.Start(santiago)))
+
+		// At 23:00 on the previous evening (which equals spring.Start), a trip running on
+		// the previous service date must still measure 23:00 (82800s), not 47:00.
+		prevDay := servicedate.New(2026, time.September, 5)
+		elevenPM := time.Date(2026, time.September, 5, 23, 0, 0, 0, santiago)
+		assert.Equal(t, int64(82800), CalculateSecondsSinceServiceDate(elevenPM, prevDay.Start(santiago)))
 	})
 }
 
@@ -349,6 +390,25 @@ func TestMapWheelchairBoarding(t *testing.T) {
 	}
 }
 
+func TestMapTripWheelchairAccessible(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    sql.NullInt64
+		expected string
+	}{
+		{name: "Null", input: sql.NullInt64{}, expected: ""},
+		{name: "Zero", input: sql.NullInt64{Int64: 0, Valid: true}, expected: ""},
+		{name: "Accessible", input: sql.NullInt64{Int64: 1, Valid: true}, expected: models.Accessible},
+		{name: "Not accessible", input: sql.NullInt64{Int64: 2, Valid: true}, expected: models.NotAccessible},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, MapTripWheelchairAccessible(tt.input))
+		})
+	}
+}
+
 func TestParseFloatParam(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -494,6 +554,219 @@ func TestParseFloatParam(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseInt64Param(t *testing.T) {
+	int64Ptr := func(v int64) *int64 { return &v }
+
+	tests := []struct {
+		name            string
+		params          url.Values
+		key             string
+		initialErrors   map[string][]string
+		expectedValue   *int64
+		expectError     bool
+		expectedMessage string
+	}{
+		{
+			name: "Valid positive int64",
+			params: url.Values{
+				"serviceDate": []string{"1291536000000"},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(1291536000000),
+			expectError:   false,
+		},
+		{
+			name: "Valid zero",
+			params: url.Values{
+				"serviceDate": []string{"0"},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(0),
+			expectError:   false,
+		},
+		{
+			name: "Valid negative int64",
+			params: url.Values{
+				"serviceDate": []string{"-1"},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(-1),
+			expectError:   false,
+		},
+		{
+			name: "Valid max int64 boundary",
+			params: url.Values{
+				"serviceDate": []string{fmt.Sprintf("%d", math.MaxInt64)},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(math.MaxInt64),
+			expectError:   false,
+		},
+		{
+			name: "Valid min int64 boundary",
+			params: url.Values{
+				"serviceDate": []string{fmt.Sprintf("%d", math.MinInt64)},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(math.MinInt64),
+			expectError:   false,
+		},
+		{
+			name: "Overflow max int64 by 1",
+			params: url.Values{
+				"serviceDate": []string{"9223372036854775808"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Underflow min int64 by 1",
+			params: url.Values{
+				"serviceDate": []string{"-9223372036854775809"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Huge overflow",
+			params: url.Values{
+				"serviceDate": []string{"999999999999999999999999999999999999"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Non-numeric string",
+			params: url.Values{
+				"serviceDate": []string{"not_a_number"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Float string rejected",
+			params: url.Values{
+				"serviceDate": []string{"12.34"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Whitespace padded string rejected",
+			params: url.Values{
+				"serviceDate": []string{" 60 "},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Whitespace only string rejected",
+			params: url.Values{
+				"serviceDate": []string{"   "},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name:          "Missing parameter returns nil without error",
+			params:        url.Values{},
+			key:           "serviceDate",
+			expectedValue: nil,
+			expectError:   false,
+		},
+		{
+			name: "Empty string returns nil without error",
+			params: url.Values{
+				"serviceDate": []string{""},
+			},
+			key:           "serviceDate",
+			expectedValue: nil,
+			expectError:   false,
+		},
+		{
+			name: "Preserves pre-existing errors",
+			params: url.Values{
+				"serviceDate": []string{"invalid"},
+			},
+			key: "serviceDate",
+			initialErrors: map[string][]string{
+				"other": {"pre-existing error"},
+			},
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			value, errors := ParseInt64Param(tt.params, tt.key, tt.initialErrors)
+			if tt.expectedValue == nil {
+				assert.Nil(t, value)
+			} else {
+				require.NotNil(t, value)
+				assert.Equal(t, *tt.expectedValue, *value)
+			}
+
+			if tt.expectError {
+				require.Contains(t, errors, tt.key)
+				assert.Contains(t, errors[tt.key], tt.expectedMessage)
+			} else {
+				if _, exists := errors[tt.key]; exists {
+					assert.Empty(t, errors[tt.key])
+				}
+			}
+
+			if tt.initialErrors != nil {
+				for key, vals := range tt.initialErrors {
+					if key != tt.key {
+						assert.Equal(t, vals, errors[key])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestParseIntParam_BitSizes(t *testing.T) {
+	// Verify parseIntParam behaves identically across bit sizes (e.g., 32 vs 64).
+	params := url.Values{
+		"int32_overflow": []string{"2147483648"},
+		"int32_valid":    []string{"2147483647"},
+		"spaced":         []string{" 123 "},
+	}
+
+	// 32-bit: 2147483648 overflows
+	val32, errs32 := parseIntParam(params, "int32_overflow", 32, nil)
+	assert.Nil(t, val32)
+	assert.Contains(t, errs32["int32_overflow"], `Invalid field value for field "int32_overflow".`)
+
+	// 64-bit: 2147483648 is valid
+	val64, errs64 := parseIntParam(params, "int32_overflow", 64, nil)
+	require.NotNil(t, val64)
+	assert.Equal(t, int64(2147483648), *val64)
+	assert.Empty(t, errs64)
+
+	// Whitespace: rejected uniformly
+	valSpaced, errsSpaced := parseIntParam(params, "spaced", 64, nil)
+	assert.Nil(t, valSpaced)
+	assert.Contains(t, errsSpaced["spaced"], `Invalid field value for field "spaced".`)
 }
 
 func TestParseTimeParameter(t *testing.T) {
@@ -1277,6 +1550,13 @@ func TestTruncateComment(t *testing.T) {
 	}
 }
 
+func TestTruncateReportField(t *testing.T) {
+	assert.Equal(t, "1_3521", TruncateReportField("1_3521"))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength)))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength+1)))
+	assert.Equal(t, strings.Repeat("🦁", MaxReportFieldLength), TruncateReportField(strings.Repeat("🦁", MaxReportFieldLength+1)))
+}
+
 func TestParseRequiredFloatParam(t *testing.T) {
 	t.Run("missing key returns error", func(t *testing.T) {
 		params := url.Values{}
@@ -1354,97 +1634,120 @@ func TestParseEpochMillis(t *testing.T) {
 	}
 }
 
-func TestParseDate(t *testing.T) {
+func TestParseServiceDate(t *testing.T) {
 	loc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		t.Fatalf("Failed to load timezone America/Los_Angeles: %v", err)
-	}
+	require.NoError(t, err)
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	havana, err := time.LoadLocation("America/Havana")
+	require.NoError(t, err)
+
 	expectedErrMsg := "invalid date format, use YYYY-MM-DD or a Unix millisecond integer"
 
 	tests := []struct {
-		name        string
-		date        string
-		wantErr     bool
-		errMsg      string
-		checkBounds bool // Set to true to check if output is normalized to midnight
-		wantDate    string
+		name     string
+		date     string
+		loc      *time.Location
+		wantErr  bool
+		errMsg   string
+		wantDate servicedate.Date
 	}{
 		{
-			name:        "valid date YYYY-MM-DD",
-			date:        "2023-12-25",
-			wantErr:     false,
-			checkBounds: true,
-			wantDate:    "2023-12-25",
+			name:     "valid date YYYY-MM-DD",
+			date:     "2023-12-25",
+			loc:      loc,
+			wantDate: servicedate.New(2023, time.December, 25),
 		},
 		{
-			name:        "valid unix timestamp (noon, rounds to midnight)",
-			date:        "1703534400000", // Dec 25, 2023 12:00:00 PM PST
-			wantErr:     false,
-			checkBounds: true,
-			wantDate:    "2023-12-25",
+			name:     "valid unix timestamp noon",
+			date:     "1703534400000", // Dec 25, 2023 12:00:00 PM PST
+			loc:      loc,
+			wantDate: servicedate.New(2023, time.December, 25),
+		},
+		{
+			name:     "America/Santiago spring forward skipped midnight YYYY-MM-DD",
+			date:     "2026-09-06",
+			loc:      santiago,
+			wantDate: servicedate.New(2026, time.September, 6),
+		},
+		{
+			name:     "America/Santiago spring forward Sunday noon unix millis",
+			date:     "1788706800000",
+			loc:      santiago,
+			wantDate: servicedate.New(2026, time.September, 6),
+		},
+		{
+			name:     "America/Santiago Saturday 23:00 before skipped midnight",
+			date:     "1788663600000",
+			loc:      santiago,
+			wantDate: servicedate.New(2026, time.September, 5),
+		},
+		{
+			name:     "America/Havana spring forward skipped midnight YYYY-MM-DD",
+			date:     "2026-03-08",
+			loc:      havana,
+			wantDate: servicedate.New(2026, time.March, 8),
+		},
+		{
+			name:    "empty date",
+			date:    "",
+			loc:     loc,
+			wantErr: true,
+			errMsg:  "date cannot be empty",
 		},
 		{
 			name:    "negative timestamp",
 			date:    "-1000",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "negative zero timestamp",
 			date:    "-0",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "negative zero padded timestamp",
 			date:    "-00",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "positive signed timestamp",
 			date:    "+5",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "extremely large timestamp",
 			date:    "999999999999999999",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  "unix millisecond timestamp out of reasonable bounds",
 		},
 		{
 			name:    "invalid date format",
 			date:    "12/25/2023",
+			loc:     loc,
 			wantErr: true,
 			errMsg:  expectedErrMsg,
-		},
-		{
-			name:    "empty date",
-			date:    "",
-			wantErr: true,
-			errMsg:  "date cannot be empty",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			parsedTime, err := ParseDate(tt.date, loc)
+			got, err := ParseServiceDate(tt.date, tt.loc)
 			if tt.wantErr {
-				if assert.Error(t, err) {
-					assert.Contains(t, err.Error(), tt.errMsg)
-				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errMsg)
 			} else {
-				assert.NoError(t, err)
-				if tt.checkBounds {
-					// Verify the time was snapped to midnight
-					hour, min, sec := parsedTime.Clock()
-					assert.Equal(t, 0, hour)
-					assert.Equal(t, 0, min)
-					assert.Equal(t, 0, sec)
-					assert.Equal(t, tt.wantDate, parsedTime.In(loc).Format("2006-01-02"))
-					assert.Equal(t, loc.String(), parsedTime.Location().String())
-				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantDate, got)
 			}
 		})
 	}
@@ -1533,4 +1836,36 @@ func TestParseBoolParamStrictGrammar(t *testing.T) {
 		assert.True(t, value)
 		assert.NotEmpty(t, errors["flag"])
 	}
+}
+
+func TestParseRouteTypesParam(t *testing.T) {
+	t.Run("repeated parameters", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 3}, got)
+	})
+
+	t.Run("mixed repeated and comma-separated", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0,1", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 1, 3}, got)
+	})
+
+	t.Run("invalid second parameter", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"3", "garbage"}}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Len(t, errs["routeType"], 1)
+	})
+
+	t.Run("token limit across repeated parameters", func(t *testing.T) {
+		values := make([]string, MaxRouteTypeTokens+1)
+		for i := range values {
+			values[i] = "3"
+		}
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": values}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Contains(t, errs["routeType"][0], "too many route types")
+	})
 }

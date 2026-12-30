@@ -28,7 +28,8 @@ SELECT
     s.wheelchair_boarding,
     s.platform_code,
     s.direction,
-    s.parent_station
+    s.parent_station,
+    s.tts_stop_name
 FROM stops s
 INNER JOIN stops_rtree sr ON sr.id = s.rowid
 WHERE sr.max_lat >= ?1 AND sr.min_lat <= ?2
@@ -71,6 +72,7 @@ func (q *Queries) GetActiveStopsWithinBounds(ctx context.Context, arg GetActiveS
 			&i.PlatformCode,
 			&i.Direction,
 			&i.ParentStation,
+			&i.TtsStopName,
 		); err != nil {
 			return nil, err
 		}

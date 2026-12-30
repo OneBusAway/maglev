@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 )
 
 // collectSituationIDs walks a decoded response and returns every situationIds
@@ -60,11 +61,28 @@ func referencedSituationIDs(t *testing.T, body map[string]any) map[string]bool {
 	return ids
 }
 
+func TestSituationRefsFromAlertsUseAgencyScopedIDs(t *testing.T) {
+	alerts := []internalgtfs.FeedAlert{
+		{Alert: gogtfs.Alert{ID: "shared-alert"}, FeedAgencyID: "agency-a"},
+		{Alert: gogtfs.Alert{ID: "shared-alert"}, FeedAgencyID: "agency-b"},
+	}
+
+	refs := situationRefsFromAlerts(alerts, "static-agency")
+	require.Len(t, refs, 2)
+
+	collector := newSituationCollector()
+	ids := collector.addRefs(refs)
+	assert.Equal(t, []string{"agency-a_shared-alert", "agency-b_shared-alert"}, ids)
+	assert.Len(t, collector.refs, 2)
+}
+
 // TestSituationIDsResolveToReferences covers every endpoint that emits
 // situationIds: each ID must resolve to an entry in references.situations, or
 // clients are left holding a dangling pointer.
 func TestSituationIDsResolveToReferences(t *testing.T) {
-	api, cleanup := createTestApiWithRealTimeData(t, clock.RealClock{})
+	// At the fixture's feed time, so trip-for-vehicle still holds the vehicle's
+	// record: the trip updates are from 2025 and expire under the real clock.
+	api, cleanup := createTestApiWithRealTimeData(t, clock.NewMockClock(vehiclesRealTimeDataClock))
 	defer cleanup()
 
 	// createTestApiWithRealTimeData returns before the first feed poll lands, and

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -21,7 +20,7 @@ type AgencyTripUpdates struct {
 	// Timestamp is the newest data time of the feeds that contributed a trip
 	// update, or the snapshot's build time when none did.
 	Timestamp time.Time
-	encoded   *encodedTripUpdates
+	encoded   *encodedRealtimeFeed
 }
 
 // TripUpdate is an ingested trip update with its export entity ID.
@@ -30,14 +29,6 @@ type TripUpdate struct {
 	Trip     gtfs.Trip
 	// Timestamp is when the trip's source feed produced its data.
 	Timestamp time.Time
-}
-
-// encodedTripUpdates holds one serialization of an agency's trip updates,
-// shared by every reader of the same snapshot.
-type encodedTripUpdates struct {
-	once sync.Once
-	body []byte
-	err  error
 }
 
 // TripUpdatesForAgency returns the current snapshot's trip updates for an
@@ -60,13 +51,9 @@ func (manager *Manager) TripUpdatesForAgency(agencyID string) AgencyTripUpdates 
 // from the same snapshot share one result, so encode runs at most once per
 // snapshot and agency. The bytes must not be modified.
 func (updates AgencyTripUpdates) Encoded(encode func(AgencyTripUpdates) ([]byte, error)) ([]byte, error) {
-	if updates.encoded == nil {
+	return updates.encoded.get(func() ([]byte, error) {
 		return encode(updates)
-	}
-	updates.encoded.once.Do(func() {
-		updates.encoded.body, updates.encoded.err = encode(updates)
 	})
-	return updates.encoded.body, updates.encoded.err
 }
 
 var tripIDEntityEscaper = strings.NewReplacer("%", "%25", "_", "%5F")
@@ -168,7 +155,7 @@ func assembleAgencyTripUpdates(updates []TripUpdate, builtAt time.Time) AgencyTr
 	slices.SortFunc(updates, func(a, b TripUpdate) int {
 		return strings.Compare(a.EntityID, b.EntityID)
 	})
-	agencyUpdates := AgencyTripUpdates{TripUpdates: updates, encoded: &encodedTripUpdates{}}
+	agencyUpdates := AgencyTripUpdates{TripUpdates: updates, encoded: &encodedRealtimeFeed{}}
 	for _, update := range updates {
 		if update.Timestamp.After(agencyUpdates.Timestamp) {
 			agencyUpdates.Timestamp = update.Timestamp

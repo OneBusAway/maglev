@@ -162,6 +162,42 @@ func TestReloadStaticSkipIfImportedError(t *testing.T) {
 	assert.False(t, changed)
 }
 
+// TestReloadStaticPreservesRegionBoundsOnQueryError checks that when
+// GetStopBoundsPerAgency fails during a reload, the previously computed region
+// bounds are preserved instead of being overwritten with nil.
+func TestReloadStaticPreservesRegionBoundsOnQueryError(t *testing.T) {
+	manager := initManagerWithFileDB(t)
+
+	initialBounds := manager.GetRegionBounds()
+	require.NotEmpty(t, initialBounds)
+	farAway := &LocationParams{Lat: 0, Lon: 0, Radius: 1000}
+	require.True(t, manager.CheckIfOutOfBounds(farAway))
+
+	_, err := manager.GtfsDB.DB.Exec(`DROP TABLE stop_times`)
+	require.NoError(t, err)
+
+	changed, err := manager.ReloadStatic(context.Background())
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, initialBounds, manager.GetRegionBounds())
+	assert.True(t, manager.CheckIfOutOfBounds(farAway))
+}
+
+// TestReloadStaticClearsRegionBoundsWhenStopsEmpty checks that when the query
+// succeeds with zero stop bounds (no error), regionBounds is updated to nil.
+func TestReloadStaticClearsRegionBoundsWhenStopsEmpty(t *testing.T) {
+	manager := initManagerWithFileDB(t)
+	require.NotEmpty(t, manager.GetRegionBounds())
+
+	_, err := manager.GtfsDB.DB.Exec(`DELETE FROM stop_times`)
+	require.NoError(t, err)
+
+	changed, err := manager.ReloadStatic(context.Background())
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Nil(t, manager.GetRegionBounds())
+}
+
 // TestLogFeedExpiryClassifiesFractionalDayExpiry checks that logFeedExpiry
 // keeps the fractional part of the days-until-expiry calculation, so a feed
 // that expired less than 24 hours ago logs "GTFS feed has expired" (matching
@@ -222,4 +258,25 @@ func TestLogFeedExpiryClassifiesFractionalDayExpiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReloadStaticMarksLatestTripDepartureUnknownOnQueryError checks that when
+// the latest-trip-departure lookup fails during a reload, the bound becomes
+// unknown instead of keeping the previous feed's value, so arrivals fall back
+// to reading each stop's own latest departure.
+func TestReloadStaticMarksLatestTripDepartureUnknownOnQueryError(t *testing.T) {
+	manager := initManagerWithFileDB(t)
+
+	latest, known := manager.LatestTripDeparture()
+	require.True(t, known)
+	require.Positive(t, latest)
+
+	_, err := manager.GtfsDB.DB.Exec(`ALTER TABLE trips RENAME COLUMN max_departure_time TO renamed_max_departure_time`)
+	require.NoError(t, err)
+
+	changed, err := manager.ReloadStatic(context.Background())
+	require.NoError(t, err)
+	assert.False(t, changed)
+	_, known = manager.LatestTripDeparture()
+	assert.False(t, known)
 }

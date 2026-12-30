@@ -2,6 +2,7 @@ package nulls
 
 import (
 	"database/sql"
+	"strconv"
 
 	"github.com/OneBusAway/go-gtfs"
 )
@@ -42,6 +43,15 @@ func Int64OrDefault(ni sql.NullInt64, defaultValue int64) int64 {
 	return defaultValue
 }
 
+// DirectionIDString returns the GTFS direction_id as a string, or "" when the
+// trip has no direction_id.
+func DirectionIDString(directionID sql.NullInt64) string {
+	if directionID.Valid {
+		return strconv.FormatInt(directionID.Int64, 10)
+	}
+	return ""
+}
+
 // WheelchairBoardingOrUnknown returns the wheelchair boarding value if valid, otherwise returns NotSpecified
 func WheelchairBoardingOrUnknown(ni sql.NullInt64) gtfs.WheelchairBoarding {
 	if ni.Valid {
@@ -71,6 +81,17 @@ func Int64(value int64) sql.NullInt64 {
 		Int64: value,
 		Valid: true,
 	}
+}
+
+// Float64Ptr returns a pointer to the float value when the NullFloat64 is valid,
+// and nil otherwise. Use it for JSON fields where 0 is a valid stored value that
+// must not be omitted: an omitempty *float64 field is only omitted when nil.
+func Float64Ptr(value sql.NullFloat64) *float64 {
+	if !value.Valid {
+		return nil
+	}
+	v := value.Float64
+	return &v
 }
 
 // Float64FromPtr creates a sql.NullFloat64 from an optional float, treating only a

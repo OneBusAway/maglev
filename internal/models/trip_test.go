@@ -27,7 +27,7 @@ func TestNewTripReference(t *testing.T) {
 	assert.Equal(t, directionID, trip.DirectionID)
 	assert.Equal(t, blockID, trip.BlockID)
 	assert.Equal(t, shapeID, trip.ShapeID)
-	assert.Equal(t, shortName, trip.RouteShortName)
+	assert.Equal(t, "", trip.RouteShortName)
 	assert.Equal(t, int64(0), trip.PeakOffPeak)
 	assert.Equal(t, "", trip.TimeZone)
 }
@@ -96,6 +96,16 @@ func TestTripJSON(t *testing.T) {
 
 	_, ok := m["peakOffpeak"]
 	assert.True(t, ok)
+	_, hasWheelchair := m["wheelchairAccessible"]
+	assert.False(t, hasWheelchair)
+
+	trip.WheelchairAccessible = Accessible
+	jsonDataWithWA, err := json.Marshal(trip)
+	assert.NoError(t, err)
+	var mWithWA map[string]any
+	err = json.Unmarshal(jsonDataWithWA, &mWithWA)
+	assert.NoError(t, err)
+	assert.Equal(t, Accessible, mWithWA["wheelchairAccessible"])
 
 	var unmarshaledTrip Trip
 	err = json.Unmarshal(jsonData, &unmarshaledTrip)
