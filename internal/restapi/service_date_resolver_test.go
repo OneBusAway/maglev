@@ -103,7 +103,7 @@ func TestServiceDateResolver_Resolve(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, resolver.Resolve(tt.trip))
+			assert.Equal(t, tt.want, resolver.Resolve(tt.trip, nil))
 		})
 	}
 }
@@ -124,7 +124,7 @@ func TestServiceDateResolver_PreviousDayServiceOnly(t *testing.T) {
 	}
 
 	assert.Equal(t, queryDay.AddDate(0, 0, -1),
-		resolver.Resolve(tripWithWindow("friday-night", 23, 26)))
+		resolver.Resolve(tripWithWindow("friday-night", 23, 26), nil))
 }
 
 // TestNewServiceDateResolverFor covers the constructor handlers use when they
@@ -140,9 +140,9 @@ func TestNewServiceDateResolverFor(t *testing.T) {
 		PreviousDay: []string{"friday-night"},
 	})
 
-	assert.Equal(t, queryDay, resolver.Resolve(tripWithWindow("weekday", 0, 1)))
-	assert.Equal(t, queryDay.AddDate(0, 0, -1), resolver.Resolve(tripWithWindow("friday-night", 23, 26)))
-	assert.Equal(t, queryDay, resolver.Resolve(tripWithWindow("saturday", 0, 1)))
+	assert.Equal(t, queryDay, resolver.Resolve(tripWithWindow("weekday", 0, 1), nil))
+	assert.Equal(t, queryDay.AddDate(0, 0, -1), resolver.Resolve(tripWithWindow("friday-night", 23, 26), nil))
+	assert.Equal(t, queryDay, resolver.Resolve(tripWithWindow("saturday", 0, 1), nil))
 }
 
 func TestNewServiceDateResolverFor_SpringForwardMeasuresFromServiceStart(t *testing.T) {
@@ -156,7 +156,7 @@ func TestNewServiceDateResolverFor_SpringForwardMeasuresFromServiceStart(t *test
 
 	assert.Equal(t, now.Sub(day.Start(losAngeles)).Nanoseconds(), resolver.sinceStartNs)
 	assert.Equal(t, now.Sub(day.AddDays(-1).Start(losAngeles)).Nanoseconds(), resolver.previousSinceStartNs)
-	assert.Equal(t, day.Midnight(losAngeles), resolver.Resolve(tripWithWindow("sunday", 2.5, 2+50.0/60)))
+	assert.Equal(t, day.Midnight(losAngeles), resolver.Resolve(tripWithWindow("sunday", 2.5, 2+50.0/60), nil))
 
 	days := resolver.ServiceDays()
 	require.Len(t, days, 2)
@@ -177,6 +177,6 @@ func TestNewServiceDateResolverFor_SkippedMidnightUsesServiceDate(t *testing.T) 
 
 	assert.Equal(t, now.Sub(day.Start(santiago)).Nanoseconds(), resolver.sinceStartNs)
 	assert.Equal(t, now.Sub(day.AddDays(-1).Start(santiago)).Nanoseconds(), resolver.previousSinceStartNs)
-	assert.Equal(t, day.Midnight(santiago), resolver.Resolve(tripWithWindow("sunday", 8, 8.5)))
+	assert.Equal(t, day.Midnight(santiago), resolver.Resolve(tripWithWindow("sunday", 8, 8.5), nil))
 	assert.Equal(t, "20260906", day.String())
 }

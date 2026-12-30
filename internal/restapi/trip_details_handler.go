@@ -91,19 +91,25 @@ func localizeTripTimes(params *TripParams, loc *time.Location) {
 // running within the same window as in trips-for-route and trips-for-location.
 func (api *RestAPI) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip, currentTime time.Time, loc *time.Location) (servicedate.Date, error) {
 	queryDay := servicedate.FromInstant(currentTime, loc)
+	freqsByTrip, err := api.fetchFrequenciesForTrips(ctx, []string{trip.ID})
+	if err != nil {
+		return servicedate.Date{}, err
+	}
+	freqs := freqsByTrip[trip.ID]
+	spanEnd, ok := tripSpanEnd(trip, freqs)
 	// The previous day's instance can only be running if the trip's span
 	// reaches this far past that day's start (the same bound the loop applies),
 	// so other trips resolve to the query day without reading the calendar.
 	sincePreviousDayStart := currentTime.Sub(queryDay.AddDays(-1).Start(loc))
-	if !trip.MaxDepartureTime.Valid || time.Duration(trip.MaxDepartureTime.Int64) < sincePreviousDayStart-runningLate {
+	if !ok || spanEnd < sincePreviousDayStart-runningLate {
 		return queryDay, nil
 	}
 	for day := queryDay; ; day = day.AddDays(-1) {
 		sinceDayStart := currentTime.Sub(day.Start(loc))
-		if time.Duration(trip.MaxDepartureTime.Int64) < sinceDayStart-runningLate {
+		if spanEnd < sinceDayStart-runningLate {
 			return queryDay, nil
 		}
-		if !tripWindowOverlapsRange(trip, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
+		if !tripSpanOverlaps(trip, freqs, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
 			continue
 		}
 		active, err := api.serviceActiveOn(ctx, trip.ServiceID, day)
@@ -459,23 +465,45 @@ func (api *RestAPI) tripScheduledToRunAt(ctx context.Context, trip gtfsdb.Trip, 
 }
 
 // tripSpanCovers reports whether offset (since the service-day start) falls in the
-// trip's scheduled span. For a frequency-based trip that span is each frequency
-// window plus one run; the template stop times give only the run's length, since
-// they may be relative to the window rather than real times of day.
+// trip's scheduled span: see tripSpanOverlaps.
 func tripSpanCovers(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, offset time.Duration) bool {
+	return tripSpanOverlaps(trip, freqs, offset, offset)
+}
+
+// tripSpanOverlaps reports whether the trip's scheduled span overlaps [start, end],
+// both measured from the service-day start. For a frequency-based trip that span is
+// each frequency window plus one run; the template stop times give only the run's
+// length, since they may be relative to the window rather than real times of day.
+func tripSpanOverlaps(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, start, end time.Duration) bool {
 	if len(freqs) == 0 {
-		return tripWindowOverlapsRange(trip, offset, offset)
+		return tripWindowOverlapsRange(trip, start, end)
 	}
 	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
 		return false
 	}
 	runDuration := trip.MaxDepartureTime.Int64 - trip.MinArrivalTime.Int64
 	for _, freq := range freqs {
-		if freq.StartTime <= offset.Nanoseconds() && offset.Nanoseconds() <= freq.EndTime+runDuration {
+		if freq.StartTime <= end.Nanoseconds() && start.Nanoseconds() <= freq.EndTime+runDuration {
 			return true
 		}
 	}
 	return false
+}
+
+// tripSpanEnd returns the end of the span tripSpanOverlaps tests. ok is false for a
+// trip with no stop times.
+func tripSpanEnd(trip gtfsdb.Trip, freqs []gtfsdb.Frequency) (end time.Duration, ok bool) {
+	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
+		return 0, false
+	}
+	if len(freqs) == 0 {
+		return time.Duration(trip.MaxDepartureTime.Int64), true
+	}
+	runDuration := trip.MaxDepartureTime.Int64 - trip.MinArrivalTime.Int64
+	for _, freq := range freqs {
+		end = max(end, time.Duration(freq.EndTime+runDuration))
+	}
+	return end, true
 }
 
 // referencedTripEntry pairs a trip reference's response ID with the bare trip

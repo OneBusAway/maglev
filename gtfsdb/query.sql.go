@@ -3431,6 +3431,130 @@ func (q *Queries) GetRoutesInBlockTripIndices(ctx context.Context, arg GetRoutes
 	return items, nil
 }
 
+const getRunningFrequencyTripIDsForRoute = `-- name: GetRunningFrequencyTripIDsForRoute :many
+SELECT DISTINCT t.id
+FROM trips t
+JOIN frequencies f ON f.trip_id = t.id
+WHERE t.route_id = ?1
+  AND f.start_time <= CAST(?2 AS INTEGER)
+  AND f.end_time + t.max_departure_time - t.min_arrival_time >= CAST(?3 AS INTEGER)
+  AND t.service_id IN (/*SLICE:service_ids*/?)
+`
+
+type GetRunningFrequencyTripIDsForRouteParams struct {
+	RouteID     string
+	WindowEnd   int64
+	WindowStart int64
+	ServiceIds  []string
+}
+
+// The route's frequency-based trips, in a block or not, with a run that overlaps
+// [window_start, window_end]: see GetRunningFrequencyTripIDsForStops.
+func (q *Queries) GetRunningFrequencyTripIDsForRoute(ctx context.Context, arg GetRunningFrequencyTripIDsForRouteParams) ([]string, error) {
+	query := getRunningFrequencyTripIDsForRoute
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.RouteID)
+	queryParams = append(queryParams, arg.WindowEnd)
+	queryParams = append(queryParams, arg.WindowStart)
+	if len(arg.ServiceIds) > 0 {
+		for _, v := range arg.ServiceIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:service_ids*/?", strings.Repeat(",?", len(arg.ServiceIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:service_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getRunningFrequencyTripIDsForStops = `-- name: GetRunningFrequencyTripIDsForStops :many
+SELECT DISTINCT
+    t.id
+FROM
+    frequencies f
+    JOIN trips t ON t.id = f.trip_id
+    JOIN stop_times st ON st.trip_id = t.id
+WHERE
+    f.start_time <= CAST(?1 AS INTEGER)
+    AND f.end_time + t.max_departure_time - t.min_arrival_time >= CAST(?2 AS INTEGER)
+    AND st.stop_id IN (/*SLICE:stop_ids*/?)
+    AND t.service_id IN (/*SLICE:service_ids*/?)
+`
+
+type GetRunningFrequencyTripIDsForStopsParams struct {
+	WindowEnd   int64
+	WindowStart int64
+	StopIds     []string
+	ServiceIds  []string
+}
+
+// Frequency-based trips, in a block or not, that serve one of the given stops,
+// run on one of the given services, and have a run that overlaps
+// [window_start, window_end]. The trip runs from the start of each frequency
+// window until one run after its end; its stop times are a template that gives
+// only the length of a run.
+func (q *Queries) GetRunningFrequencyTripIDsForStops(ctx context.Context, arg GetRunningFrequencyTripIDsForStopsParams) ([]string, error) {
+	query := getRunningFrequencyTripIDsForStops
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WindowEnd)
+	queryParams = append(queryParams, arg.WindowStart)
+	if len(arg.StopIds) > 0 {
+		for _, v := range arg.StopIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", strings.Repeat(",?", len(arg.StopIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", "NULL", 1)
+	}
+	if len(arg.ServiceIds) > 0 {
+		for _, v := range arg.ServiceIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:service_ids*/?", strings.Repeat(",?", len(arg.ServiceIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:service_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getScheduleForStop = `-- name: GetScheduleForStop :many
 SELECT
     st.trip_id,
@@ -5530,6 +5654,17 @@ func (q *Queries) GetTripsForRouteInActiveServiceIDs(ctx context.Context, arg Ge
 		return nil, err
 	}
 	return items, nil
+}
+
+const hasFrequencies = `-- name: HasFrequencies :one
+SELECT EXISTS (SELECT 1 FROM frequencies)
+`
+
+func (q *Queries) HasFrequencies(ctx context.Context) (bool, error) {
+	row := q.queryRow(ctx, q.hasFrequenciesStmt, hasFrequencies)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listAgencies = `-- name: ListAgencies :many

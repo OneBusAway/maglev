@@ -146,6 +146,9 @@ SELECT * FROM frequencies
 WHERE trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY trip_id, start_time;
 
+-- name: HasFrequencies :one
+SELECT EXISTS (SELECT 1 FROM frequencies);
+
 -- name: GetFrequencyTripIDs :many
 SELECT DISTINCT trip_id FROM frequencies;
 
@@ -964,6 +967,24 @@ WHERE
     AND st.stop_id IN (sqlc.slice('stop_ids'))
     AND t.service_id IN (sqlc.slice('service_ids'));
 
+-- name: GetRunningFrequencyTripIDsForStops :many
+-- Frequency-based trips, in a block or not, that serve one of the given stops,
+-- run on one of the given services, and have a run that overlaps
+-- [window_start, window_end]. The trip runs from the start of each frequency
+-- window until one run after its end; its stop times are a template that gives
+-- only the length of a run.
+SELECT DISTINCT
+    t.id
+FROM
+    frequencies f
+    JOIN trips t ON t.id = f.trip_id
+    JOIN stop_times st ON st.trip_id = t.id
+WHERE
+    f.start_time <= CAST(sqlc.arg('window_end') AS INTEGER)
+    AND f.end_time + t.max_departure_time - t.min_arrival_time >= CAST(sqlc.arg('window_start') AS INTEGER)
+    AND st.stop_id IN (sqlc.slice('stop_ids'))
+    AND t.service_id IN (sqlc.slice('service_ids'));
+
 -- name: GetBlockIDsForStops :many
 -- Blocks having at least one trip that serves one of these stops on one of
 -- these services. Time is deliberately not filtered here: a block in layover
@@ -1331,6 +1352,17 @@ WHERE t.route_id = sqlc.arg('route_id')
   AND t.max_departure_time >= sqlc.arg('time_range_start')
   AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY t.min_arrival_time ASC;
+
+-- name: GetRunningFrequencyTripIDsForRoute :many
+-- The route's frequency-based trips, in a block or not, with a run that overlaps
+-- [window_start, window_end]: see GetRunningFrequencyTripIDsForStops.
+SELECT DISTINCT t.id
+FROM trips t
+JOIN frequencies f ON f.trip_id = t.id
+WHERE t.route_id = sqlc.arg('route_id')
+  AND f.start_time <= CAST(sqlc.arg('window_end') AS INTEGER)
+  AND f.end_time + t.max_departure_time - t.min_arrival_time >= CAST(sqlc.arg('window_start') AS INTEGER)
+  AND t.service_id IN (sqlc.slice('service_ids'));
 
 -- name: GetRoutesInBlockTripIndices :many
 -- Get all unique route IDs that have trips in the specified block_trip_index IDs
