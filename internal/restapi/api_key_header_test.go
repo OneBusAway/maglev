@@ -10,21 +10,6 @@ import (
 	"maglev.onebusaway.org/internal/clock"
 )
 
-// serveWithAPIKeyHeader sends a GET through the real routes and compression
-// middleware. An empty headerKey sends no X-API-Key header.
-func serveWithAPIKeyHeader(api *RestAPI, target, headerKey string) *httptest.ResponseRecorder {
-	mux := http.NewServeMux()
-	api.SetRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodGet, target, nil)
-	if headerKey != "" {
-		req.Header.Set("X-API-Key", headerKey)
-	}
-	rec := httptest.NewRecorder()
-	CompressionMiddleware(mux).ServeHTTP(rec, req)
-	return rec
-}
-
 func TestAPIKeyHeader(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -52,10 +37,14 @@ func TestAPIKeyHeader(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := serveWithAPIKeyHeader(api, tt.target, tt.headerKey)
+			header := http.Header{}
+			if tt.headerKey != "" {
+				header.Set("X-API-Key", tt.headerKey)
+			}
+			resp, _ := getRaw(t, api, tt.target, header)
 
-			assert.Equal(t, tt.wantStatus, rec.Code)
-			assert.ElementsMatch(t, []string{"Accept-Encoding", "X-API-Key"}, rec.Header().Values("Vary"))
+			assert.Equal(t, tt.wantStatus, resp.StatusCode)
+			assert.ElementsMatch(t, []string{"Accept-Encoding", "X-API-Key"}, resp.Header.Values("Vary"))
 		})
 	}
 }
@@ -64,17 +53,13 @@ func TestAPIKeyHeader_NotModifiedVaries(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 
-	mux := http.NewServeMux()
-	api.SetRoutes(mux)
+	header := http.Header{}
+	header.Set("X-API-Key", "TEST")
+	header.Set("If-None-Match", "*")
+	resp, _ := getRaw(t, api, "/api/where/agencies-with-coverage.json", header)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/where/agencies-with-coverage.json", nil)
-	req.Header.Set("X-API-Key", "TEST")
-	req.Header.Set("If-None-Match", "*")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusNotModified, rec.Code)
-	assert.Equal(t, []string{"X-API-Key"}, rec.Header().Values("Vary"))
+	assert.Equal(t, http.StatusNotModified, resp.StatusCode)
+	assert.ElementsMatch(t, []string{"Accept-Encoding", "X-API-Key"}, resp.Header.Values("Vary"))
 }
 
 func TestRateLimitMiddleware_ExemptsKeyInHeader(t *testing.T) {
