@@ -15,6 +15,7 @@ import (
 
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/buildinfo"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/metrics"
 	"maglev.onebusaway.org/internal/models"
@@ -955,7 +956,9 @@ func (manager *Manager) IsServiceActiveOnDate(ctx context.Context, serviceID str
 	}
 }
 
-// GetSystemETag reads the system ETag from the database.
+// GetSystemETag builds the system ETag from the feed hash in the database and
+// the build commit, so an upgrade that changes a response also changes its ETag.
+// A build with no known commit uses only the feed hash.
 // It returns a weak entity tag as required by RFC 9110 section 8.8.3,
 // because compression middleware serves the same validator for identity
 // and compressed representations.
@@ -965,6 +968,9 @@ func (manager *Manager) GetSystemETag(ctx context.Context) string {
 		return ""
 	}
 
+	if commit := buildinfo.CommitHash; commit != "" && commit != "unknown" {
+		return `W/"` + metadata.FileHash + "-" + commit + `"`
+	}
 	return `W/"` + metadata.FileHash + `"`
 }
 
