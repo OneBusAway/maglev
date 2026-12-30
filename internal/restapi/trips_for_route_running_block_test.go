@@ -201,3 +201,28 @@ func TestTripsForRoute_LiveBlocklessTripStaysListedOutsideScheduledSpan(t *testi
 		})
 	}
 }
+
+// At 00:15 the bus is still on yesterday's 23:55 trip, and today's first trip of the
+// same block starts at 00:20. The trip must keep yesterday's service date.
+func TestTripsForRoute_BusOnYesterdaysTripKeepsItsServiceDate(t *testing.T) {
+	files := basicTripsForRouteFiles()
+	files["trips.txt"] = "route_id,service_id,trip_id,block_id\n" +
+		"tfr-route,tfr-svc,tfr-first,tfr-block\n" +
+		"tfr-route,tfr-svc,tfr-last,tfr-block\n"
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		"tfr-first,00:20:00,00:20:00," + tripsForRouteStop1ID + ",1\n" +
+		"tfr-first,00:30:00,00:30:00," + tripsForRouteStop2ID + ",2\n" +
+		"tfr-last,23:55:00,23:55:00," + tripsForRouteStop1ID + ",1\n" +
+		"tfr-last,24:18:00,24:18:00," + tripsForRouteStop2ID + ",2\n"
+	at := time.Date(2025, 6, 13, 0, 15, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "yesterdays-trip.zip", files)
+	api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{liveBus("tfr-last", at)})
+
+	entries := tripsForRouteEntries(t, api)
+	require.Equal(t, []string{"tfr-agency_tfr-last"}, tripIDsOf(entries))
+	yesterday := juneTwelfth(0, 0, 0).UnixMilli()
+	assert.EqualValues(t, yesterday, entries[0]["serviceDate"])
+	status := entries[0]["status"].(map[string]any)
+	assert.EqualValues(t, yesterday, status["serviceDate"])
+	assert.Equal(t, "tfr-agency_tfr-last", status["activeTripId"])
+}

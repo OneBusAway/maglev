@@ -1021,12 +1021,23 @@ func (api *RestAPI) liveTripInBlock(ctx context.Context, block blockBetweenTrips
 			// A trip in another zone runs on another midnight, so keep the trip this
 			// day was tested for.
 			if block.zoneByRoute[block.routeOfTrip[runningTripID]] != zone {
-				runningTripID = trip.ID
+				return trip.ID, day.midnight, true
+			}
+			if !block.startsBy(runningTripID, sinceStart+runningEarly) {
+				continue
 			}
 			return runningTripID, day.midnight, true
 		}
 	}
 	return "", time.Time{}, false
+}
+
+// startsBy reports whether tripID is scheduled to start by the given time of its
+// service day. A bus reporting a trip that starts later is on another day's run.
+func (block blockBetweenTrips) startsBy(tripID string, sinceStart time.Duration) bool {
+	return slices.ContainsFunc(block.blockTrips, func(trip gtfsdb.GetTripsByBlockIDsRow) bool {
+		return trip.ID == tripID && trip.MinArrivalTime.Valid && trip.MinArrivalTime.Int64 <= sinceStart.Nanoseconds()
+	})
 }
 
 // liveTripInShift returns the trip reported by the fresh vehicle serving tripID's shift
