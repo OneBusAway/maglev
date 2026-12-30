@@ -227,7 +227,8 @@ func TestArrivalExactTimesFrequencyDwell(t *testing.T) {
 	files := frequencyFixtureFiles()
 	files["stop_times.txt"] = strings.ReplaceAll(files["stop_times.txt"], "06:00:00,06:00:00,"+freqStopAID, "06:00:00,06:02:00,"+freqStopAID)
 	// Query at 06:30 for exact-times trip with 30m headway and 2m dwell.
-	// Slot is 06:30 arrival, 06:32 departure.
+	// start_time is the departure from the first stop, so the slot is 06:28
+	// arrival, 06:30 departure.
 	queryTime := time.Date(2025, 6, 12, 6, 30, 0, 0, time.UTC)
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-exact-dwell.zip", files)
 	defer api.Shutdown()
@@ -244,8 +245,8 @@ func TestArrivalExactTimesFrequencyDwell(t *testing.T) {
 				_, id, err := utils.ExtractAgencyIDAndCodeID(arrival.TripID)
 				require.NoError(t, err)
 				if id == freqExactTripID {
-					assert.Equal(t, time.Date(2025, 6, 12, 6, 30, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledArrivalTime.UnixMilli())
-					assert.Equal(t, time.Date(2025, 6, 12, 6, 32, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledDepartureTime.UnixMilli())
+					assert.Equal(t, time.Date(2025, 6, 12, 6, 28, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledArrivalTime.UnixMilli())
+					assert.Equal(t, time.Date(2025, 6, 12, 6, 30, 0, 0, time.UTC).UnixMilli(), arrival.ScheduledDepartureTime.UnixMilli())
 				}
 			}
 		})
@@ -1067,6 +1068,84 @@ func TestArrivalFrequencyIntervalsPredictedOnce(t *testing.T) {
 					arrivals := frequencyWindowArrivals(t, api, endpoint, url.Values{"time": {fmt.Sprint(queryTime.UnixMilli())}})
 					require.Equal(t, []string{"09:00/06:00"}, frequencyRowTimes(arrivals, freqTripID))
 					assert.True(t, arrivals[0].Predicted)
+				})
+			}
+		})
+	}
+}
+
+// TestArrivalFrequencyFirstStopWait has a trip that arrives at its first stop
+// at 06:00 and leaves at 06:05. GTFS start_time is the departure from the first
+// stop, so later stops count from 06:05, as in schedule-for-stop.
+func TestArrivalFrequencyFirstStopWait(t *testing.T) {
+	stopTimes := func(tripID, firstArrival string) string {
+		return tripID + "," + firstArrival + ",06:05:00," + freqStopAID + ",1\n" + tripID + ",06:15:00,06:17:00," + freqStopBID + ",2\n"
+	}
+	tests := []struct {
+		name, stopID, tripID, firstArrival, frequency string
+		at                                            time.Duration
+		wantArrival, wantDeparture                    string
+	}{
+		{"exact at a later stop", freqStopBID, freqExactTripID, "06:00:00", "06:00:00,09:00:00,1800,1", 6*time.Hour + 35*time.Minute, "06:40", "06:42"},
+		{"exact at the first stop", freqStopAID, freqExactTripID, "06:00:00", "06:00:00,09:00:00,1800,1", 6*time.Hour + 27*time.Minute, "06:25", "06:30"},
+		{"headway before its first run at a later stop", freqStopBID, freqTripID, "06:00:00", "06:00:00,09:00:00,600,0", 5*time.Hour + 50*time.Minute, "06:10", "06:12"},
+		{"headway after its last run at a later stop", freqStopBID, freqTripID, "06:00:00", "06:00:00,09:00:00,600,0", 9*time.Hour + 11*time.Minute, "09:10", "09:12"},
+		{"a long wait at the first stop", freqStopBID, freqTripID, "05:35:00", "12:00:00,15:00:00,600,0", 11*time.Hour + 40*time.Minute, "12:10", "12:12"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := frequencyFixtureFiles()
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + stopTimes(tt.tripID, tt.firstArrival)
+			files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" + tt.tripID + "," + tt.frequency + "\n"
+			serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+			queryTime := serviceDate.Add(tt.at)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-first-stop-wait.zip", files)
+			defer api.Shutdown()
+
+			stopID, tripID := utils.FormCombinedID(freqAgencyID, tt.stopID), utils.FormCombinedID(freqAgencyID, tt.tripID)
+			check := func(t *testing.T, arrivals []models.ArrivalAndDeparture) {
+				t.Helper()
+				arrivals = slices.DeleteFunc(arrivals, func(a models.ArrivalAndDeparture) bool {
+					return a.TripID != tripID || a.StopID != stopID
+				})
+				require.Len(t, arrivals, 1)
+				assert.Equal(t, tt.wantArrival, arrivals[0].ScheduledArrivalTime.UTC().Format("15:04"))
+				assert.Equal(t, tt.wantDeparture, arrivals[0].ScheduledDepartureTime.UTC().Format("15:04"))
+			}
+			t.Run("stop", func(t *testing.T) {
+				_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, fmt.Sprintf(
+					"/api/where/arrivals-and-departures-for-stop/%s.json?key=TEST&time=%d", stopID, queryTime.UnixMilli()))
+				check(t, model.Data.Entry.ArrivalsAndDepartures)
+			})
+			t.Run("location", func(t *testing.T) {
+				_, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, fmt.Sprintf(
+					"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=37.78&lon=-122.4144&radius=2000&time=%d", queryTime.UnixMilli()))
+				check(t, model.Data.Entry.ArrivalsAndDepartures)
+			})
+			t.Run("single", func(t *testing.T) {
+				_, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, fmt.Sprintf(
+					"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&time=%d",
+					stopID, tripID, serviceDate.UnixMilli(), queryTime.UnixMilli()))
+				check(t, []models.ArrivalAndDeparture{model.Data.Entry})
+			})
+			if strings.HasSuffix(tt.frequency, ",1") {
+				t.Run("schedule", func(t *testing.T) {
+					_, model := callAPIHandler[struct {
+						Data struct {
+							Entry struct {
+								StopRouteSchedules []struct {
+									StopRouteDirectionSchedules []struct {
+										ScheduleStopTimes []models.ScheduleStopTime
+									}
+								}
+							}
+						}
+					}](t, api, "/api/where/schedule-for-stop/"+stopID+".json?key=TEST&date=2025-06-12")
+					var got []string
+					for _, st := range model.Data.Entry.StopRouteSchedules[0].StopRouteDirectionSchedules[0].ScheduleStopTimes {
+						got = append(got, time.UnixMilli(st.ArrivalTime).UTC().Format("15:04")+"/"+time.UnixMilli(st.DepartureTime).UTC().Format("15:04"))
+					}
+					assert.Contains(t, got, tt.wantArrival+"/"+tt.wantDeparture)
 				})
 			}
 		})

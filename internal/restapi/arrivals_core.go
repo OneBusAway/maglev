@@ -1180,17 +1180,17 @@ func spanOverlapsWindow(scheduled, predicted, start, end time.Time) bool {
 // identical; only the sqlc-generated Go types differ per query.
 func convertStopsInWindowRow(row gtfsdb.GetStopTimesForStopsInWindowRow) gtfsdb.GetStopTimesForStopInWindowRow {
 	return gtfsdb.GetStopTimesForStopInWindowRow{
-		TripID:         row.TripID,
-		ArrivalTime:    row.ArrivalTime,
-		DepartureTime:  row.DepartureTime,
-		StopID:         row.StopID,
-		StopSequence:   row.StopSequence,
-		StopHeadsign:   row.StopHeadsign,
-		RouteID:        row.RouteID,
-		ServiceID:      row.ServiceID,
-		TripHeadsign:   row.TripHeadsign,
-		BlockID:        row.BlockID,
-		MinArrivalTime: row.MinArrivalTime,
+		TripID:             row.TripID,
+		ArrivalTime:        row.ArrivalTime,
+		DepartureTime:      row.DepartureTime,
+		StopID:             row.StopID,
+		StopSequence:       row.StopSequence,
+		StopHeadsign:       row.StopHeadsign,
+		RouteID:            row.RouteID,
+		ServiceID:          row.ServiceID,
+		TripHeadsign:       row.TripHeadsign,
+		BlockID:            row.BlockID,
+		FirstDepartureTime: row.FirstDepartureTime,
 	}
 }
 
@@ -1582,12 +1582,10 @@ func applyFrequency(arrival *models.ArrivalAndDeparture, st gtfsdb.GetStopTimesF
 	arrival.ScheduledDepartureTime = models.NewModelTime(schedDeparture)
 }
 
-// frequencyStopOffset returns how long after the trip's first stop the row's stop is reached.
+// frequencyStopOffset returns how long after leaving its first stop the trip
+// leaves the row's stop.
 func frequencyStopOffset(st gtfsdb.GetStopTimesForStopInWindowRow) time.Duration {
-	if !st.MinArrivalTime.Valid {
-		return 0
-	}
-	return max(0, time.Duration(st.ArrivalTime-st.MinArrivalTime.Int64))
+	return max(0, time.Duration(st.DepartureTime-st.FirstDepartureTime))
 }
 
 // frequencyScheduledTimes projects scheduled arrival and departure times for a
@@ -1604,11 +1602,11 @@ func frequencyScheduledTimes(st gtfsdb.GetStopTimesForStopInWindowRow, freq *gtf
 
 	if freq.ExactTimes != 0 {
 		if headway <= 0 {
-			arr := serviceStart.Add(time.Duration(st.ArrivalTime))
-			return arr, arr.Add(dwell)
+			dep := serviceStart.Add(time.Duration(st.DepartureTime))
+			return dep.Add(-dwell), dep
 		}
-		slot := nextExactDeparture(fStart, fEnd, headway, queryTime.Add(-before))
-		return slot, slot.Add(dwell)
+		dep := nextExactDeparture(fStart, fEnd, headway, queryTime.Add(-before))
+		return dep.Add(-dwell), dep
 	}
 	dep := clampTime(queryTime.Add(headway/2), fStart, fEnd)
 	return dep.Add(-dwell), dep
