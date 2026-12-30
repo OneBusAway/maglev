@@ -159,10 +159,10 @@ func (api *RestAPI) BuildVehicleStatus(
 // resolveActiveTripID returns the trip actually being executed at referenceTime
 // within nominalTripID's block (interlining, spec Extension 5b), and the service
 // calendar date it runs on. That date is the previous day's when the
-// match is a trip from the previous service day running past 24:00. When no block
-// trip's window contains referenceTime, or the trip has no block, it falls back
-// to nominalTripID on the date trip-details reports for it, which also allows for
-// a trip running late.
+// match is a trip from the previous service day running past 24:00. A blockless
+// trip uses the block named after its own ID. When no block trip's window
+// contains referenceTime, it falls back to nominalTripID on the date trip-details
+// reports for it, which also allows for a trip running late.
 func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID string, referenceTime time.Time) (string, servicedate.Date) {
 	serviceDay := servicedate.Of(referenceTime)
 	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, nominalTripID)
@@ -171,15 +171,12 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 	}
 
 	loc := referenceTime.Location()
-	if nulls.StringOrEmpty(nominalTrip.BlockID) == "" {
-		return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
-	}
 
 	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, nominalTrip.RouteID)
 	if err != nil {
 		return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
 	}
-	block := blockTripsKey{agencyID: route.AgencyID, blockID: nulls.StringOrEmpty(nominalTrip.BlockID)}
+	block := blockTripsKey{agencyID: route.AgencyID, blockID: nulls.StringOrEmpty(gtfsdb.EffectiveBlockID(nominalTrip))}
 
 	// Check the current service day, then the previous day for trips whose windows
 	// run past 24:00 (GTFS allows e.g. 25:30:00). Each day's offset is measured from

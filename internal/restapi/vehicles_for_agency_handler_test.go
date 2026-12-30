@@ -1797,7 +1797,7 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 	}{
 		{"weekday service on Saturday", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, false, 0, tripsForRouteStop2ID},
 		{"running late after its last stop time", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 25, false, 0, ""},
-		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, -1, tripsForRouteStop2ID},
+		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, 0, tripsForRouteStop2ID},
 		// Chile's clocks go from 00:00 to 01:00 on 2026-09-06, so that Sunday has no 00:10.
 		{"previous day skips midnight", "America/Santiago", "0,0,0,0,0,0,1", servicedate.New(2026, time.September, 6), 10, false, 0, tripsForRouteStop2ID},
 	} {

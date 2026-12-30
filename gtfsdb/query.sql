@@ -779,7 +779,7 @@ FROM
     trips t
     JOIN routes r ON r.id = t.route_id
 WHERE
-    t.block_id = ?;
+    (t.block_id = @block_id) OR (t.id = @block_id AND COALESCE(t.block_id, '') = '');
 
 -- name: GetCalendarByServiceID :one
 SELECT
@@ -855,7 +855,7 @@ SELECT
     t.max_departure_time AS latest_time
 FROM trips t
 JOIN routes r ON r.id = t.route_id
-WHERE t.block_id = sqlc.arg(block_id)
+WHERE ((t.block_id = @block_id) OR (t.id = @block_id AND COALESCE(t.block_id, '') = ''))
   AND r.agency_id = sqlc.arg(agency_id)
   AND t.service_id IN (sqlc.slice('service_ids'))
 ORDER BY t.min_arrival_time, t.id;
@@ -1506,7 +1506,7 @@ WITH BlockTrips AS (
     ) - 1 AS seq
     FROM (SELECT CAST(@merge_agencies AS BOOLEAN) AS merge_agencies) AS scope
     CROSS JOIN trips
-    WHERE block_id = @block_id
+    WHERE ((block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = ''))
       AND service_id IN (sqlc.slice('service_ids'))
 )
 SELECT seq FROM BlockTrips WHERE id = @trip_id;
@@ -1529,7 +1529,7 @@ WITH NavTrips AS (
         ) AS next_trip_id
     FROM (SELECT CAST(@merge_agencies AS BOOLEAN) AS merge_agencies) AS scope
     CROSS JOIN trips
-    WHERE block_id = @block_id
+    WHERE ((block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = ''))
       AND service_id IN (sqlc.slice('service_ids'))
 )
 SELECT prev_trip_id, next_trip_id
@@ -1550,7 +1550,7 @@ WHERE st.trip_id = (
         ) AS next_trip_id
         FROM (SELECT CAST(@merge_agencies AS BOOLEAN) AS merge_agencies) AS scope
         CROSS JOIN trips
-        WHERE block_id = @block_id
+        WHERE ((block_id = @block_id) OR (id = @block_id AND COALESCE(block_id, '') = ''))
           AND service_id IN (sqlc.slice('service_ids'))
     ) WHERE id = @trip_id
 )

@@ -2251,7 +2251,7 @@ WITH BlockTrips AS (
     ) - 1 AS seq
     FROM (SELECT CAST(?2 AS BOOLEAN) AS merge_agencies) AS scope
     CROSS JOIN trips
-    WHERE block_id = ?3
+    WHERE ((block_id = ?3) OR (id = ?3 AND COALESCE(block_id, '') = ''))
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT seq FROM BlockTrips WHERE id = ?1
@@ -2515,7 +2515,7 @@ WHERE st.trip_id = (
         ) AS next_trip_id
         FROM (SELECT CAST(?1 AS BOOLEAN) AS merge_agencies) AS scope
         CROSS JOIN trips
-        WHERE block_id = ?2
+        WHERE ((block_id = ?2) OR (id = ?2 AND COALESCE(block_id, '') = ''))
           AND service_id IN (/*SLICE:service_ids*/?)
     ) WHERE id = ?4
 )
@@ -2821,7 +2821,7 @@ WITH NavTrips AS (
         ) AS next_trip_id
     FROM (SELECT CAST(?2 AS BOOLEAN) AS merge_agencies) AS scope
     CROSS JOIN trips
-    WHERE block_id = ?3
+    WHERE ((block_id = ?3) OR (id = ?3 AND COALESCE(block_id, '') = ''))
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT prev_trip_id, next_trip_id
@@ -5103,7 +5103,7 @@ FROM
     trips t
     JOIN routes r ON r.id = t.route_id
 WHERE
-    t.block_id = ?
+    (t.block_id = ?1) OR (t.id = ?1 AND COALESCE(t.block_id, '') = '')
 `
 
 type GetTripsByBlockIDRow struct {
@@ -5162,7 +5162,7 @@ SELECT
     t.max_departure_time AS latest_time
 FROM trips t
 JOIN routes r ON r.id = t.route_id
-WHERE t.block_id = ?1
+WHERE ((t.block_id = ?1) OR (t.id = ?1 AND COALESCE(t.block_id, '') = ''))
   AND r.agency_id = ?2
   AND t.service_id IN (/*SLICE:service_ids*/?)
 ORDER BY t.min_arrival_time, t.id
