@@ -1023,7 +1023,7 @@ func (api *RestAPI) liveTripInBlock(ctx context.Context, block blockBetweenTrips
 			if block.zoneByRoute[block.routeOfTrip[runningTripID]] != zone {
 				return trip.ID, day.midnight, true
 			}
-			if !block.startsBy(runningTripID, sinceStart+runningEarly) {
+			if block.runsOnEarlierDay(runningTripID, zone, day.midnight) {
 				continue
 			}
 			return runningTripID, day.midnight, true
@@ -1032,12 +1032,21 @@ func (api *RestAPI) liveTripInBlock(ctx context.Context, block blockBetweenTrips
 	return "", time.Time{}, false
 }
 
-// startsBy reports whether tripID is scheduled to start by the given time of its
-// service day. A bus reporting a trip that starts later is on another day's run.
-func (block blockBetweenTrips) startsBy(tripID string, sinceStart time.Duration) bool {
-	return slices.ContainsFunc(block.blockTrips, func(trip gtfsdb.GetTripsByBlockIDsRow) bool {
-		return trip.ID == tripID && trip.MinArrivalTime.Valid && trip.MinArrivalTime.Int64 <= sinceStart.Nanoseconds()
-	})
+// runsOnEarlierDay reports whether tripID's run from a service day before midnight can
+// still be on the road, as a trip past midnight is. Its bus belongs to that day.
+func (block blockBetweenTrips) runsOnEarlierDay(tripID, zone string, midnight time.Time) bool {
+	for _, trip := range block.blockTrips {
+		if trip.ID != tripID {
+			continue
+		}
+		return slices.ContainsFunc(block.serviceDaysByZone[zone], func(day serviceDay) bool {
+			sinceStart := time.Duration(day.sinceStartNs)
+			_, runs := day.services[trip.ServiceID]
+			return runs && day.midnight.Before(midnight) &&
+				tripWindowOverlapsRange(tripsByBlockIDsRowToTrip(trip), sinceStart-runningLate, sinceStart+runningEarly)
+		})
+	}
+	return false
 }
 
 // liveTripInShift returns the trip reported by the fresh vehicle serving tripID's shift

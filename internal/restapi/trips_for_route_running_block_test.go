@@ -226,3 +226,23 @@ func TestTripsForRoute_BusOnYesterdaysTripKeepsItsServiceDate(t *testing.T) {
 	assert.EqualValues(t, yesterday, status["serviceDate"])
 	assert.Equal(t, "tfr-agency_tfr-last", status["activeTripId"])
 }
+
+// The block starts at 11:55, and its bus already reports the block's second trip.
+func TestTripsForRoute_EarlyBusReportingALaterTripKeepsBlockListed(t *testing.T) {
+	files := basicTripsForRouteFiles()
+	files["trips.txt"] += "tfr-route,tfr-svc,tfr-second,Second,0,tfr-block\n"
+	files["stop_times.txt"] += "tfr-second,12:30:00,12:30:00," + tripsForRouteStop1ID + ",1\n" +
+		"tfr-second,12:50:00,12:50:00," + tripsForRouteStop2ID + ",2\n"
+	at := juneTwelfth(11, 50, 0)
+
+	for name, startDate := range map[string]time.Time{"with start date": juneTwelfth(0, 0, 0), "without start date": {}} {
+		t.Run(name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "later-trip.zip", files)
+			bus := liveBus("tfr-second", at)
+			bus.Trip.ID.HasStartDate = !startDate.IsZero()
+			bus.Trip.ID.StartDate = startDate
+			api.GtfsManager.SetRealTimeVehiclesForTest([]gogtfs.Vehicle{bus})
+			assert.Equal(t, []string{"tfr-agency_tfr-second"}, tripIDsOf(tripsForRouteEntries(t, api)))
+		})
+	}
+}
