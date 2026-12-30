@@ -313,7 +313,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		var schedule *models.TripsSchedule
 		if includeSchedule {
 			var schedErr error
-			schedule, schedErr = api.buildScheduleForTrip(ctx, entryTripID, entryAgencyID, entryServiceDate, entryLocation, freqMap)
+			schedule, schedErr = api.buildScheduleForTrip(ctx, entryTripID, entryAgencyID, entryServiceDate, entryLocation, freqMap, currentTime)
 			if schedErr != nil {
 				api.serverErrorResponse(w, r, schedErr)
 				return
@@ -376,22 +376,20 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-		resolved := baseTrip.ID != ""
+		if baseTrip.ID == "" {
+			continue
+		}
 
-		// Index the base trip before the situation lookup below: an unindexed
-		// trip sends tripSituationRefs back to the database for the record
-		// already in hand, the same reuse the interlined path above relies on.
-		if resolved {
-			tripsByID[baseTrip.ID] = baseTrip
-			if !filteredRouteTrips[baseTripID] {
-				fetchedTrips = append(fetchedTrips, baseTrip)
-				filteredRouteTrips[baseTripID] = true
-			}
+		// Index the base trip before looking up its situations.
+		tripsByID[baseTrip.ID] = baseTrip
+		if !filteredRouteTrips[baseTripID] {
+			fetchedTrips = append(fetchedTrips, baseTrip)
+			filteredRouteTrips[baseTripID] = true
 		}
 
 		serviceDate := serviceDateFor(tripServiceDay, baseTripID, routeToday.midnight)
 		// If the base trip's window overlaps yesterday's range, use yesterday.
-		if serviceDate.Equal(routeToday.midnight) && resolved &&
+		if serviceDate.Equal(routeToday.midnight) &&
 			tripWindowOverlapsRange(baseTrip,
 				time.Duration(routeYesterday.sinceStartNs)-runningLate,
 				time.Duration(routeYesterday.sinceStartNs)+runningEarly) {
@@ -401,7 +399,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		var schedule *models.TripsSchedule
 		if includeSchedule {
 			var schedErr error
-			schedule, schedErr = api.buildScheduleForTrip(ctx, baseTripID, agencyID, serviceDate, currentLocation, freqMap)
+			schedule, schedErr = api.buildScheduleForTrip(ctx, baseTripID, agencyID, serviceDate, currentLocation, freqMap, currentTime)
 			if schedErr != nil {
 				api.serverErrorResponse(w, r, schedErr)
 				return
@@ -1231,7 +1229,48 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 		reqLogger.Warn("trips-for-route: failed to fetch null-block trips", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
 	}
+	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day.sinceStartNs)
+	if err != nil {
+		reqLogger.Warn("trips-for-route: failed to check null-block trip schedules", "route_id", routeID, "error", err)
+		return blockIDs, nil, nil
+	}
 	return blockIDs, nullBlockTrips, nil
+}
+
+// nullBlockTripsRunning keeps the trips that are inside their scheduled span or
+// have a live vehicle, which can run late or early.
+func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, sinceStartNs int64) ([]string, error) {
+	if len(tripIDs) == 0 {
+		return nil, nil
+	}
+	trips, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetTripsByIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetch null-block trips: %w", err)
+	}
+	tripsByID := make(map[string]gtfsdb.Trip, len(trips))
+	for _, trip := range trips {
+		tripsByID[trip.ID] = trip
+	}
+
+	running := make([]string, 0, len(tripIDs))
+	for _, id := range tripIDs {
+		trip, found := tripsByID[id]
+		if !found {
+			continue
+		}
+		if scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) ||
+			api.hasVehicleForTrip(ctx, id) {
+			running = append(running, id)
+		}
+	}
+	return running, nil
+}
+
+// scheduledSpanCovers reports whether sinceStartNs is between a trip's first
+// arrival and last departure.
+func scheduledSpanCovers(minArrival, maxDeparture sql.NullInt64, sinceStartNs int64) bool {
+	return minArrival.Valid && maxDeparture.Valid &&
+		minArrival.Int64 <= sinceStartNs && sinceStartNs <= maxDeparture.Int64
 }
 
 // tripWindowOverlapsRange reports whether the trip's scheduled window
@@ -1501,16 +1540,17 @@ func (s *tripReferenceSets) tripReferenceList(includeTrip bool) []models.Trip {
 			continue
 		}
 		tripsRefList = append(tripsRefList, models.Trip{
-			ID:            utils.FormCombinedID(route.AgencyID, trip.ID),
-			RouteID:       utils.FormCombinedID(route.AgencyID, trip.RouteID),
-			ServiceID:     utils.FormCombinedID(route.AgencyID, trip.ServiceID),
-			TripHeadsign:  trip.TripHeadsign,
-			TripShortName: trip.TripShortName,
-			DirectionID:   trip.DirectionID,
-			BlockID:       utils.FormBlockID(route.AgencyID, trip.BlockID, trip.ID),
-			ShapeID:       utils.FormCombinedID(route.AgencyID, trip.ShapeID),
-			PeakOffPeak:   0,
-			TimeZone:      "",
+			ID:                   utils.FormCombinedID(route.AgencyID, trip.ID),
+			RouteID:              utils.FormCombinedID(route.AgencyID, trip.RouteID),
+			ServiceID:            utils.FormCombinedID(route.AgencyID, trip.ServiceID),
+			TripHeadsign:         trip.TripHeadsign,
+			TripShortName:        trip.TripShortName,
+			DirectionID:          trip.DirectionID,
+			BlockID:              utils.FormBlockID(route.AgencyID, trip.BlockID, trip.ID),
+			ShapeID:              utils.FormCombinedID(route.AgencyID, trip.ShapeID),
+			PeakOffPeak:          0,
+			TimeZone:             "",
+			WheelchairAccessible: trip.WheelchairAccessible,
 		})
 	}
 	return tripsRefList
@@ -1528,14 +1568,15 @@ func (s *tripReferenceSets) routeList() []models.Route {
 
 func newTripReference(trip gtfsdb.Trip) models.Trip {
 	return models.Trip{
-		ID:            trip.ID,
-		RouteID:       trip.RouteID,
-		ServiceID:     trip.ServiceID,
-		TripHeadsign:  nulls.StringOrEmpty(trip.TripHeadsign),
-		TripShortName: nulls.StringOrEmpty(trip.TripShortName),
-		DirectionID:   nulls.DirectionIDString(trip.DirectionID),
-		BlockID:       nulls.StringOrEmpty(trip.BlockID),
-		ShapeID:       nulls.StringOrEmpty(trip.ShapeID),
+		ID:                   trip.ID,
+		RouteID:              trip.RouteID,
+		ServiceID:            trip.ServiceID,
+		TripHeadsign:         nulls.StringOrEmpty(trip.TripHeadsign),
+		TripShortName:        nulls.StringOrEmpty(trip.TripShortName),
+		DirectionID:          nulls.DirectionIDString(trip.DirectionID),
+		BlockID:              nulls.StringOrEmpty(trip.BlockID),
+		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
+		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
 	}
 }
 
@@ -1546,9 +1587,8 @@ func newTripReference(trip gtfsdb.Trip) models.Trip {
 // The full ID is tried first, then the ID with a trailing numeric suffix
 // stripped, which is how some feeds distinguish duplicated runs. The stripped
 // ID is adopted only once it resolves: handing on an ID that matches no trip is
-// worse than keeping the unresolvable one the feed sent. When neither resolves,
-// the trip comes back zeroed, which the service date resolver reports as the
-// query day.
+// worse than keeping the unresolvable one the feed sent. A zero trip row
+// signals that neither lookup found a static trip.
 func (api *RestAPI) resolveDuplicatedBaseTrip(ctx context.Context, dupTripID string) (string, gtfsdb.Trip, error) {
 	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, dupTripID)
 	if err == nil {

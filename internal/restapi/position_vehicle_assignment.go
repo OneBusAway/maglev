@@ -6,15 +6,28 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	"maglev.onebusaway.org/internal/logging"
 )
+
+// hasVehicleForTrip reports whether a live vehicle serves tripID. List
+// handlers use it to keep running trips listed, so a failed lookup is logged
+// and counts as no vehicle instead of failing the whole list.
+func (api *RestAPI) hasVehicleForTrip(ctx context.Context, tripID string) bool {
+	vehicle, err := api.GtfsManager.GetVehicleForTrip(ctx, tripID)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
+			"vehicle lookup failed", err)
+	}
+	return vehicle != nil
+}
 
 // positionVehicleForTrip follows the shift assignment for anonymous updates,
 // rather than letting a direct trip lookup select a second bus for that record.
-func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) *gtfs.Vehicle {
+func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, serviceDate time.Time) (*gtfs.Vehicle, error) {
 	for _, update := range api.GtfsManager.GetTripUpdatesForTrip(tripID) {
 		if !namesVehicle(update) {
 			if vehicle := api.preferredPositionVehicle(ctx, tripID, serviceDate); vehicle != nil {
-				return vehicle
+				return vehicle, nil
 			}
 		}
 	}

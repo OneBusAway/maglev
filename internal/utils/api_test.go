@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"database/sql"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -388,6 +390,25 @@ func TestMapWheelchairBoarding(t *testing.T) {
 	}
 }
 
+func TestMapTripWheelchairAccessible(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    sql.NullInt64
+		expected string
+	}{
+		{name: "Null", input: sql.NullInt64{}, expected: ""},
+		{name: "Zero", input: sql.NullInt64{Int64: 0, Valid: true}, expected: ""},
+		{name: "Accessible", input: sql.NullInt64{Int64: 1, Valid: true}, expected: models.Accessible},
+		{name: "Not accessible", input: sql.NullInt64{Int64: 2, Valid: true}, expected: models.NotAccessible},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, MapTripWheelchairAccessible(tt.input))
+		})
+	}
+}
+
 func TestParseFloatParam(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -533,6 +554,219 @@ func TestParseFloatParam(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseInt64Param(t *testing.T) {
+	int64Ptr := func(v int64) *int64 { return &v }
+
+	tests := []struct {
+		name            string
+		params          url.Values
+		key             string
+		initialErrors   map[string][]string
+		expectedValue   *int64
+		expectError     bool
+		expectedMessage string
+	}{
+		{
+			name: "Valid positive int64",
+			params: url.Values{
+				"serviceDate": []string{"1291536000000"},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(1291536000000),
+			expectError:   false,
+		},
+		{
+			name: "Valid zero",
+			params: url.Values{
+				"serviceDate": []string{"0"},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(0),
+			expectError:   false,
+		},
+		{
+			name: "Valid negative int64",
+			params: url.Values{
+				"serviceDate": []string{"-1"},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(-1),
+			expectError:   false,
+		},
+		{
+			name: "Valid max int64 boundary",
+			params: url.Values{
+				"serviceDate": []string{fmt.Sprintf("%d", math.MaxInt64)},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(math.MaxInt64),
+			expectError:   false,
+		},
+		{
+			name: "Valid min int64 boundary",
+			params: url.Values{
+				"serviceDate": []string{fmt.Sprintf("%d", math.MinInt64)},
+			},
+			key:           "serviceDate",
+			expectedValue: int64Ptr(math.MinInt64),
+			expectError:   false,
+		},
+		{
+			name: "Overflow max int64 by 1",
+			params: url.Values{
+				"serviceDate": []string{"9223372036854775808"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Underflow min int64 by 1",
+			params: url.Values{
+				"serviceDate": []string{"-9223372036854775809"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Huge overflow",
+			params: url.Values{
+				"serviceDate": []string{"999999999999999999999999999999999999"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Non-numeric string",
+			params: url.Values{
+				"serviceDate": []string{"not_a_number"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Float string rejected",
+			params: url.Values{
+				"serviceDate": []string{"12.34"},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Whitespace padded string rejected",
+			params: url.Values{
+				"serviceDate": []string{" 60 "},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name: "Whitespace only string rejected",
+			params: url.Values{
+				"serviceDate": []string{"   "},
+			},
+			key:             "serviceDate",
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+		{
+			name:          "Missing parameter returns nil without error",
+			params:        url.Values{},
+			key:           "serviceDate",
+			expectedValue: nil,
+			expectError:   false,
+		},
+		{
+			name: "Empty string returns nil without error",
+			params: url.Values{
+				"serviceDate": []string{""},
+			},
+			key:           "serviceDate",
+			expectedValue: nil,
+			expectError:   false,
+		},
+		{
+			name: "Preserves pre-existing errors",
+			params: url.Values{
+				"serviceDate": []string{"invalid"},
+			},
+			key: "serviceDate",
+			initialErrors: map[string][]string{
+				"other": {"pre-existing error"},
+			},
+			expectedValue:   nil,
+			expectError:     true,
+			expectedMessage: `Invalid field value for field "serviceDate".`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			value, errors := ParseInt64Param(tt.params, tt.key, tt.initialErrors)
+			if tt.expectedValue == nil {
+				assert.Nil(t, value)
+			} else {
+				require.NotNil(t, value)
+				assert.Equal(t, *tt.expectedValue, *value)
+			}
+
+			if tt.expectError {
+				require.Contains(t, errors, tt.key)
+				assert.Contains(t, errors[tt.key], tt.expectedMessage)
+			} else {
+				if _, exists := errors[tt.key]; exists {
+					assert.Empty(t, errors[tt.key])
+				}
+			}
+
+			if tt.initialErrors != nil {
+				for key, vals := range tt.initialErrors {
+					if key != tt.key {
+						assert.Equal(t, vals, errors[key])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestParseIntParam_BitSizes(t *testing.T) {
+	// Verify parseIntParam behaves identically across bit sizes (e.g., 32 vs 64).
+	params := url.Values{
+		"int32_overflow": []string{"2147483648"},
+		"int32_valid":    []string{"2147483647"},
+		"spaced":         []string{" 123 "},
+	}
+
+	// 32-bit: 2147483648 overflows
+	val32, errs32 := parseIntParam(params, "int32_overflow", 32, nil)
+	assert.Nil(t, val32)
+	assert.Contains(t, errs32["int32_overflow"], `Invalid field value for field "int32_overflow".`)
+
+	// 64-bit: 2147483648 is valid
+	val64, errs64 := parseIntParam(params, "int32_overflow", 64, nil)
+	require.NotNil(t, val64)
+	assert.Equal(t, int64(2147483648), *val64)
+	assert.Empty(t, errs64)
+
+	// Whitespace: rejected uniformly
+	valSpaced, errsSpaced := parseIntParam(params, "spaced", 64, nil)
+	assert.Nil(t, valSpaced)
+	assert.Contains(t, errsSpaced["spaced"], `Invalid field value for field "spaced".`)
 }
 
 func TestParseTimeParameter(t *testing.T) {
@@ -1316,6 +1550,13 @@ func TestTruncateComment(t *testing.T) {
 	}
 }
 
+func TestTruncateReportField(t *testing.T) {
+	assert.Equal(t, "1_3521", TruncateReportField("1_3521"))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength)))
+	assert.Equal(t, strings.Repeat("a", MaxReportFieldLength), TruncateReportField(strings.Repeat("a", MaxReportFieldLength+1)))
+	assert.Equal(t, strings.Repeat("🦁", MaxReportFieldLength), TruncateReportField(strings.Repeat("🦁", MaxReportFieldLength+1)))
+}
+
 func TestParseRequiredFloatParam(t *testing.T) {
 	t.Run("missing key returns error", func(t *testing.T) {
 		params := url.Values{}
@@ -1595,4 +1836,36 @@ func TestParseBoolParamStrictGrammar(t *testing.T) {
 		assert.True(t, value)
 		assert.NotEmpty(t, errors["flag"])
 	}
+}
+
+func TestParseRouteTypesParam(t *testing.T) {
+	t.Run("repeated parameters", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 3}, got)
+	})
+
+	t.Run("mixed repeated and comma-separated", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"0,1", "3"}}, nil)
+		assert.Empty(t, errs)
+		assert.Equal(t, []int{0, 1, 3}, got)
+	})
+
+	t.Run("invalid second parameter", func(t *testing.T) {
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": {"3", "garbage"}}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Len(t, errs["routeType"], 1)
+	})
+
+	t.Run("token limit across repeated parameters", func(t *testing.T) {
+		values := make([]string, MaxRouteTypeTokens+1)
+		for i := range values {
+			values[i] = "3"
+		}
+		got, errs := ParseRouteTypesParam(url.Values{"routeType": values}, nil)
+		assert.Nil(t, got)
+		require.Contains(t, errs, "routeType")
+		assert.Contains(t, errs["routeType"][0], "too many route types")
+	})
 }

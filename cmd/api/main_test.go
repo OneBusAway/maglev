@@ -97,6 +97,37 @@ func parseDumpConfigJSON(t *testing.T, output string) map[string]any {
 	return dumped
 }
 
+func TestMain_DumpConfigIncludesHost(t *testing.T) {
+	exitCode, output := runMainWithArgs(t, "-host 127.0.0.1 -port 4100 -dump-config", nil)
+	require.Equal(t, 0, exitCode, output)
+
+	dumped := parseDumpConfigJSON(t, output)
+	assert.Equal(t, "127.0.0.1", dumped["host"])
+	assert.Equal(t, float64(4100), dumped["port"])
+}
+
+func TestMain_DumpConfigStaticRefreshInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, want string
+	}{
+		{"configured", "-gtfs-static-refresh-interval 6h", "6h0m0s"},
+		{"default", "", "24h0m0s"},
+		{"minimum", "-gtfs-static-refresh-interval 1m", "1m0s"},
+		{"below minimum", "-gtfs-static-refresh-interval 1s", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exitCode, output := runMainWithArgs(t, "-dump-config "+tc.args, nil)
+			if tc.want == "" {
+				require.Equal(t, 1, exitCode, output)
+				assert.Contains(t, output, "gtfs-static-refresh-interval must be a duration of at least 1 minute")
+				return
+			}
+			require.Equal(t, 0, exitCode, output)
+			assert.Equal(t, tc.want, parseDumpConfigJSON(t, output)["gtfs-static-refresh-interval"])
+		})
+	}
+}
+
 func TestMain_CommandLineFlagsPassValidation(t *testing.T) {
 	tests := []struct {
 		name                string

@@ -165,7 +165,7 @@ func (c *Client) backfillStopRouteIndex(ctx context.Context) error {
 }
 
 // backfillTripGeometry builds shape_derived_distances, trip_geometry, and
-// trip_stop_distances for a database imported before schemaVersion 2. An import
+// trip_stop_distances for a database imported before schemaVersion 7. An import
 // is skipped when the feed hash is unchanged, so upgraded databases would
 // otherwise keep empty geometry tables until the next feed change.
 func (c *Client) backfillTripGeometry(ctx context.Context) error {
@@ -173,8 +173,8 @@ func (c *Client) backfillTripGeometry(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to check trip geometry tables: %w", err)
 	}
-	needsTrips := state.HasTrips != 0 && state.HasTripGeometry == 0
-	needsShapes := state.HasShapes != 0 && state.HasShapeDerivedDistances == 0
+	needsTrips := state.HasTrips && !state.HasTripGeometry
+	needsShapes := state.HasShapes && !state.HasShapeDerivedDistances
 	if !needsTrips && !needsShapes {
 		return nil
 	}

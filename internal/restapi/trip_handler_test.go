@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/utils"
@@ -181,4 +184,98 @@ func TestTripHandler_BlocklessTripUsesTripIDAsBlockID(t *testing.T) {
 	_, details := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-details/"+combinedTripID+".json?key=TEST")
 	require.Len(t, details.Data.References.Trips, 1)
 	assert.Equal(t, combinedTripID, details.Data.References.Trips[0].BlockID)
+}
+
+func TestTripHandler_WheelchairAccessible(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+
+	const (
+		agencyID  = "WAAgency"
+		routeID   = "WARoute"
+		serviceID = "WAService"
+	)
+
+	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID: agencyID, Name: "WA Transit", Url: "http://wa.example.com", Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+		ID: routeID, AgencyID: agencyID, ShortName: nulls.String("1"), Type: 3,
+	})
+	require.NoError(t, err)
+	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+		ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+		StartDate: "20250101", EndDate: "20991231",
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		tripID   string
+		dbVal    sql.NullInt64
+		expected string
+	}{
+		{name: "accessible", tripID: "trip_acc", dbVal: nulls.Int64(1), expected: models.Accessible},
+		{name: "not accessible", tripID: "trip_noacc", dbVal: nulls.Int64(2), expected: models.NotAccessible},
+		{name: "unknown omitted", tripID: "trip_unk", dbVal: sql.NullInt64{}, expected: ""},
+	}
+
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: "wa_stop", Name: nulls.String("WA Stop"), Lat: 40.5865, Lon: -122.3917,
+	})
+	require.NoError(t, err)
+
+	for i, tc := range cases {
+		_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID:                   tc.tripID,
+			RouteID:              routeID,
+			ServiceID:            serviceID,
+			WheelchairAccessible: tc.dbVal,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID:        tc.tripID,
+			StopID:        "wa_stop",
+			StopSequence:  1,
+			ArrivalTime:   int64(28800 + i*600),
+			DepartureTime: int64(28800 + i*600),
+		})
+		require.NoError(t, err)
+	}
+
+	rebuildStopIndexes(t, api)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, model := callAPIHandler[TripEntryResponse](t, api,
+				"/api/where/trip/"+utils.FormCombinedID(agencyID, tc.tripID)+".json?key=TEST")
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tc.expected, model.Data.Entry.WheelchairAccessible)
+		})
+	}
+
+	t.Run("arrivals-and-departures-for-stop trip references include wheelchairAccessible", func(t *testing.T) {
+		type arrivalsRefEnvelope struct {
+			Data struct {
+				References struct {
+					Trips []models.Trip `json:"trips"`
+				} `json:"references"`
+			} `json:"data"`
+		}
+		resp, model := callAPIHandler[arrivalsRefEnvelope](t, api,
+			"/api/where/arrivals-and-departures-for-stop/"+utils.FormCombinedID(agencyID, "wa_stop")+".json?key=TEST&minutesBefore=1440&minutesAfter=1440")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		byID := make(map[string]models.Trip)
+		for _, tr := range model.Data.References.Trips {
+			byID[tr.ID] = tr
+		}
+		for _, tc := range cases {
+			assert.Equal(t, tc.expected, byID[utils.FormCombinedID(agencyID, tc.tripID)].WheelchairAccessible)
+		}
+	})
 }

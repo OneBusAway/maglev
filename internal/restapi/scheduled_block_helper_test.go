@@ -610,6 +610,52 @@ func TestBlockTripIDsForServiceDate_FallsBackForBlocklessTrip(t *testing.T) {
 	assert.Equal(t, []string{"blockless"}, ids, "a trip with no block is its own one-trip block")
 }
 
+func TestBlockTripIDsForServiceDate_BlocklessTripSharesID(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	ctx := context.Background()
+	queries := api.GtfsManager.GtfsDB.Queries
+
+	// Retrieve an existing active service on rabaServiceDate.
+	serviceIDs, err := queries.GetActiveServiceIDsForDate(ctx, rabaServiceDate.Format("20060102"))
+	require.NoError(t, err)
+	require.NotEmpty(t, serviceIDs)
+	serviceID := serviceIDs[0]
+
+	// Use a dedicated route for this test to avoid polluting existing routes.
+	agencies := mustGetAgencies(t, api)
+	require.NotEmpty(t, agencies)
+	const testRouteID = "blockless-test-route"
+	_, err = queries.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+		ID:       testRouteID,
+		AgencyID: agencies[0].ID,
+		Type:     3,
+	})
+	require.NoError(t, err)
+
+	// Blockless trip 'X'
+	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID:        "X",
+		RouteID:   testRouteID,
+		ServiceID: serviceID,
+		BlockID:   nulls.String(""),
+	})
+	require.NoError(t, err)
+
+	// Trip 'Y' with block_id = "X"
+	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID:        "Y",
+		RouteID:   testRouteID,
+		ServiceID: serviceID,
+		BlockID:   nulls.String("X"),
+	})
+	require.NoError(t, err)
+
+	ids := api.blockTripIDsForServiceDate(ctx, "X", rabaServiceDate)
+	assert.ElementsMatch(t, []string{"Y", "X"}, ids,
+		"blockTripIDsForServiceDate for blockless trip X should return both trips sharing the block")
+}
+
 func TestLoadBlockTripData_PopulatesStopTimesAndShape(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -2274,4 +2320,41 @@ func TestRepeatedVisitsUseEarlierEquivalentPass(t *testing.T) {
 	cumulative := preCalculateCumulativeDistances(shape)
 	distances := projectStopsInSequence([]string{"A", "A"}, map[string]gtfsdb.Stop{"A": {}}, shape, cumulative)
 	require.Equal(t, []float64{0, cumulative[2]}, distances)
+}
+
+func TestPositionAndOrientationAtDistance_DuplicatePoints(t *testing.T) {
+	tests := []struct {
+		name     string
+		dis      float64
+		shape    []gtfsdb.GetShapePointsByTripIDRow
+		expected float64
+	}{
+		{
+			name: "Duplicates and non duplicates",
+			dis:  0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 41.0, Lon: -122.0},
+			},
+			expected: 90.0,
+		},
+		{
+			name: "Duplicates only",
+			dis:  0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+			},
+			expected: -1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			shape := shapeRowsToPoints(tc.shape)
+			_, got := positionAndOrientationAtDistance(shape, preCalculateCumulativeDistances(shape), tc.dis)
+			assert.InDelta(t, tc.expected, got, 1e-6)
+		})
+	}
 }
