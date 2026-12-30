@@ -13,7 +13,10 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
-const vehicleStoppedAt = gtfs.CurrentStatus(1)
+const (
+	vehicleInTransitTo = gtfs.CurrentStatus(2)
+	vehicleStoppedAt   = gtfs.CurrentStatus(1)
+)
 
 // statusStops is the part of a trip status that says where the vehicle is
 // along its stops.
@@ -53,6 +56,34 @@ func loopFeedStatusStops(
 	return statusStops{status.ClosestStop, status.ClosestStopTimeOffset, status.NextStop, status.NextStopTimeOffset}
 }
 
+// The hub is sequence 20 (08:10) and sequence 40 (08:30) of the same trip.
+func TestTripStatusStopsWhenTripRepeatsStop(t *testing.T) {
+	hub := utils.FormCombinedID(loopAgencyID, loopStopHubID)
+	far := utils.FormCombinedID(loopAgencyID, loopStopFarID)
+	end := utils.FormCombinedID(loopAgencyID, loopStopEndID)
+
+	tests := []struct {
+		name          string
+		timeOfDay     time.Duration
+		sequence      uint32
+		currentStatus gtfs.CurrentStatus
+		want          statusStops
+	}{
+		{"stopped at the first visit", 8*time.Hour + 10*time.Minute, 20, vehicleStoppedAt, statusStops{hub, 0, far, 600}},
+		{"stopped at the second visit", 8*time.Hour + 30*time.Minute, 40, vehicleStoppedAt, statusStops{hub, 0, end, 600}},
+		{"on the way to the second visit", 8*time.Hour + 25*time.Minute, 40, vehicleInTransitTo, statusStops{hub, 300, hub, 300}},
+		// Sequence 30 is the far stop, so stop_id decides and its first visit is used.
+		{"sequence of another stop", 8*time.Hour + 10*time.Minute, 30, vehicleStoppedAt, statusStops{hub, 0, far, 600}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := loopFeedStatusStops(t, loopFixtureFiles(), loopFixtureServiceDate.Add(tt.timeOfDay),
+				loopTripID, loopTripID, loopStopHubID, tt.sequence, tt.currentStatus)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 // Trips A, B and C are one block. The vehicle is stopped at the last stop of B,
 // so its next stop is the first stop of C, also when the request is for A.
 func TestTripStatusNextStopFollowsVehicleTrip(t *testing.T) {
@@ -76,6 +107,7 @@ func TestTripStatusNextStopFollowsVehicleTrip(t *testing.T) {
 
 	for _, vehicle := range []struct{ name, stopID string }{
 		{"sequence only", ""},
+		{"stop_id and sequence", loopStopEndID},
 	} {
 		for _, queriedTripID := range []string{"A", "B"} {
 			t.Run(vehicle.name+", trip "+queriedTripID, func(t *testing.T) {
