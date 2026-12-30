@@ -665,9 +665,7 @@ func (api *RestAPI) arrivalsForStops(ctx context.Context, in multiStopArrivalsIn
 // applyLocationArrivalPredictions resolves fallback times before sorting so
 // maxCount ranks the same arrival times that the response will publish.
 func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrivals []statusPendingArrival, samples deviationSampleCache) error {
-	if len(api.GtfsManager.GetAllTripUpdates()) == 0 {
-		return nil
-	}
+	// A position-only vehicle has no trip update to find, so the row check below decides.
 	for i := range arrivals {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -695,7 +693,7 @@ func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending 
 		clearPrediction(&pending.arrival)
 		return
 	}
-	if pending.arrival.Predicted || !prepared.extras.deviationResolved {
+	if pending.arrival.Predicted || (!prepared.extras.deviationResolved && !prepared.extras.positionOnly) {
 		return
 	}
 	if len(api.statusStopTimes(ctx, prepared.input.dbTripID)) > 0 {

@@ -1673,10 +1673,7 @@ func TestPluralArrivals_NoRealTimeDataUsesZeroPredictionTimes(t *testing.T) {
 	t.Fatalf("expected to find arrival for trip %s", expectedTripID)
 }
 
-// TestPluralArrivals_VehiclePositionAloneDoesNotPredict verifies that a
-// fresh vehicle position without a TripUpdate leaves the arrival unpredicted.
-// Java never builds a VehicleLocationRecord from a position alone.
-func TestPluralArrivals_VehiclePositionAloneDoesNotPredict(t *testing.T) {
+func TestPluralArrivals_VehiclePositionAlonePredicts(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)
 	defer api.Shutdown()
@@ -1692,7 +1689,77 @@ func TestPluralArrivals_VehiclePositionAloneDoesNotPredict(t *testing.T) {
 
 	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
 	require.NotNil(t, a.TripStatus)
-	assert.False(t, a.Predicted, "a vehicle position alone does not predict the arrival")
+	assert.True(t, a.Predicted, "a position-only record predicts at its scheduled time")
+	assert.Equal(t, a.ScheduledArrivalTime.UnixMilli(), a.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, a.ScheduledDepartureTime.UnixMilli(), a.PredictedDepartureTime.UnixMilli())
+}
+
+func TestPluralArrivals_MixedFeedKeepsTripUpdateRecords(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, combinedStopID, positionOnlyTripID, _ := setupDelayPropTestData(t, api, 1)
+	updateTripID := addSecondBlockTrip(t, api)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", positionOnlyTripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+	api.GtfsManager.MockAddVehicleWithOptions("v2", updateTripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+	delay := 3 * time.Minute
+	api.GtfsManager.MockAddTripUpdate(updateTripID, &delay, nil)
+
+	_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(combinedStopID))
+
+	positionOnly := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", positionOnlyTripID))
+	require.NotNil(t, positionOnly.TripStatus)
+	assert.True(t, positionOnly.Predicted, "the position-only block still predicts")
+	assert.Equal(t, positionOnly.ScheduledArrivalTime.UnixMilli(), positionOnly.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, positionOnly.ScheduledDepartureTime.UnixMilli(), positionOnly.PredictedDepartureTime.UnixMilli())
+
+	withUpdate := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", updateTripID))
+	require.NotNil(t, withUpdate.TripStatus)
+	assert.True(t, withUpdate.Predicted)
+	assert.Equal(t, withUpdate.ScheduledArrivalTime.Add(delay).UnixMilli(), withUpdate.PredictedArrivalTime.UnixMilli(),
+		"a block with a TripUpdate keeps its own deviation")
+}
+
+func TestPluralArrivals_StaleVehiclePositionDoesNotPredict(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, combinedStopID, tripID, _ := setupDelayPropTestData(t, api, 1)
+	// Past the 15-minute stale threshold.
+	stale := mockClock.Now().Add(-30 * time.Minute)
+	api.GtfsManager.MockAddVehicleWithOptions("v1", tripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &stale})
+
+	_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(combinedStopID))
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	assert.False(t, a.Predicted)
+	assert.True(t, a.PredictedArrivalTime.IsZero())
+	assert.True(t, a.PredictedDepartureTime.IsZero())
+}
+
+// The canceled update is on the earlier trip of the block, so the vehicle itself
+// stays scheduled.
+func TestPluralArrivals_CanceledBlockUpdateIsNotPredicted(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, combinedStopID, tripID, _ := setupDelayPropTestData(t, api, 1)
+	addCanceledEarlierTripUpdate(t, api)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", tripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(combinedStopID))
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	require.NotNil(t, a.TripStatus)
+	assert.False(t, a.Predicted, "a canceled block update is not a position-only record")
 	assert.True(t, a.PredictedArrivalTime.IsZero())
 	assert.True(t, a.PredictedDepartureTime.IsZero())
 }
@@ -2175,6 +2242,41 @@ func addEarlierBlockTripSTU(t *testing.T, api *RestAPI, delay time.Duration) {
 			Arrival: &gtfs.StopTimeEvent{Delay: &delay},
 		},
 	})
+}
+
+// addSecondBlockTrip adds a trip in its own block, at the same stop and times.
+func addSecondBlockTrip(t *testing.T, api *RestAPI) string {
+	t.Helper()
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+
+	tripID := "dp-trip-second-" + t.Name()
+	_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+		BlockID: nulls.String("dp-block-second-" + t.Name()),
+	})
+	require.NoError(t, err)
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripID, StopID: "dp-stop", StopSequence: 1,
+		ArrivalTime:   int64(8 * time.Hour),
+		DepartureTime: int64(8*time.Hour + 5*time.Minute),
+	})
+	require.NoError(t, err)
+	return tripID
+}
+
+// addCanceledEarlierTripUpdate adds an earlier trip to the block and a CANCELED update.
+func addCanceledEarlierTripUpdate(t *testing.T, api *RestAPI) string {
+	t.Helper()
+	earlierTripID := addEarlierBlockTrip(t, api)
+	api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+		ID: gtfs.TripID{
+			ID:                   earlierTripID,
+			RouteID:              "dp-route",
+			ScheduleRelationship: gtfsrt.TripDescriptor_CANCELED,
+		},
+	})
+	return earlierTripID
 }
 
 // A delay past one hour is discarded, so a predicted time inside the window

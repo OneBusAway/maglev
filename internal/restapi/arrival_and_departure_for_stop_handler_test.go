@@ -659,7 +659,7 @@ func TestArrivalAndDepartureForStop_NoRealTimeDataUsesZeroPredictionTimes(t *tes
 	assert.True(t, entry.LastUpdateTime.IsZero())
 }
 
-func TestArrivalAndDepartureForStop_VehiclePositionAloneIsNotPredicted(t *testing.T) {
+func TestArrivalAndDepartureForStop_VehiclePositionAlonePredicts(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)
 	defer api.Shutdown()
@@ -684,9 +684,9 @@ func TestArrivalAndDepartureForStop_VehiclePositionAloneIsNotPredicted(t *testin
 
 	entry := model.Data.Entry
 	require.NotNil(t, entry.TripStatus)
-	assert.False(t, entry.Predicted, "a vehicle position alone does not predict the arrival")
-	assert.True(t, entry.PredictedArrivalTime.IsZero())
-	assert.True(t, entry.PredictedDepartureTime.IsZero())
+	assert.True(t, entry.Predicted, "a position-only record predicts at its scheduled time")
+	assert.Equal(t, entry.ScheduledArrivalTime.UnixMilli(), entry.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, entry.ScheduledDepartureTime.UnixMilli(), entry.PredictedDepartureTime.UnixMilli())
 }
 
 func TestArrivalAndDepartureForStop_BlockNotActiveIsNotPredicted(t *testing.T) {

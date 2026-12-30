@@ -33,6 +33,9 @@ type tripStatusExtras struct {
 	// TripUpdate inside Java's blockNotActive window. A vehicle position
 	// alone does not resolve a deviation.
 	deviationResolved bool
+	// positionOnly marks the record Java builds from a position alone;
+	// deviationResolved stays false because no TripUpdate resolved it.
+	positionOnly bool
 	// recordDiscarded reports that the TripUpdate's deviation exceeded one
 	// hour, so Java drops the VehicleLocationRecord and predicted stays false.
 	recordDiscarded bool
@@ -317,6 +320,11 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 	// into effectiveTime / stop-offset math for every arrival on this trip.
 	updates, scheduleDeviation, hasRealtimeTripUpdate, discarded := api.statusRecordDeviation(ctx, input, extras.blockTripIDs)
 
+	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
+	// A canceled update is hidden at the response bean layer (hideCanceledTrips,
+	// ArrivalsAndDeparturesBeanServiceImpl.java:267), so it is not a position-only record.
+	extras.positionOnly = !hasRealtimeTripUpdate && !discarded && hasVehicleRealtimeData && len(updates) == 0
+
 	if hasRealtimeTripUpdate {
 		status.ScheduleDeviation = scheduleDeviation
 	}
@@ -331,7 +339,6 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 		}
 	}
 
-	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
 	if discarded {
 		status.SetPredicted(false)
 	} else {
@@ -960,8 +967,9 @@ type scheduleDeviationFallback struct {
 //   - Canceled trips are never predicted.
 //   - A TripUpdate whose deviation exceeds one hour does not resolve a
 //     deviation, so the usable-deviation check leaves it unpredicted.
-//   - A fresh vehicle position with no TripUpdate is not an arrival
-//     record, so predicted stays false and both predicted times stay zero.
+//   - A fresh vehicle position whose block retains no TripUpdate predicts at
+//     the scheduled times (GtfsRealtimeTripLibrary.java:1104-1105). A canceled
+//     update is hidden at the bean layer and is not this case.
 //   - When the block's StopTimeUpdates yield deviation samples,
 //     getBestScheduleDeviation takes the last sample at or before the stop
 //     and refuses to propagate upstream, so a stop before every sample is
@@ -974,7 +982,7 @@ func (api *RestAPI) predictedTimesFromScheduleDeviation(ctx context.Context, in 
 	if in.status != nil && in.status.Status == "CANCELED" {
 		return time.Time{}, time.Time{}, false
 	}
-	hasUsableDeviation := in.status != nil && in.extras != nil && in.extras.deviationResolved
+	hasUsableDeviation := in.status != nil && in.extras != nil && (in.extras.deviationResolved || in.extras.positionOnly)
 	if !hasUsableDeviation {
 		return time.Time{}, time.Time{}, false
 	}

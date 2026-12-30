@@ -1063,7 +1063,7 @@ func TestAddRouteAlertsForStopsKeepsAgencyUnderscore(t *testing.T) {
 	assert.NotContains(t, ids, utils.FormCombinedID("a", alertID))
 }
 
-func TestArrivalsAndDeparturesForLocation_VehiclePositionAloneIsNotPredicted(t *testing.T) {
+func TestArrivalsAndDeparturesForLocation_VehiclePositionAlonePredicts(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)
 	defer api.Shutdown()
@@ -1081,7 +1081,82 @@ func TestArrivalsAndDeparturesForLocation_VehiclePositionAloneIsNotPredicted(t *
 
 	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
 	require.NotNil(t, a.TripStatus)
-	assert.False(t, a.Predicted, "a vehicle position alone does not predict the arrival")
+	assert.True(t, a.Predicted, "a position-only record predicts at its scheduled time")
+	assert.Equal(t, a.ScheduledArrivalTime.UnixMilli(), a.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, a.ScheduledDepartureTime.UnixMilli(), a.PredictedDepartureTime.UnixMilli())
+}
+
+func TestArrivalsAndDeparturesForLocation_MixedFeedKeepsTripUpdateRecords(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, positionOnlyTripID, _ := setupDelayPropTestData(t, api, 1)
+	updateTripID := addSecondBlockTrip(t, api)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", positionOnlyTripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+	api.GtfsManager.MockAddVehicleWithOptions("v2", updateTripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+	delay := 3 * time.Minute
+	api.GtfsManager.MockAddTripUpdate(updateTripID, &delay, nil)
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=47&lon=-122&radius=500")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	positionOnly := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", positionOnlyTripID))
+	require.NotNil(t, positionOnly.TripStatus)
+	assert.True(t, positionOnly.Predicted)
+	assert.Equal(t, positionOnly.ScheduledArrivalTime.UnixMilli(), positionOnly.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, positionOnly.ScheduledDepartureTime.UnixMilli(), positionOnly.PredictedDepartureTime.UnixMilli())
+
+	withUpdate := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", updateTripID))
+	require.NotNil(t, withUpdate.TripStatus)
+	assert.True(t, withUpdate.Predicted)
+	assert.Equal(t, withUpdate.ScheduledArrivalTime.Add(delay).UnixMilli(), withUpdate.PredictedArrivalTime.UnixMilli(),
+		"a block with a TripUpdate keeps its own deviation")
+}
+
+func TestArrivalsAndDeparturesForLocation_CanceledBlockUpdateIsNotPredicted(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+	addCanceledEarlierTripUpdate(t, api)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", tripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=47&lon=-122&radius=500")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	require.NotNil(t, a.TripStatus)
+	assert.False(t, a.Predicted, "a canceled block update is not a position-only record")
+	assert.True(t, a.PredictedArrivalTime.IsZero())
+	assert.True(t, a.PredictedDepartureTime.IsZero())
+}
+
+func TestArrivalsAndDeparturesForLocation_DiscardedLongDelayIsNotPredicted(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, tripID, _ := setupDelayPropTestData(t, api, 1)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", tripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+	addDownstreamSTU(t, api, tripID, 2*time.Hour)
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=47&lon=-122&radius=500")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	require.NotNil(t, a.TripStatus)
+	assert.False(t, a.Predicted, "a discarded record is not predicted")
 	assert.True(t, a.PredictedArrivalTime.IsZero())
 	assert.True(t, a.PredictedDepartureTime.IsZero())
 }
