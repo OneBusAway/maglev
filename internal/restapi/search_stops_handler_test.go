@@ -215,6 +215,19 @@ func TestSearchStopsHandlerSpecialCharactersOnly(t *testing.T) {
 	assert.Empty(t, stopsResp.Data.List)
 }
 
+func TestSearchStopsHandlerNullCharacterInput(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	_, want := callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"montg lib"}}))
+	require.NotEmpty(t, want.Data.List)
+
+	resp, stopsResp := callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"montg\x00lib"}}))
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, want.Data.List, stopsResp.Data.List)
+}
+
 func TestSearchStopsHandlerMaxCountBoundaries(t *testing.T) {
 	tests := []struct {
 		name                 string
@@ -294,6 +307,7 @@ func TestSanitizeFTS5Query(t *testing.T) {
 		{"angle brackets", "test<foo>bar", "test foo bar"},
 		{"tilde character", "test~2", "test 2"},
 		{"pipe character", "test|foo", "test foo"},
+		{"null character", "test\x00foo", "test foo"},
 		{"operator word NEAR preserved", "test NEAR foo", "test NEAR foo"},
 		{"operator word near preserved", "test near foo", "test near foo"},
 	}

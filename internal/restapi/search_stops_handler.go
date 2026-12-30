@@ -15,8 +15,9 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
-// Pre-compiled regex pattern for FTS5 query sanitization
-var fts5SpecialCharsRegex = regexp.MustCompile(`[*"():^$@#~<>{}[\]\\|&!]`)
+// Pre-compiled regex pattern for FTS5 query sanitization. It includes the null
+// character, because FTS5 stops reading the query there.
+var fts5SpecialCharsRegex = regexp.MustCompile(`[\x00*"():^$@#~<>{}[\]\\|&!]`)
 
 // GTFS extended special-vehicle route types. A stop served by exactly one route of
 // one of these types is excluded from stop search results.

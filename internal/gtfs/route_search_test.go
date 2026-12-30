@@ -74,6 +74,11 @@ func TestBuildRouteSearchQuery(t *testing.T) {
 			input:    "  route   one  ",
 			expected: `"route"* OR "one"*`,
 		},
+		{
+			name:     "NullCharacter",
+			input:    "route\x00one",
+			expected: `"route"* OR "one"*`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -95,6 +100,7 @@ func TestBuildRoutePhraseQuery(t *testing.T) {
 		{"SeparatorTokenIsDropped", "Seattle - Tacoma", `^"seattle tacoma"*`},
 		{"PunctuationOnlySecondWordIsSingleWord", "route !", `"route"*`},
 		{"EmbeddedDoubleQuotesEscaped", `the "quick" route`, `^"the ""quick"" route"*`},
+		{"NullCharacterIsSpace", "Airport\x00Express", `^"airport express"*`},
 		{"PunctuationOnly", "%", ""},
 		{"Empty", "", ""},
 	}

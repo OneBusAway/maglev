@@ -11,13 +11,19 @@ import (
 	"maglev.onebusaway.org/internal/utils"
 )
 
+// splitSearchTerms lowercases input and splits it on whitespace. A null character
+// counts as whitespace, because FTS5 stops reading the query there.
+func splitSearchTerms(input string) []string {
+	return strings.Fields(strings.ReplaceAll(strings.ToLower(input), "\x00", " "))
+}
+
 // buildRouteSearchQuery normalizes user input into an FTS5-safe prefix search query.
 // Terms are ORed together to match legacy Java's default Lucene operator
 // (QueryParserBase defaults to OR_OPERATOR, and RouteCollectionSearchServiceImpl
 // never overrides it), so a query where only some terms match still returns those
 // partial matches instead of nothing.
 func buildRouteSearchQuery(input string) string {
-	terms := strings.Fields(strings.ToLower(input))
+	terms := splitSearchTerms(input)
 	safeTerms := make([]string, 0, len(terms))
 
 	for _, term := range terms {
@@ -46,7 +52,7 @@ func buildRouteSearchQuery(input string) string {
 // Separators such as " - " drop out because FTS5 tokenizes them to nothing.
 func buildRoutePhraseQuery(input string) string {
 	var terms []string
-	for _, term := range strings.Fields(strings.ToLower(input)) {
+	for _, term := range splitSearchTerms(input) {
 		if utils.ContainsLetterOrDigit(term) {
 			terms = append(terms, strings.ReplaceAll(term, `"`, `""`))
 		}
