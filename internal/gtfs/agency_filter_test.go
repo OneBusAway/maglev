@@ -372,6 +372,16 @@ func TestAlertMatchesAgency(t *testing.T) {
 			allowed: map[string]bool{"agency-A": true},
 			want:    false,
 		},
+		{
+			name: "unknown trip with a blank allowed agency",
+			alert: gtfs.Alert{
+				InformedEntities: []gtfs.AlertInformedEntity{
+					{TripID: &gtfs.TripID{ID: "T999"}},
+				},
+			},
+			allowed: map[string]bool{"agency-A": true, "": true},
+			want:    false,
+		},
 	}
 
 	routeAgencyMap := routeAgencyMapFor(t, manager, []string{"R1", "R2", "R999"})

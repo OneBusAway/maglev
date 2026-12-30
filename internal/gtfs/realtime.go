@@ -1535,7 +1535,8 @@ func informedEntityMatchesAgency(entity gtfs.AlertInformedEntity, allowed map[st
 		if agencyID, ok := routeAgencyMap[entity.TripID.RouteID]; ok {
 			return allowed[agencyID]
 		}
-		return allowed[tripRoutes[entity.TripID.ID].agencyID]
+		route, ok := tripRoutes[entity.TripID.ID]
+		return ok && allowed[route.agencyID]
 	}
 	return false
 }
