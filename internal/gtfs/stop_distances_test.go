@@ -198,15 +198,16 @@ func TestPrecomputeDirections_StopDistancePlaceholders(t *testing.T) {
 	}
 }
 
-// failingShapeDB fails reads of one shape's points.
+// failingShapeDB fails reads of one shape's points with err.
 type failingShapeDB struct {
 	gtfsdb.DBTX
 	shapeID string
+	err     error
 }
 
 func (db failingShapeDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if strings.HasPrefix(query, "-- name: GetShapePointsWithDistance :many") && len(args) > 0 && args[0] == db.shapeID {
-		return nil, errors.New("temporary shape read failure")
+		return nil, db.err
 	}
 	return db.DBTX.QueryContext(ctx, query, args...)
 }
@@ -230,10 +231,32 @@ INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_seq
 
 	for _, shapeID := range []string{"SH1", "SH2"} {
 		t.Run(shapeID, func(t *testing.T) {
-			calculator := NewAdvancedDirectionCalculator(gtfsdb.New(failingShapeDB{DBTX: client.DB, shapeID: shapeID}))
+			calculator := NewAdvancedDirectionCalculator(gtfsdb.New(failingShapeDB{DBTX: client.DB, shapeID: shapeID, err: errors.New("temporary shape read failure")}))
 			direction, err := calculator.computeFromShapes(context.Background(), "S4")
-			require.Error(t, err)
+			require.ErrorContains(t, err, shapeID)
 			assert.Empty(t, direction)
+		})
+	}
+}
+
+// A shape read failure is logged once, and a cancellation not at all.
+func TestCalculateStopDirection_ShapeReadErrorLogging(t *testing.T) {
+	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "900", "2000", "3000"}, increasingDirectionShape))
+	tests := []struct {
+		name     string
+		err      error
+		wantLogs int
+	}{
+		{"failure", errors.New("temporary shape read failure"), 1},
+		{"cancellation", context.Canceled, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calculator := NewAdvancedDirectionCalculator(gtfsdb.New(failingShapeDB{DBTX: client.DB, shapeID: "SH1", err: tt.err}))
+			logs := captureStructuredLogOutput(t)
+
+			assert.Empty(t, calculator.CalculateStopDirection(context.Background(), "S4"))
+			assert.Equal(t, tt.wantLogs, strings.Count(logs.String(), "\n"))
 		})
 	}
 }

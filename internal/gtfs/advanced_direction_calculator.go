@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -160,8 +161,6 @@ func (adc *AdvancedDirectionCalculator) computeFromShapes(ctx context.Context, s
 	counted := make(map[shapeOrientationKey]bool)
 	var orientations []float64
 
-	var lastTransientErr error
-
 	for _, stopTrip := range stopTrips {
 		if !stopTrip.ShapeID.Valid {
 			continue
@@ -178,25 +177,18 @@ func (adc *AdvancedDirectionCalculator) computeFromShapes(ctx context.Context, s
 		// Calculate orientation at this stop location using shape point window
 		orientation, err := adc.calculateOrientationAtStop(ctx, key.shapeID, key.distTraveled, stopTrip.Lat, stopTrip.Lon)
 		if err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				slog.Warn("failed to calculate orientation at stop",
-					slog.String("stopID", stopID),
-					slog.String("shapeID", key.shapeID),
-					slog.String("error", err.Error()))
-				lastTransientErr = err
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
 			}
-			continue
+			// A direction from only the other shapes can be wrong, and the import
+			// would store it until the next one.
+			return "", fmt.Errorf("shape %s: %w", key.shapeID, err)
 		}
 
 		counted[key] = true
 		orientations = append(orientations, orientation)
 	}
 
-	// A direction from only some of the shapes can be wrong, and the import would
-	// store it until the next one.
-	if lastTransientErr != nil {
-		return "", lastTransientErr
-	}
 	if len(orientations) == 0 {
 		return "", nil
 	}
