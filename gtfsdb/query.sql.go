@@ -2625,87 +2625,6 @@ func (q *Queries) GetFrequenciesForTrips(ctx context.Context, tripIds []string) 
 	return items, nil
 }
 
-const getFrequencyStopTimesForStopInWindow = `-- name: GetFrequencyStopTimesForStopInWindow :many
-SELECT DISTINCT
-    st.trip_id,
-    st.arrival_time,
-    st.departure_time,
-    st.stop_id,
-    st.stop_sequence,
-    st.stop_headsign,
-    t.route_id,
-    t.service_id,
-    t.trip_headsign,
-    t.block_id,
-    COALESCE((SELECT first.departure_time
-        FROM stop_times first
-        WHERE first.trip_id = (SELECT ff.trip_id FROM frequencies ff WHERE ff.trip_id = st.trip_id LIMIT 1)
-        ORDER BY first.stop_sequence
-        LIMIT 1), st.departure_time) AS first_departure_time
-FROM stop_times st
-         JOIN trips t ON st.trip_id = t.id
-         JOIN frequencies f ON f.trip_id = st.trip_id
-WHERE st.stop_id = ?1
-  AND f.end_time + (st.departure_time - first_departure_time) >= ?2
-  AND f.start_time + (st.arrival_time - first_departure_time) <= ?3
-ORDER BY st.arrival_time
-`
-
-type GetFrequencyStopTimesForStopInWindowParams struct {
-	StopID           string
-	WindowStartNanos int64
-	WindowEndNanos   int64
-}
-
-type GetFrequencyStopTimesForStopInWindowRow struct {
-	TripID             string
-	ArrivalTime        int64
-	DepartureTime      int64
-	StopID             string
-	StopSequence       int64
-	StopHeadsign       sql.NullString
-	RouteID            string
-	ServiceID          string
-	TripHeadsign       sql.NullString
-	BlockID            sql.NullString
-	FirstDepartureTime int64
-}
-
-func (q *Queries) GetFrequencyStopTimesForStopInWindow(ctx context.Context, arg GetFrequencyStopTimesForStopInWindowParams) ([]GetFrequencyStopTimesForStopInWindowRow, error) {
-	rows, err := q.query(ctx, q.getFrequencyStopTimesForStopInWindowStmt, getFrequencyStopTimesForStopInWindow, arg.StopID, arg.WindowStartNanos, arg.WindowEndNanos)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetFrequencyStopTimesForStopInWindowRow
-	for rows.Next() {
-		var i GetFrequencyStopTimesForStopInWindowRow
-		if err := rows.Scan(
-			&i.TripID,
-			&i.ArrivalTime,
-			&i.DepartureTime,
-			&i.StopID,
-			&i.StopSequence,
-			&i.StopHeadsign,
-			&i.RouteID,
-			&i.ServiceID,
-			&i.TripHeadsign,
-			&i.BlockID,
-			&i.FirstDepartureTime,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getFrequencyStopTimesForStopsInWindow = `-- name: GetFrequencyStopTimesForStopsInWindow :many
 SELECT DISTINCT
     st.trip_id,
@@ -2720,14 +2639,15 @@ SELECT DISTINCT
     t.block_id,
     COALESCE((SELECT first.departure_time
         FROM stop_times first
-        WHERE first.trip_id = (SELECT ff.trip_id FROM frequencies ff WHERE ff.trip_id = st.trip_id LIMIT 1)
+        WHERE first.trip_id = st.trip_id
         ORDER BY first.stop_sequence
         LIMIT 1), st.departure_time) AS first_departure_time
-FROM stop_times st
-         JOIN trips t ON st.trip_id = t.id
-         JOIN frequencies f ON f.trip_id = st.trip_id
-WHERE f.end_time + (st.departure_time - first_departure_time) >= ?1
-  AND f.start_time + (st.arrival_time - first_departure_time) <= ?2
+FROM frequencies f
+         JOIN stop_times st ON st.trip_id = f.trip_id
+         JOIN trips t ON t.id = f.trip_id
+WHERE ((f.end_time + (st.departure_time - first_departure_time) >= ?1
+        AND f.start_time + (st.arrival_time - first_departure_time) <= ?2)
+    OR (st.departure_time >= ?1 AND st.arrival_time <= ?2))
   AND st.stop_id IN (/*SLICE:stop_ids*/?)
 ORDER BY st.stop_id, st.arrival_time
 `
@@ -2752,6 +2672,9 @@ type GetFrequencyStopTimesForStopsInWindowRow struct {
 	FirstDepartureTime int64
 }
 
+// Returns the visits of frequency trips whose stop time or any interval is
+// inside the window. GTFS start_time and end_time are departures from the first
+// stop, so they are moved by the time from that departure to the visit.
 func (q *Queries) GetFrequencyStopTimesForStopsInWindow(ctx context.Context, arg GetFrequencyStopTimesForStopsInWindowParams) ([]GetFrequencyStopTimesForStopsInWindowRow, error) {
 	query := getFrequencyStopTimesForStopsInWindow
 	var queryParams []interface{}
@@ -4452,12 +4375,7 @@ SELECT
     t.route_id,
     t.service_id,
     t.trip_headsign,
-    t.block_id,
-    COALESCE((SELECT first.departure_time
-        FROM stop_times first
-        WHERE first.trip_id = (SELECT ff.trip_id FROM frequencies ff WHERE ff.trip_id = st.trip_id LIMIT 1)
-        ORDER BY first.stop_sequence
-        LIMIT 1), st.departure_time) AS first_departure_time
+    t.block_id
 FROM stop_times st
          JOIN trips t ON st.trip_id = t.id
 WHERE st.stop_id = ?1
@@ -4473,17 +4391,16 @@ type GetStopTimesForStopInWindowParams struct {
 }
 
 type GetStopTimesForStopInWindowRow struct {
-	TripID             string
-	ArrivalTime        int64
-	DepartureTime      int64
-	StopID             string
-	StopSequence       int64
-	StopHeadsign       sql.NullString
-	RouteID            string
-	ServiceID          string
-	TripHeadsign       sql.NullString
-	BlockID            sql.NullString
-	FirstDepartureTime int64
+	TripID        string
+	ArrivalTime   int64
+	DepartureTime int64
+	StopID        string
+	StopSequence  int64
+	StopHeadsign  sql.NullString
+	RouteID       string
+	ServiceID     string
+	TripHeadsign  sql.NullString
+	BlockID       sql.NullString
 }
 
 func (q *Queries) GetStopTimesForStopInWindow(ctx context.Context, arg GetStopTimesForStopInWindowParams) ([]GetStopTimesForStopInWindowRow, error) {
@@ -4506,7 +4423,6 @@ func (q *Queries) GetStopTimesForStopInWindow(ctx context.Context, arg GetStopTi
 			&i.ServiceID,
 			&i.TripHeadsign,
 			&i.BlockID,
-			&i.FirstDepartureTime,
 		); err != nil {
 			return nil, err
 		}
@@ -4532,12 +4448,7 @@ SELECT
     t.route_id,
     t.service_id,
     t.trip_headsign,
-    t.block_id,
-    COALESCE((SELECT first.departure_time
-        FROM stop_times first
-        WHERE first.trip_id = (SELECT ff.trip_id FROM frequencies ff WHERE ff.trip_id = st.trip_id LIMIT 1)
-        ORDER BY first.stop_sequence
-        LIMIT 1), st.departure_time) AS first_departure_time
+    t.block_id
 FROM stop_times st
          JOIN trips t ON st.trip_id = t.id
 WHERE st.departure_time >= ?1
@@ -4553,17 +4464,16 @@ type GetStopTimesForStopsInWindowParams struct {
 }
 
 type GetStopTimesForStopsInWindowRow struct {
-	TripID             string
-	ArrivalTime        int64
-	DepartureTime      int64
-	StopID             string
-	StopSequence       int64
-	StopHeadsign       sql.NullString
-	RouteID            string
-	ServiceID          string
-	TripHeadsign       sql.NullString
-	BlockID            sql.NullString
-	FirstDepartureTime int64
+	TripID        string
+	ArrivalTime   int64
+	DepartureTime int64
+	StopID        string
+	StopSequence  int64
+	StopHeadsign  sql.NullString
+	RouteID       string
+	ServiceID     string
+	TripHeadsign  sql.NullString
+	BlockID       sql.NullString
 }
 
 func (q *Queries) GetStopTimesForStopsInWindow(ctx context.Context, arg GetStopTimesForStopsInWindowParams) ([]GetStopTimesForStopsInWindowRow, error) {
@@ -4598,7 +4508,6 @@ func (q *Queries) GetStopTimesForStopsInWindow(ctx context.Context, arg GetStopT
 			&i.ServiceID,
 			&i.TripHeadsign,
 			&i.BlockID,
-			&i.FirstDepartureTime,
 		); err != nil {
 			return nil, err
 		}

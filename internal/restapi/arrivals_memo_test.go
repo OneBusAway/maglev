@@ -40,7 +40,7 @@ func TestArrivalsQueryBudget(t *testing.T) {
 		endpoint   string
 		maxQueries int64
 	}{
-		// Includes GetFrequencyStopTimesForStopInWindow (one lookup per active service date in the window).
+		// Includes GetFrequencyStopTimesForStopsInWindow (one lookup per active service date in the window).
 		{name: "for stop", endpoint: arrivalsForStopMemoURL(), maxQueries: 33},
 		{name: "for location", endpoint: arrivalsForLocationMemoURL(), maxQueries: 180},
 	}

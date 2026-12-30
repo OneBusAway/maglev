@@ -347,10 +347,10 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		api.serverErrorResponse(w, r, freqErr)
 		return
 	}
-	frequencyRow := gtfsdb.GetStopTimesForStopInWindowRow{
-		ArrivalTime:        matchedStopTime.ArrivalTime,
-		DepartureTime:      matchedStopTime.DepartureTime,
-		FirstDepartureTime: orderedStopTimes[0].DepartureTime,
+	frequencyRow := frequencyStop{
+		arrival:        matchedStopTime.ArrivalTime,
+		departure:      matchedStopTime.DepartureTime,
+		firstDeparture: orderedStopTimes[0].DepartureTime,
 	}
 	frequency := singleArrivalFrequency(frequencyRow, freqRows, serviceStart, currentTime, defaultFrequencyBefore, defaultFrequencyAfter)
 	freqMap := map[string][]gtfsdb.Frequency{tripID: freqRows}

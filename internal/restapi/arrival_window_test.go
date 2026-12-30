@@ -1151,3 +1151,32 @@ func TestArrivalFrequencyFirstStopWait(t *testing.T) {
 		})
 	}
 }
+
+// TestArrivalFrequencyPredictedOutsideIntervals has a prediction for a run that
+// no interval covers. The row reports the nearest interval at the stop, which is
+// 2h40m into the trip: 08:00 reaches it at 10:40, and 01:00 by 04:10.
+func TestArrivalFrequencyPredictedOutsideIntervals(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	queryTime := serviceDate.Add(8*time.Hour + 40*time.Minute)
+	files := frequencyFixtureFiles()
+	files["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+		freqTripID + ",01:00:00,01:30:00,600,0\n" + freqTripID + ",08:00:00,08:30:00,600,0\n"
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		freqTripID + ",06:00:00,06:00:00," + freqStopBID + ",1\n" + freqTripID + ",08:40:00,08:40:00," + freqStopAID + ",2\n"
+	delay := 2 * time.Minute
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "frequency-outside-intervals.zip", files)
+	defer api.Shutdown()
+	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+		ID:                gtfs.TripID{ID: freqTripID, HasStartDate: true, StartDate: serviceDate},
+		Vehicle:           &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: "freq-vehicle"}},
+		Timestamp:         &queryTime,
+		Delay:             &delay,
+		IsEntityInMessage: true,
+	}})
+	for _, endpoint := range []string{"stop", "location"} {
+		t.Run(endpoint, func(t *testing.T) {
+			arrivals := frequencyWindowArrivals(t, api, endpoint, url.Values{"time": {fmt.Sprint(queryTime.UnixMilli())}})
+			assert.Equal(t, []string{"08:42/08:00"}, frequencyRowTimes(arrivals, freqTripID))
+		})
+	}
+}
