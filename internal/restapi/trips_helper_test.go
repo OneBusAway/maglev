@@ -2601,6 +2601,55 @@ func TestBuildTripStatus_LaterBlockTripUsesBlockStops(t *testing.T) {
 	assert.Equal(t, 60, status.ClosestStopTimeOffset)
 }
 
+// The next trip starts 0.04 degrees of latitude, 4448m, past the end of the
+// first, and Java counts that gap in the distance along the block.
+func TestArrivals_BlockDistanceCountsGapBetweenTrips(t *testing.T) {
+	files := blockStatusFiles()
+	files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon\n" +
+		"A,Stop A,47.6000,-122.3000\n" +
+		"B,Stop B,47.6100,-122.3000\n" +
+		"C,Stop C,47.6500,-122.3000\n" +
+		"D,Stop D,47.6600,-122.3000\n"
+	files["shapes.txt"] = "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" +
+		"A-B,47.6000,-122.3000,1\n" +
+		"A-B,47.6100,-122.3000,2\n" +
+		"C-D,47.6500,-122.3000,1\n" +
+		"C-D,47.6600,-122.3000,2\n"
+	files["trips.txt"] = "route_id,service_id,trip_id,block_id,shape_id\n" +
+		"r,svc,trip-08,block,A-B\n" +
+		"r,svc,trip-09,block,C-D\n"
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		"trip-08,10:00:00,10:00:00,A,1\n" +
+		"trip-08,10:04:00,10:04:00,B,2\n" +
+		"trip-09,10:14:00,10:14:00,C,1\n" +
+		"trip-09,10:18:00,10:18:00,D,2\n"
+
+	tests := []struct {
+		name             string
+		now              time.Time
+		wantActiveTrip   string
+		wantDistanceFrom float64
+	}{
+		{"halfway along the first trip", time.Date(2025, 1, 1, 10, 2, 0, 0, time.UTC), "blk_trip-08", 556 + 4448 + 1112},
+		{"halfway through the layover", time.Date(2025, 1, 1, 10, 9, 0, 0, time.UTC), "blk_trip-08", 2224 + 1112},
+		{"start of the next trip", time.Date(2025, 1, 1, 10, 14, 0, 0, time.UTC), "blk_trip-09", 1112},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tt.now), "block-gap.zip", files)
+
+			_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+				"/api/where/arrivals-and-departures-for-stop/blk_D.json?key=TEST")
+
+			arrivals := model.Data.Entry.ArrivalsAndDepartures
+			require.Len(t, arrivals, 1)
+			require.NotNil(t, arrivals[0].TripStatus)
+			assert.Equal(t, tt.wantActiveTrip, arrivals[0].TripStatus.ActiveTripID)
+			assert.InDelta(t, tt.wantDistanceFrom, arrivals[0].DistanceFromStop, 2)
+		})
+	}
+}
+
 // A trip update without a vehicle position still places the trip on its
 // block: Java shifts the block's scheduled location by the update's one
 // schedule deviation and reads closest and next stops from it, rather than

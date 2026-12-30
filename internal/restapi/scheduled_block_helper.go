@@ -518,6 +518,9 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 	var cumulativeBlockDist float64
 	var blockSeq int
 	for i, t := range trips {
+		if i > 0 {
+			cumulativeBlockDist += shapeGapDistance(trips[i-1], t)
+		}
 		tripOffsets[i] = cumulativeBlockDist
 		for _, st := range t.stopTimes {
 			var location *models.Location
@@ -559,9 +562,8 @@ func accumulateBlockSlack(stops []blockStopMetric, trips []blockTripData, tripOf
 			continue
 		}
 		if len(previousTripStops) > 0 {
-			previousTripLength := tripOffsets[i] - tripOffsets[i-1]
-			deadhead := previousTripLength - previousTripStops[len(previousTripStops)-1].DistanceAlongTrip +
-				shapeGapDistance(trips[i-1], trip) +
+			deadhead := tripOffsets[i] - tripOffsets[i-1] -
+				previousTripStops[len(previousTripStops)-1].DistanceAlongTrip +
 				tripStops[0].DistanceAlongTrip
 			accumulated += layoverSlack(previousTripStops, tripStops[0], deadhead)
 		}
