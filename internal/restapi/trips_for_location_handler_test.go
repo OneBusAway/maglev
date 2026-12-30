@@ -1480,6 +1480,7 @@ func TestTripsForLocationHandler_LayoverIsDiscoveredViaBlock(t *testing.T) {
 
 	insertHalf(tripAID, firstHalf, tripALast-int64(len(firstHalf)-1)*minute)
 	insertHalf(tripBID, secondHalf, tripBFirst)
+	createTripGeometry(t, api, tripAID, tripBID)
 
 	// tripsForLocationServiceDayClock is noon; the layover runs from 11:10
 	// (trip A's last stop) to 13:00 (trip B's first stop), so noon is

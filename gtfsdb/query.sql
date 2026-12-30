@@ -825,7 +825,7 @@ SELECT
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
-    LEFT JOIN shape_derived_distances sdd
+    JOIN shape_derived_distances sdd
         ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
 WHERE
     t.id = ?
@@ -1371,15 +1371,17 @@ WHERE trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY trip_id ASC, stop_sequence ASC;
 
 -- name: GetBlockStopTimesWithDistanceForTripIDs :many
+-- Every imported trip has geometry rows. The outer joins keep a trip's schedule,
+-- with zero distances, if they are ever missing.
 SELECT
     st.trip_id,
     st.stop_id,
     st.stop_sequence,
     st.arrival_time,
     st.departure_time,
-    tsd.distance_along_trip_m,
-    tg.total_distance_m,
-    tg.has_shape,
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
+    CAST(COALESCE(tg.total_distance_m, 0) AS REAL) AS total_distance_m,
+    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape,
     tg.shape_start_lat,
     tg.shape_start_lon,
     tg.shape_end_lat,
@@ -1400,8 +1402,8 @@ SELECT
     st.stop_id,
     st.stop_sequence,
     st.stop_headsign,
-    tsd.distance_along_trip_m,
-    tg.has_shape
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
+    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape
 FROM stop_times st
 LEFT JOIN trip_stop_distances tsd
     ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
@@ -1417,19 +1419,6 @@ SELECT
 FROM trip_stop_distances
 WHERE trip_id = ?
 ORDER BY stop_sequence ASC;
-
--- name: GetShapePointsWithDerivedDistanceByIDs :many
-SELECT
-    s.shape_id,
-    s.lat,
-    s.lon,
-    s.shape_pt_sequence,
-    sdd.cumulative_distance_m
-FROM shapes s
-LEFT JOIN shape_derived_distances sdd
-    ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
-WHERE s.shape_id IN (sqlc.slice('shape_ids'))
-ORDER BY s.shape_id ASC, s.shape_pt_sequence ASC;
 
 -- name: ClearShapeDerivedDistances :exec
 DELETE FROM shape_derived_distances WHERE TRUE;

@@ -330,9 +330,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getShapePointsForTripStmt, err = db.PrepareContext(ctx, getShapePointsForTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetShapePointsForTrip: %w", err)
 	}
-	if q.getShapePointsWithDerivedDistanceByIDsStmt, err = db.PrepareContext(ctx, getShapePointsWithDerivedDistanceByIDs); err != nil {
-		return nil, fmt.Errorf("error preparing query GetShapePointsWithDerivedDistanceByIDs: %w", err)
-	}
 	if q.getShapePointsWithDistanceStmt, err = db.PrepareContext(ctx, getShapePointsWithDistance); err != nil {
 		return nil, fmt.Errorf("error preparing query GetShapePointsWithDistance: %w", err)
 	}
@@ -983,11 +980,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getShapePointsForTripStmt: %w", cerr)
 		}
 	}
-	if q.getShapePointsWithDerivedDistanceByIDsStmt != nil {
-		if cerr := q.getShapePointsWithDerivedDistanceByIDsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getShapePointsWithDerivedDistanceByIDsStmt: %w", cerr)
-		}
-	}
 	if q.getShapePointsWithDistanceStmt != nil {
 		if cerr := q.getShapePointsWithDistanceStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getShapePointsWithDistanceStmt: %w", cerr)
@@ -1354,7 +1346,6 @@ type Queries struct {
 	getShapePointsByIDsStmt                     *sql.Stmt
 	getShapePointsByTripIDStmt                  *sql.Stmt
 	getShapePointsForTripStmt                   *sql.Stmt
-	getShapePointsWithDerivedDistanceByIDsStmt  *sql.Stmt
 	getShapePointsWithDistanceStmt              *sql.Stmt
 	getShapesGroupedByTripHeadSignStmt          *sql.Stmt
 	getStopStmt                                 *sql.Stmt
@@ -1508,7 +1499,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getShapePointsByIDsStmt:                     q.getShapePointsByIDsStmt,
 		getShapePointsByTripIDStmt:                  q.getShapePointsByTripIDStmt,
 		getShapePointsForTripStmt:                   q.getShapePointsForTripStmt,
-		getShapePointsWithDerivedDistanceByIDsStmt:  q.getShapePointsWithDerivedDistanceByIDsStmt,
 		getShapePointsWithDistanceStmt:              q.getShapePointsWithDistanceStmt,
 		getShapesGroupedByTripHeadSignStmt:          q.getShapesGroupedByTripHeadSignStmt,
 		getStopStmt:                                 q.getStopStmt,

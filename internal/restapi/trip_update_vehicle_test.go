@@ -952,6 +952,7 @@ func TestActiveTripOfTripUpdateVehicle_RecordExpiry(t *testing.T) {
 				int64(10*time.Hour), int64(10*time.Hour), firstTripID, lastStopID)
 			require.NoError(t, err)
 			laterTripID := addLaterBlockTrip(t, api, lastStopID, firstTripID)
+			createTripGeometry(t, api, firstTripID, laterTripID)
 			update := plannedVehicleTripUpdate(firstTripID, now.Add(-tt.recordAge))
 			delay := 15 * time.Minute
 			update.Delay = &delay
@@ -1014,6 +1015,7 @@ func TestTripForVehicleHandler_ActiveTripUsesRecordScheduleTime(t *testing.T) {
 					"UPDATE trips SET block_id = ? WHERE id = ?", blockID, firstTripID)
 				require.NoError(t, err)
 				laterTripID := addLaterBlockTrip(t, api, lastStopID, firstTripID)
+				createTripGeometry(t, api, firstTripID, laterTripID)
 				vehicleID := plannedVehicleID
 				if anonymous {
 					vehicleID = utils.FormCombinedID("dp-agency", blockID)
@@ -1357,6 +1359,7 @@ func TestArrivals_CancellationScopedToTrip(t *testing.T) {
 			_, err := api.GtfsManager.GtfsDB.DB.ExecContext(t.Context(), "UPDATE stops SET lat = ? WHERE id = ?", 47.01, stopID)
 			require.NoError(t, err)
 			trips := map[string]string{"A": tripA, "B": addLaterBlockTrip(t, api, stopID, tripA)}
+			createTripGeometry(t, api, trips["A"], trips["B"])
 
 			updateVehicleID := plannedVehicleID
 			if tt.busOnTrip != "" {

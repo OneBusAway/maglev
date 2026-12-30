@@ -2239,9 +2239,9 @@ SELECT
     st.stop_sequence,
     st.arrival_time,
     st.departure_time,
-    tsd.distance_along_trip_m,
-    tg.total_distance_m,
-    tg.has_shape,
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
+    CAST(COALESCE(tg.total_distance_m, 0) AS REAL) AS total_distance_m,
+    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape,
     tg.shape_start_lat,
     tg.shape_start_lon,
     tg.shape_end_lat,
@@ -2261,15 +2261,17 @@ type GetBlockStopTimesWithDistanceForTripIDsRow struct {
 	StopSequence       int64
 	ArrivalTime        int64
 	DepartureTime      int64
-	DistanceAlongTripM sql.NullFloat64
-	TotalDistanceM     sql.NullFloat64
-	HasShape           sql.NullInt64
+	DistanceAlongTripM float64
+	TotalDistanceM     float64
+	HasShape           int64
 	ShapeStartLat      sql.NullFloat64
 	ShapeStartLon      sql.NullFloat64
 	ShapeEndLat        sql.NullFloat64
 	ShapeEndLon        sql.NullFloat64
 }
 
+// Every imported trip has geometry rows. The outer joins keep a trip's schedule,
+// with zero distances, if they are ever missing.
 func (q *Queries) GetBlockStopTimesWithDistanceForTripIDs(ctx context.Context, tripIds []string) ([]GetBlockStopTimesWithDistanceForTripIDsRow, error) {
 	query := getBlockStopTimesWithDistanceForTripIDs
 	var queryParams []interface{}
@@ -3966,7 +3968,7 @@ SELECT
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
-    LEFT JOIN shape_derived_distances sdd
+    JOIN shape_derived_distances sdd
         ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
 WHERE
     t.id = ?
@@ -3977,7 +3979,7 @@ ORDER BY
 type GetShapePointsByTripIDRow struct {
 	Lat                 float64
 	Lon                 float64
-	CumulativeDistanceM sql.NullFloat64
+	CumulativeDistanceM float64
 }
 
 func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
@@ -4027,67 +4029,6 @@ func (q *Queries) GetShapePointsForTrip(ctx context.Context, id string) ([]GetSh
 	for rows.Next() {
 		var i GetShapePointsForTripRow
 		if err := rows.Scan(&i.Lat, &i.Lon, &i.ShapePtSequence); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getShapePointsWithDerivedDistanceByIDs = `-- name: GetShapePointsWithDerivedDistanceByIDs :many
-SELECT
-    s.shape_id,
-    s.lat,
-    s.lon,
-    s.shape_pt_sequence,
-    sdd.cumulative_distance_m
-FROM shapes s
-LEFT JOIN shape_derived_distances sdd
-    ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
-WHERE s.shape_id IN (/*SLICE:shape_ids*/?)
-ORDER BY s.shape_id ASC, s.shape_pt_sequence ASC
-`
-
-type GetShapePointsWithDerivedDistanceByIDsRow struct {
-	ShapeID             string
-	Lat                 float64
-	Lon                 float64
-	ShapePtSequence     int64
-	CumulativeDistanceM sql.NullFloat64
-}
-
-func (q *Queries) GetShapePointsWithDerivedDistanceByIDs(ctx context.Context, shapeIds []string) ([]GetShapePointsWithDerivedDistanceByIDsRow, error) {
-	query := getShapePointsWithDerivedDistanceByIDs
-	var queryParams []interface{}
-	if len(shapeIds) > 0 {
-		for _, v := range shapeIds {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:shape_ids*/?", strings.Repeat(",?", len(shapeIds))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:shape_ids*/?", "NULL", 1)
-	}
-	rows, err := q.query(ctx, nil, query, queryParams...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetShapePointsWithDerivedDistanceByIDsRow
-	for rows.Next() {
-		var i GetShapePointsWithDerivedDistanceByIDsRow
-		if err := rows.Scan(
-			&i.ShapeID,
-			&i.Lat,
-			&i.Lon,
-			&i.ShapePtSequence,
-			&i.CumulativeDistanceM,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -4772,8 +4713,8 @@ SELECT
     st.stop_id,
     st.stop_sequence,
     st.stop_headsign,
-    tsd.distance_along_trip_m,
-    tg.has_shape
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
+    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape
 FROM stop_times st
 LEFT JOIN trip_stop_distances tsd
     ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
@@ -4790,8 +4731,8 @@ type GetStopTimesWithDistanceForTripRow struct {
 	StopID             string
 	StopSequence       int64
 	StopHeadsign       sql.NullString
-	DistanceAlongTripM sql.NullFloat64
-	HasShape           sql.NullInt64
+	DistanceAlongTripM float64
+	HasShape           int64
 }
 
 func (q *Queries) GetStopTimesWithDistanceForTrip(ctx context.Context, tripID string) ([]GetStopTimesWithDistanceForTripRow, error) {

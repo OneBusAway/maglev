@@ -44,12 +44,11 @@ func TestBuildTripGeometry_PopulatesRABAEquivalently(t *testing.T) {
 
 	pts := make([]gtfs.ShapePoint, len(shapeRows))
 	for i, r := range shapeRows {
-		require.True(t, r.CumulativeDistanceM.Valid)
 		pts[i] = gtfs.ShapePoint{Latitude: r.Lat, Longitude: r.Lon}
 	}
 	wantCum := geometry.PreCalculateCumulativeDistances(pts)
 	for i, r := range shapeRows {
-		assert.InDelta(t, wantCum[i], r.CumulativeDistanceM.Float64, 1e-9, "shape point %d", i)
+		assert.InDelta(t, wantCum[i], r.CumulativeDistanceM, 1e-9, "shape point %d", i)
 	}
 
 	stopTimes, err := client.Queries.GetStopTimesForTrip(ctx, memoTestTripID)
@@ -195,7 +194,7 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 	require.Len(t, dupRows, 4)
 	segment := geometry.Distance(0, 0, 0, 0.01)
 	for i, want := range []float64{0, segment, segment, 2 * segment} {
-		assert.InDelta(t, want, dupRows[i].CumulativeDistanceM.Float64, 1e-3, "shape point %d", i)
+		assert.InDelta(t, want, dupRows[i].CumulativeDistanceM, 1e-3, "shape point %d", i)
 	}
 	dupDists, err := client.Queries.GetTripStopDistancesForTrip(ctx, "T_DUP")
 	require.NoError(t, err)

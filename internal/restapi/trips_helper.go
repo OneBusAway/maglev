@@ -610,7 +610,7 @@ func (api *RestAPI) applyShapeToStatus(
 		}
 		return
 	}
-	shapePoints, cumulativeDistances := shapeDerivedRowsToPointsAndDistances(shapeRows)
+	shapePoints, cumulativeDistances := shapeRowsToPointsAndDistances(shapeRows)
 	// Snap's ActiveTripTotalDistance takes precedence; only fall back to target's
 	// shape total when snap didn't provide one.
 	if status.TotalDistanceAlongTrip == 0 {
@@ -729,53 +729,14 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
 func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
-	var nextTripID, previousTripID string
+	stopTimesVals, err := api.tripScheduleStopTimes(ctx, trip.ID, agencyID)
+	if err != nil {
+		return nil, err
+	}
+
 	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
-	}
-
-	stopTimesVals, usedPersisted, err := api.persistedTripScheduleStopTimes(ctx, trip.ID, agencyID)
-	if err != nil {
-		return nil, err
-	}
-	if !usedPersisted {
-		stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if err != nil {
-			return nil, err
-		}
-
-		shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
-		if err != nil {
-			slog.Warn(
-				"BuildTripSchedule: failed to get shape points",
-				slog.String("trip_id", trip.ID),
-				slog.String("error", err.Error()),
-			)
-		}
-
-		var shapePoints []gtfs.ShapePoint
-		if err == nil && len(shapeRows) > 0 {
-			shapePoints = shapeRowsToPoints(shapeRows)
-		}
-
-		// Batch-fetch all stop coordinates at once
-		stopIDs := make([]string, len(stopTimes))
-		for i, st := range stopTimes {
-			stopIDs[i] = st.StopID
-		}
-
-		stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
-		if err != nil {
-			return nil, err
-		}
-
-		stopCoords := make(map[string]struct{ lat, lon float64 })
-		for _, stop := range stops {
-			stopCoords[stop.ID] = struct{ lat, lon float64 }{lat: stop.Lat, lon: stop.Lon}
-		}
-
-		stopTimesVals = api.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
 	}
 
 	// Populate frequency data for the schedule sub-object.
