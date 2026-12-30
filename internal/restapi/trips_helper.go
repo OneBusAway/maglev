@@ -465,7 +465,7 @@ func (api *RestAPI) findStatusStopsForPosition(
 			stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation,
 		)
 		nextStopID, nextOffset = api.findNextStopBySequence(
-			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.tripID,
+			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.dbTripID,
 		)
 		return closestStopID, closestOffset, nextStopID, nextOffset
 	}
