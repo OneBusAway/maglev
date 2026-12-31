@@ -116,7 +116,7 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Build entries from pre-fetched trip data
-	result, situations := api.buildTripsForLocationEntries(ctx, trips, tripAgencyMap, routeAgencyMap, parsedReq, w, r)
+	result, situations, fallback := api.buildTripsForLocationEntries(ctx, trips, tripAgencyMap, routeAgencyMap, parsedReq, w, r)
 	if result == nil {
 		return
 	}
@@ -149,12 +149,16 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 			Stops:           referencedStops,
 			StopIDsByBareID: stopIDsByBareID,
 			Trips:           result,
-			Situations:      situations,
 		})
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
+		references.Situations = api.situationReferences(ctx, situations, fallback)
+	}
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
 	}
 
 	// The search clamped its bounds, so outOfRange has to be reported against
@@ -750,7 +754,8 @@ func liveTripIDsInBounds(ctx context.Context, bounds utils.CoordinateBounds, veh
 }
 
 // buildTripsForLocationEntries builds trip entries from pre-fetched batch data,
-// returning the entries alongside the situations they reference.
+// returning the entries alongside the situations they reference and the fallback
+// agency those were built with, whose err the caller must check.
 // It returns nil entries only when an error response has already been sent to
 // the client.
 func (api *RestAPI) buildTripsForLocationEntries(
@@ -761,9 +766,9 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	request *tripsForLocationRequest,
 	w http.ResponseWriter,
 	r *http.Request,
-) ([]models.TripsForLocationListEntry, []situationRef) {
+) ([]models.TripsForLocationListEntry, []situationRef, *situationAgencyFallback) {
 	if len(trips) == 0 {
-		return []models.TripsForLocationListEntry{}, nil
+		return []models.TripsForLocationListEntry{}, nil, api.newSituationAgencyFallback()
 	}
 
 	reqLogger := logging.ForComponent(ctx, "http_server")
@@ -826,7 +831,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		days, err := api.serviceIDsForDays(ctx, queryDay)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
-			return nil, nil
+			return nil, nil, nil
 		}
 		services[agencyID] = days
 		serviceDatesByAgency[agencyID] = newServiceDateResolverFor(
@@ -841,7 +846,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		stopTimesRaw, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, validVehicleTrips)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
-			return nil, nil
+			return nil, nil, nil
 		}
 		for _, st := range stopTimesRaw {
 			stopTimesMap[st.TripID] = append(stopTimesMap[st.TripID], st)
@@ -908,7 +913,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		freqMap, freqErr = api.fetchFrequenciesForTrips(ctx, validVehicleTrips)
 		if freqErr != nil {
 			api.serverErrorResponse(w, r, freqErr)
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 
@@ -919,7 +924,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	for _, tripID := range validVehicleTrips {
 		if ctx.Err() != nil {
 			api.clientCanceledResponse(w, r, ctx.Err())
-			return nil, nil
+			return nil, nil, nil
 		}
 
 		agencyID := tripAgencyMap[tripID]
@@ -936,7 +941,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		frequency, freqErr := api.frequencyForEntry(ctx, freqMap, tripID, serviceDate, request.CurrentTime)
 		if freqErr != nil {
 			api.serverErrorResponse(w, r, freqErr)
-			return nil, nil
+			return nil, nil, nil
 		}
 
 		var schedule *models.TripsSchedule
@@ -994,11 +999,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 		result = append(result, entry)
 	}
-	if err := fallback.err(); err != nil {
-		api.dbErrorResponse(w, r, err)
-		return nil, nil
-	}
-	return result, situations.refs
+	return result, situations.refs, fallback
 }
 
 type blockTripsKey struct {
@@ -1140,7 +1141,6 @@ type ReferenceParams struct {
 	// referred to it by, so a reference is published under the ID pointing at it.
 	StopIDsByBareID map[string][]string
 	Trips           []models.TripsForLocationListEntry
-	Situations      []situationRef
 }
 
 func (api *RestAPI) BuildReference(ctx context.Context, params ReferenceParams) (models.ReferencesModel, error) {
@@ -1155,7 +1155,7 @@ func (api *RestAPI) BuildReference(ctx context.Context, params ReferenceParams) 
 		return models.ReferencesModel{}, err
 	}
 
-	return refs.toReferencesModel(ctx), nil
+	return refs.toReferencesModel(), nil
 }
 
 type referenceBuilder struct {
@@ -1166,11 +1166,9 @@ type referenceBuilder struct {
 	presentAgencies map[string]models.AgencyReference
 	stopList        []models.Stop
 	tripsRefList    []models.Trip
-	situations      []situationRef
 }
 
 func (rb *referenceBuilder) build(params ReferenceParams) error {
-	rb.situations = params.Situations
 	rb.collectTripIDs(params.Trips)
 	if err := rb.buildStopList(params.Stops, params.StopIDsByBareID); err != nil {
 		return err
@@ -1367,18 +1365,14 @@ func (rb *referenceBuilder) createTripReference(trip models.Trip, currentAgency 
 	}
 }
 
-func (rb *referenceBuilder) toReferencesModel(ctx context.Context) models.ReferencesModel {
+func (rb *referenceBuilder) toReferencesModel() models.ReferencesModel {
 	return models.ReferencesModel{
 		Agencies:   rb.getAgenciesList(),
 		Routes:     rb.getRoutesList(),
 		Stops:      rb.stopList,
 		Trips:      rb.tripsRefList,
-		Situations: rb.getSituationsList(ctx),
+		Situations: []models.Situation{},
 	}
-}
-
-func (rb *referenceBuilder) getSituationsList(ctx context.Context) []models.Situation {
-	return rb.api.situationReferences(ctx, rb.situations)
 }
 
 // scheduleData bundles pre-fetched inputs for buildScheduleFromMemory.

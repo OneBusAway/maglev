@@ -192,7 +192,7 @@ func (api *RestAPI) addStopSituations(ctx context.Context, references *models.Re
 	refSituations := newSituationCollector()
 	refSituations.addRefs(entrySituations.refs)
 	refSituations.addRefs(acc.situations.refs)
-	references.Situations = append(references.Situations, api.situationReferences(ctx, refSituations.refs)...)
+	references.Situations = append(references.Situations, api.situationReferences(ctx, refSituations.refs, acc.fallback)...)
 	return situationIDsFromRefs(entrySituations.refs)
 }
 

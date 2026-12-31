@@ -440,10 +440,6 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	if result == nil {
 		result = []models.TripsForRouteListEntry{}
 	}
-	if err := fallback.err(); err != nil {
-		api.dbErrorResponse(w, r, err)
-		return
-	}
 
 	var references models.ReferencesModel
 	if includeReferences {
@@ -468,14 +464,18 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Stops:           stopsReferenced,
 			PreFetchedTrips: fetchedTrips,
 			StopIDMap:       stopIDsMap,
-			Situations:      situations.refs,
 		})
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
+		references.Situations = api.situationReferences(ctx, situations.refs, fallback)
 	} else {
 		references = *models.NewEmptyReferences()
+	}
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
 	}
 	response := models.NewListResponse(result, references, false, api.Clock)
 	api.sendResponse(w, r, response)
@@ -1307,7 +1307,6 @@ type tripReferenceParams struct {
 	Stops           []gtfsdb.Stop
 	PreFetchedTrips []gtfsdb.Trip
 	StopIDMap       map[string][]string
-	Situations      []situationRef
 }
 
 func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenceParams) (models.ReferencesModel, error) {
@@ -1339,7 +1338,6 @@ func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenc
 	references.Agencies = utils.MapValues(sets.agencies)
 	references.Routes = sets.routeList()
 	references.Trips = sets.tripReferenceList(params.IncludeTrip)
-	references.Situations = api.situationReferences(ctx, params.Situations)
 	return *references, nil
 }
 

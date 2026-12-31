@@ -131,10 +131,6 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
 		return
 	}
-	if err := acc.fallback.err(); err != nil {
-		api.dbErrorResponse(w, r, err)
-		return
-	}
 
 	// References cover only the retained entry results, not the stops and
 	// arrivals maxCount trimmed away.
@@ -143,6 +139,11 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 	references, err := api.locationReferences(ctx, params, lists.nearby, agencies, refAcc)
 	if err != nil {
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
+		return
+	}
+
+	if err := acc.fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
 		return
 	}
 
@@ -431,7 +432,7 @@ func (api *RestAPI) locationReferences(
 		return nil, err
 	}
 
-	references.Situations = append(references.Situations, api.situationReferences(ctx, acc.situations.refs)...)
+	references.Situations = append(references.Situations, api.situationReferences(ctx, acc.situations.refs, acc.fallback)...)
 	return references, nil
 }
 

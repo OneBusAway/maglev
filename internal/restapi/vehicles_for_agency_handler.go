@@ -348,7 +348,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 		references.Routes = routeRefList
 		references.Trips = tripRefList
-		references.Situations = api.situationReferences(ctx, situations.refs)
+		references.Situations = api.situationReferences(ctx, situations.refs, fallback)
 	}
 
 	if err := fallback.err(); err != nil {

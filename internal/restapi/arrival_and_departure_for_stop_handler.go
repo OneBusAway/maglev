@@ -412,10 +412,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// Composites go on the arrival only. TripStatus.SituationIDs stays the
 	// vehicle-journey set BuildTripStatus stored.
 	mergedSituations := api.appendStopScopedSituationRefs(ctx, statusExtras.situations, tripID, route.ID, stopCode, fallback)
-	if err := fallback.err(); err != nil {
-		api.dbErrorResponse(w, r, err)
-		return
-	}
 	situationIDs := situationIDsFromRefs(mergedSituations)
 
 	var occupancyStatus string
@@ -462,6 +458,10 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	references := models.NewEmptyReferences()
 
 	if !includeReferences {
+		if err := fallback.err(); err != nil {
+			api.dbErrorResponse(w, r, err)
+			return
+		}
 		response := models.NewEntryResponse(arrival, *references, api.Clock)
 		api.sendResponse(w, r, response)
 		return
@@ -638,8 +638,12 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 	references.Routes = utils.MapValues(routeRefs)
 
-	situationRefs := api.situationReferences(ctx, mergedSituations)
+	situationRefs := api.situationReferences(ctx, mergedSituations, fallback)
 	references.Situations = append(references.Situations, situationRefs...)
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 
 	agencyIDs := make([]string, 0)
 	for agencyID := range agencyIDSet {

@@ -19,7 +19,6 @@ type situationEntityIDs struct {
 
 type situationAgencyLookup struct {
 	known                map[string]struct{}
-	firstStaticAgencyID  string
 	routes, stops, trips map[string]string
 }
 
@@ -53,11 +52,10 @@ func appendSituationCandidates(ids []string, id string) []string {
 
 // loadSituationAgencies keeps independent lookup failures local: missing maps
 // fall back during qualification rather than preventing situation construction.
-func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert, firstStaticAgencyID string) situationAgencyLookup {
+func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert) situationAgencyLookup {
 	agencies := situationAgencyLookup{
 		known: make(map[string]struct{}), routes: make(map[string]string),
 		stops: make(map[string]string), trips: make(map[string]string),
-		firstStaticAgencyID: firstStaticAgencyID,
 	}
 	if api == nil || api.Application == nil || api.GtfsManager == nil || api.GtfsManager.GtfsDB == nil || api.GtfsManager.GtfsDB.Queries == nil {
 		return agencies
@@ -161,14 +159,14 @@ func situationConsequences(alert gtfs.Alert) []models.SituationConsequence {
 // default ("noImpact"), whatever the alert's effect.
 const situationSeverityNoImpact = "noImpact"
 
-// buildSituationReference constructs one situation without reordering selectors
-// or consulting the database again.
-func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAgencyLookup) models.Situation {
+// buildSituationReference constructs one situation without reordering selectors.
+// It calls firstStaticAgencyID only for an entity that nothing else qualifies.
+func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAgencyLookup, firstStaticAgencyID func() string) models.Situation {
 	situation := models.Situation{
 		ID:                 alert.ID,
 		CreationTime:       models.NewModelTime(time.Time{}),
 		ActiveWindows:      situationActiveWindows(alert.Alert),
-		AllAffects:         situationAffectedEntities(alert, agencies),
+		AllAffects:         situationAffectedEntities(alert, agencies, firstStaticAgencyID),
 		ConsequenceMessage: "",
 		Consequences:       situationConsequences(alert.Alert),
 		PublicationWindows: []any{},
@@ -210,12 +208,14 @@ func situationActiveWindows(alert gtfs.Alert) []models.ActiveWindow {
 
 // situationAffectedEntities preserves repeated selectors and their order while
 // qualifying IDs from database ownership before applying fallback agencies.
-func situationAffectedEntities(alert internalgtfs.FeedAlert, agencies situationAgencyLookup) []models.AffectedEntity {
+func situationAffectedEntities(alert internalgtfs.FeedAlert, agencies situationAgencyLookup, firstStaticAgencyID func() string) []models.AffectedEntity {
 	entities := make([]models.AffectedEntity, 0, len(alert.InformedEntities))
 	for _, entity := range alert.InformedEntities {
 		rawRouteID, rawStopID, rawTripID := extractRawEntityIDs(entity)
 
-		fallbackAgency := entityFallbackAgency(alert, entity, agencies.firstStaticAgencyID)
+		fallbackAgency := func() string {
+			return entityFallbackAgency(alert, entity, firstStaticAgencyID)
+		}
 
 		routeID := qualifyEntityID(rawRouteID, fallbackAgency, agencies.routes, agencies.known)
 		stopID := qualifyEntityID(rawStopID, fallbackAgency, agencies.stops, agencies.known)

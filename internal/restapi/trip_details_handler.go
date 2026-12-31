@@ -347,11 +347,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 
 	// trip is looked up by tripID and BuildTripStatus was given trip.ID, so when
 	// the status was built its situations are this trip's and are reused here.
-	situationsIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
-	if err := fallback.err(); err != nil {
-		api.dbErrorResponse(w, r, err)
-		return
-	}
+	situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
@@ -365,7 +361,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		ServiceDate:  models.NewModelTime(serviceStart),
 		Schedule:     schedule,
 		Frequency:    frequency,
-		SituationIDs: situationsIDs,
+		SituationIDs: situationIDsFromRefs(situationRefs),
 	}
 
 	if status != nil {
@@ -405,7 +401,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		agencyModel := models.AgencyReferenceFromDatabase(&agency)
 		references.Agencies = append(references.Agencies, agencyModel)
 
-		references.Situations = append(references.Situations, situationRefs...)
+		references.Situations = append(references.Situations, api.situationReferences(ctx, situationRefs, fallback)...)
 
 		stopIDs, err := referencedStopIDs(status, schedule)
 		if err != nil {
@@ -436,6 +432,10 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	response := models.NewEntryResponse(tripDetails, *references, api.Clock)
 	api.sendResponse(w, r, response)
 }

@@ -140,11 +140,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	// BuildTripStatus above was given this same tripID, so when the status was
 	// built its situations are this trip's and are reused here.
-	situationIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
-	if err := fallback.err(); err != nil {
-		api.dbErrorResponse(w, r, err)
-		return
-	}
+	situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
@@ -159,7 +155,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		Frequency:    frequency,
 		Status:       status,
 		Schedule:     schedule,
-		SituationIDs: situationIDs,
+		SituationIDs: situationIDsFromRefs(situationRefs),
 	}
 
 	references := models.NewEmptyReferences()
@@ -170,9 +166,13 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-		references.Situations = situationRefs
+		references.Situations = api.situationReferences(ctx, situationRefs, fallback)
 	}
 
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	response := models.NewEntryResponse(entry, *references, api.Clock)
 	api.sendResponse(w, r, response)
 }

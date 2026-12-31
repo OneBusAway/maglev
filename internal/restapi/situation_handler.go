@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"net/http"
+	"strings"
 
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
@@ -17,33 +18,35 @@ func (api *RestAPI) situationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Every alert's published id is compared, so resolve the prefix for all of
-	// them before the search rather than reporting a miss after a failed read.
-	alerts := api.GtfsManager.Alerts()
+	ctx := r.Context()
 	fallback := api.newSituationAgencyFallback()
-	firstStaticAgencyID := fallback.forAlerts(r.Context(), alerts)
+	alert, found := findSituationAlert(api.GtfsManager.Alerts(), utils.FormCombinedID(agencyID, codeID),
+		func() string { return fallback.agencyID(ctx) })
+
+	var situations []models.Situation
+	if found {
+		refs := fallback.refs(ctx, []internalgtfs.FeedAlert{alert})
+		situations = api.situationReferences(ctx, refs, fallback)
+	}
+	// Checked before the miss: a failed read can hide the requested alert.
 	if err := fallback.err(); err != nil {
 		api.dbErrorResponse(w, r, err)
 		return
 	}
-
-	alert, found := findSituationAlert(alerts, firstStaticAgencyID, utils.FormCombinedID(agencyID, codeID))
 	if !found {
 		api.sendNotFound(w, r)
 		return
 	}
-
-	refs := situationRefsFromAlerts([]internalgtfs.FeedAlert{alert}, firstStaticAgencyID)
-	situations := api.situationReferences(r.Context(), refs)
 	api.sendResponse(w, r, models.NewEntryResponse(situations[0], *models.NewEmptyReferences(), api.Clock))
 }
 
 // findSituationAlert returns the alert whose published situation id is
 // requested, otherwise the first alert whose raw id is. Published ids are
 // checked first so an earlier alert whose raw id equals another alert's
-// published id does not hide it. firstStaticAgencyID is the prefix an alert
-// gets when neither it nor its feed names an agency, as in the list endpoints.
-func findSituationAlert(alerts []internalgtfs.FeedAlert, firstStaticAgencyID, requested string) (internalgtfs.FeedAlert, bool) {
+// published id does not hide it. firstStaticAgencyID gives the prefix of an
+// alert when neither it nor its feed names an agency, as in the list endpoints.
+// It is called only for such an alert whose id could then be the requested one.
+func findSituationAlert(alerts []internalgtfs.FeedAlert, requested string, firstStaticAgencyID func() string) (internalgtfs.FeedAlert, bool) {
 	if requested == "" {
 		return internalgtfs.FeedAlert{}, false
 	}
@@ -53,7 +56,11 @@ func findSituationAlert(alerts []internalgtfs.FeedAlert, firstStaticAgencyID, re
 		if alert.ID == "" {
 			continue
 		}
-		if internalgtfs.SituationID(alert.ID, agencyIDForAlert(alert, firstStaticAgencyID)) == requested {
+		agencyID := agencyIDForAlert(alert, "")
+		if agencyID == "" && (alert.ID == requested || strings.HasSuffix(requested, "_"+alert.ID)) {
+			agencyID = firstStaticAgencyID()
+		}
+		if internalgtfs.SituationID(alert.ID, agencyID) == requested {
 			return alert, true
 		}
 		if !foundRaw && alert.ID == requested {
