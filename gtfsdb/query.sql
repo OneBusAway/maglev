@@ -1164,6 +1164,35 @@ WHERE st.departure_time >= @window_start_nanos
   AND st.stop_id IN (sqlc.slice('stop_ids'))
 ORDER BY st.stop_id, st.arrival_time;
 
+-- name: GetFrequencyStopTimesForStopsInWindow :many
+-- Returns the visits of frequency trips whose stop time or any interval is
+-- inside the window. GTFS start_time and end_time are departures from the first
+-- stop, so they are moved by the time from that departure to the visit.
+SELECT DISTINCT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    t.route_id,
+    t.service_id,
+    t.trip_headsign,
+    t.block_id,
+    COALESCE((SELECT first.departure_time
+        FROM stop_times first
+        WHERE first.trip_id = st.trip_id
+        ORDER BY first.stop_sequence
+        LIMIT 1), st.departure_time) AS first_departure_time
+FROM frequencies f
+         JOIN stop_times st ON st.trip_id = f.trip_id
+         JOIN trips t ON t.id = f.trip_id
+WHERE ((f.end_time + (st.departure_time - first_departure_time) >= @window_start_nanos
+        AND f.start_time + (st.arrival_time - first_departure_time) <= @window_end_nanos)
+    OR (st.departure_time >= @window_start_nanos AND st.arrival_time <= @window_end_nanos))
+  AND st.stop_id IN (sqlc.slice('stop_ids'))
+ORDER BY st.stop_id, st.arrival_time;
+
 -- name: UpdateStopDirection :exec
 UPDATE stops
 SET direction = ?
