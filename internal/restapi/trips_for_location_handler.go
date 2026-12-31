@@ -1079,7 +1079,12 @@ func (api *RestAPI) buildScheduleForTrip(
 		return nil, err
 	}
 
-	nextTripID, previousTripID, stopTimes, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	nextTripID, previousTripID, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	if err != nil {
+		return nil, err
+	}
+
+	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, tripID)
 	if err != nil {
 		return nil, err
 	}

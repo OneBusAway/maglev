@@ -47,6 +47,21 @@ type tripStatusExtras struct {
 	// record is the vehicle's trip-update record, resolved once per status so
 	// every step reads the same expiry decision.
 	record vehicleRecord
+	// scheduleRows are the rows the status read for its trip. A failed read is
+	// marked as not loaded.
+	scheduleRows tripScheduleRows
+}
+
+// tripScheduleRows holds one trip's stop times and shape points, which the trip
+// status and the trip schedule both read. Each has its own loaded flag, so one
+// failed read doesn't discard the other, and a successful read of no rows isn't
+// repeated. Its slices are shared, so do not modify them.
+type tripScheduleRows struct {
+	tripID          string
+	stopTimes       []gtfsdb.StopTime
+	stopTimesLoaded bool
+	shapeRows       []gtfsdb.GetShapePointsByTripIDRow
+	shapeRowsLoaded bool
 }
 
 // applyVehicleRecordUpdateTime reports the record's time on an arrival. Java's
@@ -218,10 +233,17 @@ func (api *RestAPI) completeTripStatus(ctx context.Context, prepared *preparedTr
 	}
 
 	scheduleDeviation := status.ScheduleDeviation
-	stopTimes := api.statusStopTimes(ctx, input.dbTripID)
+	stopTimes, stopTimesErr := api.statusStopTimes(ctx, input.dbTripID)
 	api.applyStatusStops(ctx, status, input, stopTimes, scheduleDeviation)
 
-	shapeRows := api.statusShapeRows(ctx, input.dbTripID)
+	shapeRows, shapeErr := api.statusShapeRows(ctx, input.dbTripID)
+	extras.scheduleRows = tripScheduleRows{
+		tripID:          input.dbTripID,
+		stopTimes:       stopTimes,
+		stopTimesLoaded: stopTimesErr == nil,
+		shapeRows:       shapeRows,
+		shapeRowsLoaded: shapeErr == nil,
+	}
 	// Snap is built from BLOCK trip data (loadBlockTripData + emitBlockStops
 	// with per-block-trip haversine fallback), so it does not require the
 	// target trip's own shape. Computing it outside the target-shape gate
@@ -369,28 +391,28 @@ func (api *RestAPI) statusRecordUpdates(ctx context.Context, input tripStatusInp
 	return updates
 }
 
-// statusStopTimes returns the trip's stop times. A failed query logs and returns
-// none, so the status falls back to what it can report without them.
-func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) []gtfsdb.StopTime {
+// statusStopTimes returns the trip's stop times. It logs a failed query, so a
+// caller can ignore the error and report what it can without them.
+func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) ([]gtfsdb.StopTime, error) {
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get stop times",
 			slog.String("trip_id", dbTripID),
 			slog.String("error", err.Error()))
 	}
-	return stopTimes
+	return stopTimes, err
 }
 
-// statusShapeRows returns the trip's shape points. A failed query logs and
-// returns none, so the status falls back to what it can report without them.
-func (api *RestAPI) statusShapeRows(ctx context.Context, dbTripID string) []gtfsdb.GetShapePointsByTripIDRow {
+// statusShapeRows returns the trip's shape points. It logs a failed query, so a
+// caller can ignore the error and report what it can without them.
+func (api *RestAPI) statusShapeRows(ctx context.Context, dbTripID string) ([]gtfsdb.GetShapePointsByTripIDRow, error) {
 	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, dbTripID)
 	if err != nil {
 		slog.Warn("buildTripStatusCore: failed to get shape points",
 			slog.String("trip_id", dbTripID),
 			slog.String("error", err.Error()))
 	}
-	return shapeRows
+	return shapeRows, err
 }
 
 // applyStatusStops sets the status's closest and next stops from the vehicle or
@@ -749,32 +771,59 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 	return freqMap, nil
 }
 
-// BuildTripSchedule returns the trip's schedule (stop times, block
-// neighbors, frequency) resolved around serviceDate in the agency's timezone.
-// Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
-// service-day start, not local midnight.
-func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
+// tripScheduleRowsFor returns tripID's schedule rows, reusing the ones its status
+// read and querying only for those it didn't get. extras is nil when the caller
+// skipped the status. The status can read another trip of the block, whose rows do
+// not apply here. A failed shape query is logged and leaves the rows without a
+// shape.
+func (api *RestAPI) tripScheduleRowsFor(ctx context.Context, tripID string, extras *tripStatusExtras) (tripScheduleRows, error) {
+	rows := tripScheduleRows{tripID: tripID}
+	if extras != nil && extras.scheduleRows.tripID == tripID {
+		rows = extras.scheduleRows
+	}
+
+	if !rows.stopTimesLoaded {
+		stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, tripID)
+		if err != nil {
+			return tripScheduleRows{}, err
+		}
+		rows.stopTimes, rows.stopTimesLoaded = stopTimes, true
+	}
+	if !rows.shapeRowsLoaded {
+		shapeRows, err := api.GtfsManager.GtfsDB.Queries.GetShapePointsByTripID(ctx, tripID)
+		if err != nil {
+			slog.Warn("tripScheduleRowsFor: failed to get shape points",
+				slog.String("trip_id", tripID),
+				slog.String("error", err.Error()))
+		}
+		rows.shapeRows, rows.shapeRowsLoaded = shapeRows, err == nil
+	}
+	return rows, nil
+}
+
+// scheduleFromStatusRows builds trip's schedule from the rows its status read when
+// they are available. extras is nil when the caller skipped the status.
+func (api *RestAPI) scheduleFromStatusRows(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, extras *tripStatusExtras, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
+	rows, err := api.tripScheduleRowsFor(ctx, trip.ID, extras)
 	if err != nil {
 		return nil, err
 	}
+	return api.BuildTripSchedule(ctx, agencyID, serviceDate, trip, rows, loc, currentTime)
+}
 
-	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
-	if err != nil {
-		slog.Warn(
-			"BuildTripSchedule: failed to get shape points",
-			slog.String("trip_id", trip.ID),
-			slog.String("error", err.Error()),
-		)
-	}
-
+// BuildTripSchedule returns the trip's schedule (stop times, block
+// neighbors, frequency) resolved around serviceDate in the agency's timezone.
+// rows are the trip's own stop times and shape: see tripScheduleRowsFor.
+// Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
+// service-day start, not local midnight.
+func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, rows tripScheduleRows, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
+	stopTimes := rows.stopTimes
 	var shapePoints []gtfs.ShapePoint
-	if err == nil && len(shapeRows) > 0 {
-		shapePoints = shapeRowsToPoints(shapeRows)
+	if len(rows.shapeRows) > 0 {
+		shapePoints = shapeRowsToPoints(rows.shapeRows)
 	}
 
-	var nextTripID, previousTripID string
-	nextTripID, previousTripID, _, err = api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
+	nextTripID, previousTripID, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
@@ -818,7 +867,9 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 	}, nil
 }
 
-func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, stopTimes []gtfsdb.StopTime, err error) {
+// GetNextAndPreviousTripIDs returns the combined IDs of the trips after and
+// before trip in its block. Either is empty when there is no such trip.
+func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, err error) {
 	effectiveBlockID := gtfsdb.EffectiveBlockID(*trip)
 
 	navResult, err := api.GtfsManager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
@@ -829,15 +880,10 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			// Real DB error (timeout, connection failure, etc.) — propagate it.
-			return "", "", nil, err
+			return "", "", err
 		}
-		// ErrNoRows: trip not in block for this service date — no prev/next, but
-		// still fetch stop times so callers get the schedule for the trip itself.
-		stopTimes, stopErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
+		// ErrNoRows: trip not in block for this service date, so no prev/next.
+		return "", "", nil
 	}
 
 	// LAG/LEAD return interface{} (nullable); type-switch to handle both string and []byte
@@ -875,12 +921,7 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 			slog.String("trip_id", trip.ID))
 	}
 
-	stopTimes, err = api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-	if err != nil {
-		return nextTripID, previousTripID, nil, err
-	}
-
-	return nextTripID, previousTripID, stopTimes, nil
+	return nextTripID, previousTripID, nil
 }
 
 func (api *RestAPI) fillStopsFromSchedule(ctx context.Context, status *models.TripStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {
