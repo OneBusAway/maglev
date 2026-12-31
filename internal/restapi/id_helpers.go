@@ -48,16 +48,20 @@ func (api *RestAPI) extractAgencyCodeID(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	if err := utils.ValidateID(id); err != nil {
-		api.validationErrorResponse(w, r, map[string][]string{field: {err.Error()}})
-		return "", "", false
-	}
-
-	agencyID, codeID, err := utils.ExtractAgencyIDAndCodeID(id)
+	agencyID, codeID, err := parseAgencyCodeID(id)
 	if err != nil {
 		api.validationErrorResponse(w, r, map[string][]string{field: {err.Error()}})
 		return "", "", false
 	}
 
 	return agencyID, codeID, true
+}
+
+// parseAgencyCodeID validates id with utils.ValidateID and splits it into
+// agency and entity code parts.
+func parseAgencyCodeID(id string) (string, string, error) {
+	if err := utils.ValidateID(id); err != nil {
+		return "", "", err
+	}
+	return utils.ExtractAgencyIDAndCodeID(id)
 }
