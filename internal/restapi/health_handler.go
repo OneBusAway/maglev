@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/logging"
 )
@@ -27,9 +28,13 @@ type DataFreshness struct {
 // error: the static fields are left empty. Any other query failure is
 // returned, so callers don't report a missing bundle when the read failed.
 func (api *RestAPI) dataFreshness(ctx context.Context) (DataFreshness, error) {
+	return api.dataFreshnessWithQueries(ctx, api.GtfsManager.GtfsDB.Queries)
+}
+
+func (api *RestAPI) dataFreshnessWithQueries(ctx context.Context, queries *gtfsdb.Queries) (DataFreshness, error) {
 	freshness := DataFreshness{RealtimeFeeds: api.GtfsManager.GetFeedUpdateTimes()}
 
-	metadata, err := api.GtfsManager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := queries.GetImportMetadata(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return freshness, nil
 	}

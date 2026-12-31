@@ -11,6 +11,7 @@ import (
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -52,19 +53,35 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	// The service-date filter is only applied when a time is supplied. With no
 	// time, the endpoint returns stops/shapes across all service dates, matching
 	// the Java reference default (display.serviceDateFiltering defaults to off).
+	// it also accepts both date and time with date taking precedence.
+	dateParam := r.URL.Query().Get("date")
 	timeParam := r.URL.Query().Get("time")
-	filterByDate := timeParam != ""
+	filterByDate := timeParam != "" || dateParam != ""
 
 	var serviceIDs []string
 	if filterByDate {
-		serviceDay, err := utils.ParseServiceDate(timeParam, currentLocation)
-		if err != nil {
-			fieldErrors := map[string][]string{
-				"time": {`Invalid field value for field "time".`},
+		var serviceDay servicedate.Date
+		var err error
+		fieldErrors := make(map[string][]string)
+		if timeParam != "" {
+			serviceDay, err = utils.ParseServiceDate(timeParam, currentLocation)
+			if err != nil {
+				fieldErrors["time"] = []string{`Invalid field value for field "time".`}
 			}
+		}
+
+		if dateParam != "" {
+			serviceDay, err = utils.ParseServiceDate(dateParam, currentLocation)
+			if err != nil {
+				fieldErrors["date"] = []string{`Invalid field value for field "date".`}
+			}
+		}
+
+		if len(fieldErrors) > 0 {
 			api.validationErrorResponse(w, r, fieldErrors)
 			return
 		}
+
 		serviceIDs, err = api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, serviceDay.String())
 		if err != nil {
 			api.serverErrorResponse(w, r, err)

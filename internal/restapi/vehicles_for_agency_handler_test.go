@@ -1796,7 +1796,7 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 	}{
 		{"weekday service on Saturday", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, false, 0, tripsForRouteStop2ID},
 		{"running late after its last stop time", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 25, false, 0, ""},
-		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, -1, tripsForRouteStop2ID},
+		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, 0, tripsForRouteStop2ID},
 		// Chile's clocks go from 00:00 to 01:00 on 2026-09-06, so that Sunday has no 00:10.
 		{"previous day skips midnight", "America/Santiago", "0,0,0,0,0,0,1", servicedate.New(2026, time.September, 6), 10, false, 0, tripsForRouteStop2ID},
 	} {
@@ -1843,4 +1843,45 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 			assert.Equal(t, 600, entry.TripStatus.NextStopTimeOffset)
 		})
 	}
+}
+
+func TestVehiclesForAgency_ActiveTripIDUsesRouteAgency(t *testing.T) {
+	now := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC)
+	api := createTestApiWithFeedAndClock(t, models.GetFixturePath(t, "two-agency-block.zip"), clock.NewMockClock(now))
+
+	// The vehicle reports Y's tB, but its block is still serving X's tA.
+	api.GtfsManager.MockAddVehicleWithOptions("v1", "tB", "RY", gtfs.MockVehicleOptions{Timestamp: &now})
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("Y"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	vehicle := findVehicleStatusByID(model.Data.List, "v1")
+	require.NotNil(t, vehicle)
+	require.NotNil(t, vehicle.TripStatus)
+	assert.Equal(t, "X_tA", vehicle.TripStatus.ActiveTripID)
+
+	for _, trip := range model.Data.References.Trips {
+		if trip.ID == "X_tA" {
+			assert.Equal(t, "X_RX", trip.RouteID)
+			return
+		}
+	}
+	t.Fatal("references.trips is missing X_tA")
+}
+
+// A vehicle on its nominal trip keeps one ID for it, even when the feed's
+// route_id names another agency's route.
+func TestVehiclesForAgency_ActiveTripIDResolvesWithWrongRouteID(t *testing.T) {
+	now := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC)
+	api := createTestApiWithFeedAndClock(t, models.GetFixturePath(t, "two-agency-block.zip"), clock.NewMockClock(now))
+
+	api.GtfsManager.MockAddVehicleWithOptions("v1", "tA", "RY", gtfs.MockVehicleOptions{Timestamp: &now})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("Y"))
+	vehicle := findVehicleStatusByID(model.Data.List, "v1")
+	require.NotNil(t, vehicle)
+	require.NotNil(t, vehicle.TripStatus)
+
+	tripIDs := make([]string, 0, len(model.Data.References.Trips))
+	for _, trip := range model.Data.References.Trips {
+		tripIDs = append(tripIDs, trip.ID)
+	}
+	assert.Contains(t, tripIDs, vehicle.TripStatus.ActiveTripID)
 }
