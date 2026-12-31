@@ -2,17 +2,20 @@ package restapi
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/servicedate"
@@ -178,7 +181,8 @@ func TestLatestDepartureForStopsPastSQLiteLimit(t *testing.T) {
 // TestArrivalsAndDeparturesForStopHandler_MultiDayTripImportedByAnotherProcess
 // starts one server on a feed whose trips end by the next day. A second server
 // on the same database file then imports a feed whose trip runs for four days.
-// The first server must return the later days' arrivals without reloading.
+// The first server must return the later days' arrivals without reloading, though
+// it has already answered from the shorter feed and could have cached its bound.
 func TestArrivalsAndDeparturesForStopHandler_MultiDayTripImportedByAnotherProcess(t *testing.T) {
 	scenario := multiDayScenarios[0]
 	serviceDayStart := scenario.serviceDayStart(t)
@@ -191,18 +195,109 @@ func TestArrivalsAndDeparturesForStopHandler_MultiDayTripImportedByAnotherProces
 		multiDayTripID + ",30:00:00,30:00:00,md-day-two,2\n"
 	api := createTestApiWithGTFSFixtureAt(t, mockClock, dbPath, "short-feed.zip", shortFeed)
 
+	requireVisit := func(t *testing.T, visit multiDayVisit) {
+		t.Helper()
+		stopID := utils.FormCombinedID(multiDayAgencyID, visit.stopID)
+		resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+			arrivalsAndDeparturesURL(stopID, multiDayWindow(serviceDayStart, visit)))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		requireServiceDateVisit(t, model.Data.Entry.ArrivalsAndDepartures, scenario, serviceDayStart, visit)
+	}
+	dayTwoVisit := multiDayVisits[1]
+	require.Equal(t, "30:00:00", dayTwoVisit.stopTime)
+	requireVisit(t, dayTwoVisit)
+
 	createTestApiWithGTFSFixtureAt(t, mockClock, dbPath, "multi-day-feed.zip", multiDayFixtureFiles(scenario.timezone))
 
 	for _, visit := range multiDayVisits {
 		t.Run(visit.stopTime, func(t *testing.T) {
-			stopID := utils.FormCombinedID(multiDayAgencyID, visit.stopID)
-			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
-				arrivalsAndDeparturesURL(stopID, multiDayWindow(serviceDayStart, visit)))
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-
-			requireServiceDateVisit(t, model.Data.Entry.ArrivalsAndDepartures, scenario, serviceDayStart, visit)
+			requireVisit(t, visit)
 		})
 	}
+}
+
+// namedQueryDB counts the single-row queries run under each sqlc name.
+type namedQueryDB struct {
+	gtfsdb.DBTX
+	runs map[string]int
+}
+
+func (db *namedQueryDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if fields := strings.Fields(query); len(fields) > 2 && fields[1] == "name:" {
+		db.runs[fields[2]]++
+	}
+	return db.DBTX.QueryRowContext(ctx, query, args...)
+}
+
+func swapInNamedQueryDB(t *testing.T, api *RestAPI) *namedQueryDB {
+	t.Helper()
+	db := api.GtfsManager.GtfsDB
+	original := db.Queries
+	t.Cleanup(func() { db.Queries = original })
+	counter := &namedQueryDB{DBTX: db.DB, runs: make(map[string]int)}
+	db.Queries = gtfsdb.New(counter)
+	return counter
+}
+
+// TestArrivalsAndDeparturesForStopHandler_ReadsLatestTripDepartureOnce asks for
+// a stop served by agencies in two time zones, whose windows are read apart.
+func TestArrivalsAndDeparturesForStopHandler_ReadsLatestTripDepartureOnce(t *testing.T) {
+	scenario := multiDayScenarios[0]
+	serviceDayStart := scenario.serviceDayStart(t)
+	lastVisit := multiDayVisits[len(multiDayVisits)-1]
+
+	files := multiDayFixtureFiles(scenario.timezone)
+	files["agency.txt"] += "kolkata-agency,Kolkata Bus,http://example.com,Asia/Kolkata\n"
+	files["routes.txt"] += "kolkata-route,kolkata-agency,K,Kolkata Route,3\n"
+	files["trips.txt"] += "kolkata-route," + multiDayServiceID + ",kolkata-trip,Kolkata\n"
+	// 15:30 in Kolkata is 10:00 UTC, when the multi-day trip stops here.
+	files["stop_times.txt"] += "kolkata-trip,15:30:00,15:30:00," + lastVisit.stopID + ",1\n" +
+		"kolkata-trip,16:00:00,16:00:00,md-origin,2\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(serviceDayStart), "two-time-zones.zip", files)
+	counter := swapInNamedQueryDB(t, api)
+
+	stopID := utils.FormCombinedID(multiDayAgencyID, lastVisit.stopID)
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		arrivalsAndDeparturesURL(stopID, multiDayWindow(serviceDayStart, lastVisit)))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	assert.Len(t, model.Data.Entry.ArrivalsAndDepartures, 2)
+	assert.Equal(t, 1, counter.runs["GetLatestTripDeparture"])
+	assert.Equal(t, 2, counter.runs["GetLatestDepartureForStops"], "each time zone has its own window")
+}
+
+// TestArrivalsAndDeparturesForLocationHandler_ReadsLatestTripDepartureOnce
+// searches an area served by two agencies. The feed's latest departure is one
+// value for both, but how far back to look depends on each agency's own stops.
+func TestArrivalsAndDeparturesForLocationHandler_ReadsLatestTripDepartureOnce(t *testing.T) {
+	scenario := multiDayScenarios[0]
+	serviceDayStart := scenario.serviceDayStart(t)
+	lastIndex := len(multiDayVisits) - 1
+	lastVisit := multiDayVisits[lastIndex]
+
+	files := multiDayFixtureFiles(scenario.timezone)
+	files["agency.txt"] += "daily-agency,Daily Bus,http://example.com," + scenario.timezone + "\n"
+	files["routes.txt"] += "daily-route,daily-agency,D,Daily Route,3\n"
+	files["trips.txt"] += "daily-route," + multiDayServiceID + ",daily-trip,Daily\n"
+	files["stops.txt"] += "daily-stop,Daily Stop," + multiDayStopLat(lastIndex) + ",76.0005\n"
+	files["stop_times.txt"] += "daily-trip,10:00:00,10:00:00,daily-stop,1\n" +
+		"daily-trip,10:30:00,10:30:00,md-origin,2\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(serviceDayStart), "two-agencies.zip", files)
+
+	counter := swapInNamedQueryDB(t, api)
+
+	center := url.Values{"lat": {multiDayStopLat(lastIndex)}, "lon": {"76.0"}, "radius": {"1000"}}
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		arrivalsForLocationURL(center, multiDayWindow(serviceDayStart, lastVisit)))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var tripIDs []string
+	for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
+		tripIDs = append(tripIDs, arrival.TripID)
+	}
+	assert.ElementsMatch(t, []string{multiDayAgencyID + "_" + multiDayTripID, "daily-agency_daily-trip"}, tripIDs)
+	assert.Equal(t, 1, counter.runs["GetLatestTripDeparture"])
+	assert.Equal(t, 2, counter.runs["GetLatestDepartureForStops"], "each agency reads its own stops")
 }
 
 // TestFirstServiceDayOffset checks how far back arrivals look, and that a feed
@@ -213,7 +308,7 @@ func TestFirstServiceDayOffset(t *testing.T) {
 	lastVisit := multiDayVisits[len(multiDayVisits)-1]
 	windowStart := serviceDayStart.Add(lastVisit.offset)
 	firstOffset := func(api *RestAPI, stopID string) int {
-		return api.firstServiceDayOffset(context.Background(), servicedate.Of(windowStart), time.UTC, windowStart, []string{stopID})
+		return api.firstServiceDayOffset(context.Background(), api.latestTripDeparture(context.Background()), servicedate.Of(windowStart), time.UTC, windowStart, []string{stopID})
 	}
 
 	t.Run("feed ends by the next day", func(t *testing.T) {
@@ -235,8 +330,7 @@ func TestFirstServiceDayOffset(t *testing.T) {
 		api := createTestApiWithMultiDayTripData(t, scenario)
 		_, err := api.GtfsManager.GtfsDB.DB.Exec(`ALTER TABLE trips RENAME COLUMN max_departure_time TO renamed_max_departure_time`)
 		require.NoError(t, err)
-		_, err = api.GtfsManager.GtfsDB.Queries.GetLatestTripDeparture(context.Background())
-		require.Error(t, err)
+		require.False(t, api.latestTripDeparture(context.Background()).known)
 
 		assert.Equal(t, -3, firstOffset(api, lastVisit.stopID))
 	})
