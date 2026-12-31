@@ -3299,3 +3299,51 @@ func TestArrivalAndDepartureHandler_MultiAgencyReferences(t *testing.T) {
 	assert.True(t, agencyIDs["a1"], "expected agency a1 in references.Agencies")
 	assert.True(t, agencyIDs["a2"], "expected agency a2 in references.Agencies")
 }
+
+func TestArrivalAndDepartureForStop_CrossAgencyDatetimeTimeParam(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"ny,NY Agency,http://ny.example.com,America/New_York\n" +
+			"la,LA Agency,http://la.example.com,America/Los_Angeles\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc1,1,1,1,1,1,1,1,20260101,20261231\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r_ny,ny,NY1,NY Route,3\n" +
+			"r_la,la,LA1,LA Route,3\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r_ny,svc1,trip_ny\n" +
+			"r_la,svc1,trip_la\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Shared Stop,47.6062,-122.3321\n" +
+			"s2,Turnaround Stop,47.6100,-122.3321\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"trip_ny,07:00:00,07:00:00,s1,1\n" +
+			"trip_ny,07:10:00,07:10:00,s2,2\n" +
+			"trip_la,08:00:00,08:00:00,s1,1\n" +
+			"trip_la,08:30:00,08:30:00,s2,2\n" +
+			"trip_la,09:00:00,09:00:00,s1,3\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "cross-agency-tz.zip", files)
+
+	t.Run("datetime uses trip agency timezone", func(t *testing.T) {
+		endpoint := "/api/where/arrival-and-departure-for-stop/ny_s1.json?key=TEST&tripId=la_trip_la&serviceDate=2026-06-15&time=2026-06-15_09-00-00"
+		resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, 2, model.Data.Entry.StopSequence,
+			"09:00 datetime must resolve in America/Los_Angeles and select the 09:00 visit (stopSequence=2)")
+	})
+
+	t.Run("epoch millis resolves to same instant", func(t *testing.T) {
+		laLoc, err := time.LoadLocation("America/Los_Angeles")
+		require.NoError(t, err)
+		queryMs := time.Date(2026, time.June, 15, 9, 0, 0, 0, laLoc).UnixMilli()
+
+		endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/ny_s1.json?key=TEST&tripId=la_trip_la&serviceDate=2026-06-15&time=%d", queryMs)
+		resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, 2, model.Data.Entry.StopSequence)
+	})
+}

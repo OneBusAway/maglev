@@ -179,15 +179,10 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		return
 	}
 
-	// Interpret a timezone-less query time in the stop agency's timezone.
 	loc, err := loadAgencyLocation(stopAgency.ID, stopAgency.Timezone)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
-	}
-	if params.TimeParam != "" {
-		resolved := utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
-		params.Time = &resolved
 	}
 
 	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
@@ -223,10 +218,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			return
 		}
 		loc = tripLoc
-		if params.Time != nil {
-			localized := params.Time.In(loc)
-			params.Time = &localized
-		}
+	}
+
+	// Resolve a timezone-less query time in the trip agency's timezone rather than
+	// converting from the stop agency's timezone via .In(loc), which shifts the instant.
+	if params.TimeParam != "" {
+		resolved := utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
+		params.Time = &resolved
 	}
 
 	// Java treats time=0 as not supplied on this endpoint only
