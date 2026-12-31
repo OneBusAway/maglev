@@ -8,7 +8,7 @@ A complete rewrite of the OneBusAway (OBA) REST API server in Golang.
 
 ### Option 1: Native Go Installation
 
-1. Install Go 1.24.2 or later.
+1. Install Go 1.26.0 or later, as required by `go.mod`.
 2. Copy `config.example.json` to `config.json` and fill in the required values.
 3. Run `make run` to build and start the server.
 4. Open your browser and navigate to `http://localhost:4000/healthz` to verify the server works.
@@ -196,7 +196,7 @@ A JSON schema file is provided at `config.schema.json` for IDE autocomplete and 
 | `rate-limit`         | integer | 100             | Requests per second across the whole service (shared bucket; exempt keys bypass it) |
 | `gtfs-static-feeds`  | array   | (Sound Transit) | Static GTFS feeds, in load order (only the first is imported for now) |
 | `gtfs-static-feed`   | object  | (Sound Transit) | Legacy single static feed; read as a one-element `gtfs-static-feeds`. Cannot be combined with it |
-| `gtfs-static-refresh-interval` | duration string | `24h` | Time between remote static feed refreshes. Use a duration of at least one minute, such as `6h` in JSON or pass `-gtfs-static-refresh-interval 6h` on the command line. Local feeds load at startup. |
+| `gtfs-static-refresh-interval` | duration string | `24h` | Time between remote static feed refreshes. Use a duration of at least one minute, such as `6h` in JSON or pass `-gtfs-static-refresh-interval 6h` on the command line. Local feeds load at startup. If a remote feed fails to load at startup, Maglev starts from the feed stored in `data-path` by a previous run, when it came from the same URL. |
 | `gtfs-bundle-inputs-url` | string | (none)      | URL or path of an obacloud `bundle-inputs.json` manifest that lists the static feeds, read at startup. Replaces both static feed keys (only the first manifest feed is imported for now) |
 | `gtfs-rt-feeds`      | array   | (Sound Transit) | GTFS-RT feed configurations (see below)     |
 | `data-path`          | string  | "./gtfs.db"     | Path to SQLite database (cannot contain `..`) |

@@ -262,11 +262,12 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		Metrics:              config.Metrics,
 	}
 
-	var attemptsMade int
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		attemptsMade = attempt
 		_, reloadErr := manager.ReloadStatic(ctx)
 		if reloadErr == nil {
+			if attempt > 1 {
+				logger.Info("GTFS data loaded after retry", slog.Int("attempts", attempt))
+			}
 			break
 		}
 		if attempt < maxAttempts {
@@ -285,15 +286,15 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 			continue
 		}
 
+		if manager.startFromStoredFeed(ctx, logger, reloadErr) {
+			break
+		}
+
 		err = gtfsDB.Close()
 		if err != nil {
 			logging.LogError(logger, "closing DB failed", err)
 		}
 		return nil, fmt.Errorf("failed to load GTFS data after %d attempts: %w", maxAttempts, reloadErr)
-	}
-
-	if attemptsMade > 1 {
-		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
 	}
 
 	manager.PrintStatistics(ctx)
