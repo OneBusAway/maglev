@@ -658,21 +658,6 @@ func TestUpdateFeedExpiresAtFromCalendar_PastMidnightTrip(t *testing.T) {
 		time.Unix(metadata.FeedExpiresAt.Int64, 0).UTC().Format(time.RFC3339))
 }
 
-func TestFeedExpiryUsesStopTimesWhenTripBoundsUnavailable(t *testing.T) {
-	db, q := newFeedExpiryTestDB(t)
-	_, err := db.Exec(`
-		INSERT INTO calendar (end_date) VALUES ('20270313');
-		ALTER TABLE trips RENAME COLUMN max_departure_time TO unavailable;
-		CREATE TABLE stop_times (departure_time INTEGER);
-		INSERT INTO stop_times (departure_time) VALUES (?);`, int64(25*time.Hour+30*time.Minute))
-	require.NoError(t, err)
-	require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
-	metadata, err := q.GetImportMetadata(t.Context())
-	require.NoError(t, err)
-	require.True(t, metadata.FeedExpiresAt.Valid)
-	assert.Equal(t, "2027-03-14T01:30:00Z", time.Unix(metadata.FeedExpiresAt.Int64, 0).UTC().Format(time.RFC3339))
-}
-
 func TestStoreGtfsData_UnchangedFeedRefreshesExpiry(t *testing.T) {
 	db, q := newFeedExpiryTestDB(t)
 	_, err := db.Exec(`

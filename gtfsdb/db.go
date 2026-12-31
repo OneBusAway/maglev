@@ -249,9 +249,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getLatestDepartureForStopsStmt, err = db.PrepareContext(ctx, getLatestDepartureForStops); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLatestDepartureForStops: %w", err)
 	}
-	if q.getLatestStopTimeDepartureStmt, err = db.PrepareContext(ctx, getLatestStopTimeDeparture); err != nil {
-		return nil, fmt.Errorf("error preparing query GetLatestStopTimeDeparture: %w", err)
-	}
 	if q.getLatestTripDepartureStmt, err = db.PrepareContext(ctx, getLatestTripDeparture); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLatestTripDeparture: %w", err)
 	}
@@ -815,11 +812,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getLatestDepartureForStopsStmt: %w", cerr)
 		}
 	}
-	if q.getLatestStopTimeDepartureStmt != nil {
-		if cerr := q.getLatestStopTimeDepartureStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getLatestStopTimeDepartureStmt: %w", cerr)
-		}
-	}
 	if q.getLatestTripDepartureStmt != nil {
 		if cerr := q.getLatestTripDepartureStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getLatestTripDepartureStmt: %w", cerr)
@@ -1239,7 +1231,6 @@ type Queries struct {
 	getImportMetadataStmt                     *sql.Stmt
 	getInServiceTripIDsForStopsStmt           *sql.Stmt
 	getLatestDepartureForStopsStmt            *sql.Stmt
-	getLatestStopTimeDepartureStmt            *sql.Stmt
 	getLatestTripDepartureStmt                *sql.Stmt
 	getNextAndPreviousTripsInBlockStmt        *sql.Stmt
 	getNextStopInTripStmt                     *sql.Stmt
@@ -1382,7 +1373,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getImportMetadataStmt:                     q.getImportMetadataStmt,
 		getInServiceTripIDsForStopsStmt:           q.getInServiceTripIDsForStopsStmt,
 		getLatestDepartureForStopsStmt:            q.getLatestDepartureForStopsStmt,
-		getLatestStopTimeDepartureStmt:            q.getLatestStopTimeDepartureStmt,
 		getLatestTripDepartureStmt:                q.getLatestTripDepartureStmt,
 		getNextAndPreviousTripsInBlockStmt:        q.getNextAndPreviousTripsInBlockStmt,
 		getNextStopInTripStmt:                     q.getNextStopInTripStmt,

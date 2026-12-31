@@ -1470,11 +1470,6 @@ WHERE stop_id = ?
 ORDER BY created_at DESC;
 
 
--- name: GetLatestStopTimeDeparture :one
--- Used when the per-trip departure bounds cannot be read during a refresh.
-SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nanos
-FROM stop_times;
-
 -- Only services referenced by trips can extend expiry. Rows with no weekday
 -- flags provide no regular service, and type-1 exceptions add service dates.
 -- name: GetFeedEndDate :one

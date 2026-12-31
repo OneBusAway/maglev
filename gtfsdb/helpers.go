@@ -907,15 +907,7 @@ func updateFeedExpiresAtFromCalendar(ctx context.Context, qtx *Queries) error {
 		}
 		latestDepartureNs, err := qtx.GetLatestTripDeparture(ctx)
 		if err != nil {
-			// An unchanged feed can still be served when its cached trip bounds
-			// are unavailable. Read the underlying departures in that case.
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			latestDepartureNs, err = qtx.GetLatestStopTimeDeparture(ctx)
-			if err != nil {
-				return fmt.Errorf("failed to get feed latest departure time: %w", err)
-			}
+			return fmt.Errorf("failed to get feed latest departure time: %w", err)
 		}
 		expiresAt, err := latestAgencyExpiry(parsedTime, agencies, latestDepartureNs)
 		if err != nil {
