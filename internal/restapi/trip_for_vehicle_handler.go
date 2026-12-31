@@ -43,8 +43,8 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	}
 	agencyID, tripID := resolved.agencyID, resolved.tripID
 
-	// BuildTripStatus and BuildTripSchedule look up the same trip and frequency
-	// rows; the read memo fetches each once.
+	// The status, the schedule and the references look up the same trip; the
+	// read memo fetches it once.
 	ctx := gtfsdb.WithReadMemo(r.Context())
 
 	agency, err := api.GtfsManager.GtfsDB.Queries.GetAgency(ctx, agencyID)
@@ -91,13 +91,14 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Fetch the trip's frequency rows once and share them with the status builder.
-	freqRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+	// The status, the schedule and the entry all report the trip's frequency.
+	freqRows, err := api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrip(ctx, tripID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
 	}
 	freqMap := map[string][]gtfsdb.Frequency{tripID: freqRows}
+	frequency := frequencyFromServiceStart(freqRows, serviceStart, currentTime)
 
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
@@ -130,7 +131,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	var schedule *models.Schedule
 	if params.IncludeSchedule {
 		var scheduleErr error
-		schedule, scheduleErr = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &trip, statusExtras, loc, currentTime)
+		schedule, scheduleErr = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &trip, statusExtras, frequency, loc)
 		if scheduleErr != nil {
 			api.serverErrorResponse(w, r, scheduleErr)
 			return
@@ -140,13 +141,6 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 	// BuildTripStatus above was given this same tripID, so when the status was
 	// built its situations are this trip's and are reused here.
 	situationIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
-
-	var frequency *models.Frequency
-	if len(freqRows) > 0 {
-		// TripDetails has one frequency field; take the window-matched row.
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
-		frequency = &converted
-	}
 
 	entry := &models.TripDetails{
 		TripID:       utils.FormCombinedID(agencyID, tripID),

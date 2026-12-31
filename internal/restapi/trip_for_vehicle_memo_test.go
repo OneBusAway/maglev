@@ -65,7 +65,7 @@ func TestTripForVehicleLeavesMemoizedRowsUnchanged(t *testing.T) {
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 			trips := []memoTrip{{tripID: tt.tripID, serviceDate: serviceDate}}
-			assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{})
+			assertMemoMatchesFresh(t, ctx, counter, direct, trips)
 		})
 	}
 }

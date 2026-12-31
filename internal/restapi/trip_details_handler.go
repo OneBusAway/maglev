@@ -285,8 +285,8 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Fetch the trip's frequency rows once and share them with the status builder.
-	freqRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
+	// The status, the schedule and the entry all report the trip's frequency.
+	freqRows, err := api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrip(ctx, tripID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -296,6 +296,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
 	statusFreqMap := map[string][]gtfsdb.Frequency{trip.ID: freqRows}
+	frequency := frequencyFromServiceStart(freqRows, serviceStart, currentTime)
 
 	if params.IncludeStatus {
 		if vehicle == nil {
@@ -335,7 +336,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if params.IncludeSchedule {
-		schedule, err = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &trip, statusExtras, loc, currentTime)
+		schedule, err = api.scheduleFromStatusRows(ctx, agencyID, serviceDate, &trip, statusExtras, frequency, loc)
 		if err != nil {
 			reqLogger.Warn("BuildTripSchedule failed",
 				"trip_id", trip.ID,
@@ -347,13 +348,6 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	// trip is looked up by tripID and BuildTripStatus was given trip.ID, so when
 	// the status was built its situations are this trip's and are reused here.
 	situationsIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
-
-	var frequency *models.Frequency
-	if len(freqRows) > 0 {
-		// TripDetails has one frequency field; take the window-matched row.
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
-		frequency = &converted
-	}
 
 	tripDetails := &models.TripDetails{
 		TripID:       utils.FormCombinedID(agencyID, trip.ID),
