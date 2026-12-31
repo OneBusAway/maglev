@@ -324,15 +324,16 @@ func TestStopsForRouteHandlerWithInvalidTimeFormats(t *testing.T) {
 		"yesterday",       // Relative time
 		"16868172xx",      // Invalid epoch
 		"not-a-timestamp", // Random string
-		"2099-01-01",      //Time in the future
 	}
 
-	for _, format := range invalidFormats {
-		t.Run("Invalid format: "+format, func(t *testing.T) {
-			_, resp, _ := serveAndRetrieveEndpoint(t, "/api/where/stops-for-route/25-151.json?key=TEST&time="+format)
+	for _, param := range []string{"time", "date"} {
+		for _, format := range invalidFormats {
+			t.Run(param+" invalid format: "+format, func(t *testing.T) {
+				_, resp, _ := serveAndRetrieveEndpoint(t, "/api/where/stops-for-route/25_151.json?key=TEST&"+param+"="+format)
 
-			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-		})
+				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			})
+		}
 	}
 }
 
@@ -740,4 +741,86 @@ func TestStopsForRouteOrdersStopsAcrossTripVariants(t *testing.T) {
 	wantOrder := []string{"A1_sA", "A1_sB", "A1_sC", "A1_sD", "A1_sE", "A1_sF"}
 	assert.Equal(t, wantOrder, model.Data.Entry.StopGroupings[0].StopGroups[0].StopIds)
 	assert.Equal(t, wantOrder, model.Data.Entry.StopIds, "flat stopIds sort lexicographically")
+}
+
+func TestStopsForRouteDateAndTimePrecedence(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	// 2025-01-06 is a Monday (RABA route 151 has active service);
+	// 2025-01-05 is a Sunday (RABA route 151 has no service).
+	const activeDate = "2025-01-06"
+	const noServiceDate = "2025-01-05"
+	const invalidDate = "invalid"
+
+	tests := []struct {
+		name         string
+		dateParam    string
+		timeParam    string
+		wantStatus   int
+		expectActive bool
+	}{
+		{
+			name:         "date only",
+			dateParam:    activeDate,
+			wantStatus:   http.StatusOK,
+			expectActive: true,
+		},
+		{
+			name:         "time only",
+			timeParam:    activeDate,
+			wantStatus:   http.StatusOK,
+			expectActive: true,
+		},
+		{
+			name:         "both valid date takes precedence",
+			dateParam:    activeDate,
+			timeParam:    noServiceDate,
+			wantStatus:   http.StatusOK,
+			expectActive: true,
+		},
+		{
+			name:         "reverse precedence inactive date beats active time",
+			dateParam:    noServiceDate,
+			timeParam:    activeDate,
+			wantStatus:   http.StatusOK,
+			expectActive: false,
+		},
+		{
+			name:       "both invalid times",
+			dateParam:  invalidDate,
+			timeParam:  invalidDate,
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			url := "/api/where/stops-for-route/" + testdata.Route1.ID + ".json?key=TEST"
+			if tc.dateParam != "" {
+				url += "&date=" + tc.dateParam
+			}
+			if tc.timeParam != "" {
+				url += "&time=" + tc.timeParam
+			}
+
+			resp, model := callAPIHandler[StopsForRouteResponse](t, api, url)
+			require.Equal(t, tc.wantStatus, resp.StatusCode)
+			if tc.wantStatus != http.StatusOK {
+				assert.Equal(t, []string{`Invalid field value for field "date".`}, model.Data.FieldErrors["date"])
+				assert.Equal(t, []string{`Invalid field value for field "time".`}, model.Data.FieldErrors["time"])
+				return
+			}
+
+			entry := model.Data.Entry
+			require.Len(t, entry.StopGroupings, 1)
+			if tc.expectActive {
+				assert.NotEmpty(t, entry.StopIds)
+				assert.NotEmpty(t, entry.StopGroupings[0].StopGroups)
+			} else {
+				assert.Empty(t, entry.StopIds)
+				assert.Empty(t, entry.StopGroupings[0].StopGroups)
+			}
+		})
+	}
 }

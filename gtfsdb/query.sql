@@ -653,6 +653,43 @@ DELETE FROM routes;
 -- name: ClearAgencies :exec
 DELETE FROM agencies;
 
+-- name: CreateFeedInfo :exec
+INSERT
+OR REPLACE INTO feed_info (
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ListFeedInfo :many
+SELECT
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+FROM
+    feed_info
+ORDER BY
+    feed_id ASC;
+
+-- name: ClearFeedInfo :exec
+DELETE FROM feed_info WHERE TRUE;
+
 
 -- Batch queries to solve N+1 problems
 

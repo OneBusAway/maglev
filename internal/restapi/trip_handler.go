@@ -74,6 +74,7 @@ func (api *RestAPI) tripHandler(w http.ResponseWriter, r *http.Request) {
 		// Clients fall back to the route's shortName in the references block.
 		RouteShortName:       "",
 		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		BikesAllowed:         utils.MapTripBikesAllowed(trip.BikesAllowed),
 	}
 	tripResponse := models.NewTripResponse(
 		tripModel,
