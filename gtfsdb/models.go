@@ -19,6 +19,14 @@ type Agency struct {
 	Email    sql.NullString
 }
 
+type AgencyRegionBound struct {
+	AgencyID string
+	Lat      float64
+	Lon      float64
+	LatSpan  float64
+	LonSpan  float64
+}
+
 type BlockLayover struct {
 	ID            int64
 	BlockID       string

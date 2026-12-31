@@ -1,9 +1,11 @@
 package gtfs
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/models"
 )
 
@@ -128,39 +130,49 @@ func TestBoundsFromParams(t *testing.T) {
 }
 
 func TestCheckIfOutOfBounds(t *testing.T) {
-	t.Run("Nil or empty regionBounds returns false", func(t *testing.T) {
-		manager := &Manager{}
-		params := &LocationParams{Lat: 47.6, Lon: -122.3, Radius: 1000}
-		assert.False(t, manager.CheckIfOutOfBounds(params))
+	ctx := context.Background()
+	params := &LocationParams{Lat: 47.6, Lon: -122.3, Radius: 1000}
+
+	t.Run("No stored bounds returns false", func(t *testing.T) {
+		outOfRange, err := newBoundsManager(t, nil).CheckIfOutOfBounds(ctx, params)
+		require.NoError(t, err)
+		assert.False(t, outOfRange)
 	})
 
 	t.Run("Search location completely outside all region bounds returns true", func(t *testing.T) {
-		manager := &Manager{
-			regionBounds: map[string]*RegionBounds{
-				"agency1": {Lat: 40.0, Lon: -70.0, LatSpan: 1.0, LonSpan: 1.0},
-			},
-		}
-		params := &LocationParams{Lat: 47.6, Lon: -122.3, Radius: 1000}
-		assert.True(t, manager.CheckIfOutOfBounds(params))
+		manager := newBoundsManager(t, map[string]RegionBounds{
+			"agency1": {Lat: 40.0, Lon: -70.0, LatSpan: 1.0, LonSpan: 1.0},
+		})
+		outOfRange, err := manager.CheckIfOutOfBounds(ctx, params)
+		require.NoError(t, err)
+		assert.True(t, outOfRange)
 	})
 
 	t.Run("Search location overlapping region bounds returns false", func(t *testing.T) {
-		manager := &Manager{
-			regionBounds: map[string]*RegionBounds{
-				"agency1": {Lat: 47.6, Lon: -122.3, LatSpan: 1.0, LonSpan: 1.0},
-			},
-		}
-		params := &LocationParams{Lat: 47.6, Lon: -122.3, Radius: 1000}
-		assert.False(t, manager.CheckIfOutOfBounds(params))
+		manager := newBoundsManager(t, map[string]RegionBounds{
+			"agency1": {Lat: 47.6, Lon: -122.3, LatSpan: 1.0, LonSpan: 1.0},
+		})
+		outOfRange, err := manager.CheckIfOutOfBounds(ctx, params)
+		require.NoError(t, err)
+		assert.False(t, outOfRange)
+	})
+
+	t.Run("A failed read of the bounds is an error", func(t *testing.T) {
+		manager := newBoundsManager(t, map[string]RegionBounds{
+			"agency1": {Lat: 40.0, Lon: -70.0, LatSpan: 1.0, LonSpan: 1.0},
+		})
+		_, err := manager.GtfsDB.DB.Exec(`DROP TABLE agency_region_bounds`)
+		require.NoError(t, err)
+
+		_, err = manager.CheckIfOutOfBounds(ctx, params)
+		require.Error(t, err)
 	})
 }
 
 func TestCheckIfOutOfBoundsClamping(t *testing.T) {
-	manager := &Manager{
-		regionBounds: map[string]*RegionBounds{
-			"agency1": {Lat: 40.0, Lon: -70.0, LatSpan: 1.0, LonSpan: 1.0},
-		},
-	}
+	manager := newBoundsManager(t, map[string]RegionBounds{
+		"agency1": {Lat: 40.0, Lon: -70.0, LatSpan: 1.0, LonSpan: 1.0},
+	})
 	// Seattle, with a radius wide enough to reach the east-coast region only if
 	// the radius is left unclamped.
 	params := &LocationParams{Lat: 47.6, Lon: -122.3, Radius: 5_000_000}
@@ -183,7 +195,9 @@ func TestCheckIfOutOfBoundsClamping(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, manager.CheckIfOutOfBounds(params, tt.clamp...))
+			outOfRange, err := manager.CheckIfOutOfBounds(context.Background(), params, tt.clamp...)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, outOfRange)
 		})
 	}
 }

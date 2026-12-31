@@ -1552,20 +1552,42 @@ ORDER BY st.stop_sequence ASC
 LIMIT 1;
 
 -- name: GetStopBoundsPerAgency :many
+-- Reads stop_agencies, so build that first; it already holds each served stop once per
+-- agency, which saves another walk over stop_times.
 SELECT
-    r.agency_id,
-    COUNT(*) AS cnt,
+    sa.agency_id,
     CAST(MIN(s.lat) AS REAL) AS min_lat,
     CAST(MAX(s.lat) AS REAL) AS max_lat,
     CAST(MIN(s.lon) AS REAL) AS min_lon,
     CAST(MAX(s.lon) AS REAL) AS max_lon
 FROM
-    routes r
-    JOIN trips t ON t.route_id = r.id
-    JOIN stop_times st ON st.trip_id = t.id
-    JOIN stops s ON s.id = st.stop_id
+    stop_agencies sa
+    JOIN stops s ON s.id = sa.stop_id
 GROUP BY
-    r.agency_id;
+    sa.agency_id;
+
+-- name: ClearAgencyRegionBounds :exec
+DELETE FROM agency_region_bounds
+WHERE
+    TRUE;
+
+-- name: CreateAgencyRegionBounds :exec
+INSERT INTO
+    agency_region_bounds (agency_id, lat, lon, lat_span, lon_span)
+VALUES
+    (?, ?, ?, ?, ?);
+
+-- name: ListAgencyRegionBounds :many
+SELECT
+    agency_id,
+    lat,
+    lon,
+    lat_span,
+    lon_span
+FROM
+    agency_region_bounds
+ORDER BY
+    agency_id;
 
 -- name: BackfillTripsBlockID :exec
 UPDATE trips SET block_id = NULL WHERE block_id = '';

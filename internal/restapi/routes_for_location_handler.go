@@ -49,9 +49,14 @@ func (api *RestAPI) routesForLocationHandler(w http.ResponseWriter, r *http.Requ
 		api.serverErrorResponse(w, r, err)
 		return
 	}
+	outOfRange, err := api.GtfsManager.CheckIfOutOfBounds(ctx, loc)
+	if err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	if len(routes) == 0 {
 		references := models.NewEmptyReferences()
-		response := models.NewListResponseWithRange([]models.Route{}, *references, api.GtfsManager.CheckIfOutOfBounds(loc), api.Clock, false)
+		response := models.NewListResponseWithRange([]models.Route{}, *references, outOfRange, api.Clock, false)
 		api.sendResponse(w, r, response)
 		return
 	}
@@ -91,6 +96,6 @@ func (api *RestAPI) routesForLocationHandler(w http.ResponseWriter, r *http.Requ
 	slices.SortFunc(results, func(a, b models.Route) int {
 		return strings.Compare(a.ID, b.ID)
 	})
-	response := models.NewListResponseWithRange(results, *references, api.GtfsManager.CheckIfOutOfBounds(loc), api.Clock, isLimitExceeded)
+	response := models.NewListResponseWithRange(results, *references, outOfRange, api.Clock, isLimitExceeded)
 	api.sendResponse(w, r, response)
 }

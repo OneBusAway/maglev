@@ -159,7 +159,11 @@ func (api *RestAPI) tripsForLocationHandler(w http.ResponseWriter, r *http.Reque
 
 	// The search clamped its bounds, so outOfRange has to be reported against
 	// the clamped bounds too.
-	outOfRange := api.GtfsManager.CheckIfOutOfBounds(parsedReq.LocationParams, true)
+	outOfRange, err := api.GtfsManager.CheckIfOutOfBounds(ctx, parsedReq.LocationParams, true)
+	if err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	response := models.NewListResponseWithRange(result, references, outOfRange, api.Clock, false)
 	api.sendResponse(w, r, response)
 }

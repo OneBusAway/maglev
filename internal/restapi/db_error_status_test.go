@@ -95,6 +95,28 @@ func TestSubsequentDatabaseFailureIsNotReportedAsNotFound(t *testing.T) {
 			dropTable: "routes_fts",
 			endpoint:  "/api/where/routes-for-location.json?lat=40.589123&lon=-122.390830&radius=5000&query=Redding&key=TEST",
 		},
+		// The stored agency bounds are read after the main query, so a failed read
+		// must not be reported as "in range" or as an agency with no coverage.
+		{
+			name:      "agencies-with-coverage bounds",
+			dropTable: "agency_region_bounds",
+			endpoint:  "/api/where/agencies-with-coverage.json?key=TEST",
+		},
+		{
+			name:      "routes-for-location bounds",
+			dropTable: "agency_region_bounds",
+			endpoint:  "/api/where/routes-for-location.json?lat=40.589123&lon=-122.390830&radius=5000&key=TEST",
+		},
+		{
+			name:      "stops-for-location bounds",
+			dropTable: "agency_region_bounds",
+			endpoint:  "/api/where/stops-for-location.json?lat=40.589123&lon=-122.390830&radius=5000&key=TEST",
+		},
+		{
+			name:      "trips-for-location bounds",
+			dropTable: "agency_region_bounds",
+			endpoint:  "/api/where/trips-for-location.json?lat=40.589123&lon=-122.390830&latSpan=0.05&lonSpan=0.05&key=TEST",
+		},
 	}
 
 	for _, tt := range tests {

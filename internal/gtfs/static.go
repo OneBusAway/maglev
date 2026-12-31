@@ -104,15 +104,13 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
-// publishStaticSnapshot swaps in the region bounds, first agency and latest
-// trip departure of a reload.
-// The static lock covers only the swap and the cache replacement, so readers are
-// not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture tripDepartureBound) {
+// publishStaticSnapshot swaps in the first agency and latest trip departure of
+// a reload. The static lock covers only the swap and the cache replacement, so
+// readers are not held up by the logging that follows the reload.
+func (manager *Manager) publishStaticSnapshot(changed bool, firstAgencyID string, latestTripDeparture tripDepartureBound) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
-	manager.regionBounds = regionBounds
 	manager.firstAgencyID = firstAgencyID
 	manager.latestTripDeparture = latestTripDeparture
 
@@ -163,14 +161,6 @@ func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slo
 	return tripDepartureBound{latest: time.Duration(latest), known: true}
 }
 
-// currentRegionBounds returns the previously published region bounds map so a
-// reload can preserve it when recomputation fails.
-func (manager *Manager) currentRegionBounds() map[string]*RegionBounds {
-	manager.staticMutex.RLock()
-	defer manager.staticMutex.RUnlock()
-	return manager.regionBounds
-}
-
 // ReloadStatic is the single code path for importing GTFS static data into
 // manager.GtfsDB. It is called from both startup (InitGTFSManager) and the
 // periodic refresh. Returns (changed, err). Caller is responsible
@@ -196,17 +186,12 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 	}
 
-	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
-	if boundsErr != nil {
-		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
-		newRegionBounds = manager.currentRegionBounds()
-	}
 	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
 	if agencyErr != nil {
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
+	manager.publishStaticSnapshot(changed, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))

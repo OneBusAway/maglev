@@ -602,7 +602,8 @@ func TestRoutesForLocationHandlerInvalidMaxCount(t *testing.T) {
 
 func TestRoutesForLocationHandlerInRangeWithNoResults(t *testing.T) {
 	api := createTestApi(t)
-	boundsMap := api.GtfsManager.GetRegionBounds()
+	boundsMap, err := api.GtfsManager.GetRegionBounds(t.Context())
+	require.NoError(t, err)
 	// Pick any agency's bounds for the in-range test
 	var bounds gtfs.RegionBounds
 	for _, b := range boundsMap {

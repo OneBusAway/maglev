@@ -57,8 +57,7 @@ type Manager struct {
 	shutdownErr       error
 	isReady           atomic.Bool // Tracks whether initial data loading is complete
 
-	staticMutex  sync.RWMutex
-	regionBounds map[string]*RegionBounds
+	staticMutex sync.RWMutex
 	// firstAgencyID is the lowest agency ID in the static feed; see FirstStaticAgencyID.
 	// It is "" until static data loads. Until then, an alert with no agency on a
 	// feed without agency-ids gets an unprefixed situation ID, and the prefix
