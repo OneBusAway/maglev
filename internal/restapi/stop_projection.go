@@ -16,16 +16,18 @@ func projectStopsInSequence(
 	shapePoints []gtfs.ShapePoint,
 	cumulativeDistances []float64,
 ) []float64 {
-	return geometry.ProjectStopsInSequence(stopIDs, stopCoordsFromDB(stopByID), shapePoints, cumulativeDistances)
+	return geometry.ProjectStopsInSequence(stopIDs, stopCoordsFromDB(stopIDs, stopByID), shapePoints, cumulativeDistances)
 }
 
-func stopCoordsFromDB(stopByID map[string]gtfsdb.Stop) map[string]geometry.StopCoord {
-	if len(stopByID) == 0 {
-		return nil
-	}
-	coords := make(map[string]geometry.StopCoord, len(stopByID))
-	for id, s := range stopByID {
-		coords[id] = geometry.StopCoord{Lat: s.Lat, Lon: s.Lon}
+// stopCoordsFromDB returns the coordinates of the stops in stopIDs. It copies
+// only those because callers can pass a map covering many trips. A stop missing
+// from stopByID is missing from the result.
+func stopCoordsFromDB(stopIDs []string, stopByID map[string]gtfsdb.Stop) map[string]geometry.StopCoord {
+	coords := make(map[string]geometry.StopCoord, len(stopIDs))
+	for _, id := range stopIDs {
+		if stop, ok := stopByID[id]; ok {
+			coords[id] = geometry.StopCoord{Lat: stop.Lat, Lon: stop.Lon}
+		}
 	}
 	return coords
 }

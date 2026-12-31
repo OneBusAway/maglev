@@ -23,7 +23,7 @@ func createTripGeometry(t *testing.T, api *RestAPI, tripIDs ...string) {
 		require.NoError(t, err)
 		stopByID, err := api.fetchStopCoords(ctx, stopIDsOf(stopTimes))
 		require.NoError(t, err)
-		distances, length := geometry.HaversineStopDistances(stopIDsOf(stopTimes), stopCoordsFromDB(stopByID))
+		distances, length := geometry.HaversineStopDistances(stopIDsOf(stopTimes), stopCoordsFromDB(stopIDsOf(stopTimes), stopByID))
 		trip := gtfsdb.CreateTripGeometryParams{TripID: tripID, TotalDistanceM: length}
 		if shape, cumulative := api.loadTripShape(ctx, tripID); len(shape) >= 2 {
 			distances = projectStopsInSequence(stopIDsOf(stopTimes), stopByID, shape, cumulative)
