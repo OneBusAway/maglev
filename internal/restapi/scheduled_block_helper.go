@@ -10,6 +10,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -486,6 +487,7 @@ func populateSnapshotCache(
 // active trip by comparing DistanceAlongBlock to those offsets — Java's
 // ScheduledBlockLocationServiceImpl.getScheduledBlockLocationBetweenStop
 // Times:337-352 picks by distance-along-block, not clock time.
+// Sets totalDist on each shapeless trip, whose length comes from its stops.
 //
 // Stop coords for every block-trip are batched into a single GetStopsByIDs
 // call. Block routes almost always revisit shared terminal / transfer stops,
@@ -526,6 +528,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 			// trip collapses to zero and every later trip in the block is
 			// short by this trip's length.
 			tripStopDistances, tripLength = haversineStopDistances(stopIDsByTrip[i], stopByID)
+			trips[i].totalDist = tripLength
 		}
 		for k, st := range t.stopTimes {
 			var location *models.Location
@@ -794,8 +797,9 @@ type blockTripRef struct {
 }
 
 // blockTripIDsForServiceDate returns the IDs of trips that share targetTripID's
-// block and are active on serviceDate. Falls back to [targetTripID] when the
-// trip has no block or block lookup fails.
+// block and are active on serviceDate. For a blockless trip, it looks up the
+// block named after its own ID. Falls back to [targetTripID] when block lookup fails
+// or no other trips share the block.
 func (api *RestAPI) blockTripIDsForServiceDate(
 	ctx context.Context,
 	targetTripID string,
@@ -831,14 +835,11 @@ func (api *RestAPI) blockTripsForServiceDate(
 		return []blockTripRef{{id: targetTripID}}
 	}
 	fallback := []blockTripRef{{id: targetTripID, shapeID: nulls.StringOrEmpty(trip.ShapeID)}}
-	blockIDStr := nulls.StringOrEmpty(trip.BlockID)
-	if blockIDStr == "" {
-		return fallback
-	}
-	blockTrips, err := q.GetTripsByBlockID(ctx, trip.BlockID)
+	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
+	blockTrips, err := q.GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
-			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
+			slog.String("trip_id", targetTripID), slog.String("block_id", effectiveBlockID.String))
 		return fallback
 	}
 	if len(blockTrips) == 0 {
@@ -1031,22 +1032,7 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 // coordinates cannot be resolved (unknown stop_id in stopByID); at that
 // point we can't do any better than the pre-fix behaviour.
 func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
-	distances := make([]float64, len(stopIDs))
-	if len(stopIDs) == 0 {
-		return distances, 0
-	}
-	var cumulative float64
-	prev, prevOK := stopByID[stopIDs[0]]
-	distances[0] = 0
-	for i := 1; i < len(stopIDs); i++ {
-		curr, currOK := stopByID[stopIDs[i]]
-		if prevOK && currOK {
-			cumulative += utils.Distance(prev.Lat, prev.Lon, curr.Lat, curr.Lon)
-		}
-		distances[i] = cumulative
-		prev, prevOK = curr, currOK
-	}
-	return distances, cumulative
+	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopIDs, stopByID))
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
@@ -1166,15 +1152,14 @@ func interpolateBlockDistance(stops []blockStopMetric, currentSeconds int64, mon
 }
 
 // positionAndOrientationAtDistance projects a distance-along-shape back to a
-// lat/lon and infers the shape segment's heading at that point. Returns
+// lat/lon and infers the shape segment's heading at that point. The
+// geometry loader skips consecutive duplicate points. Returns
 // (nil, -1) when the shape is unusable.
 func positionAndOrientationAtDistance(
 	shapePoints []gtfs.ShapePoint,
 	cumulativeDistances []float64,
 	distance float64,
 ) (*models.Location, float64) {
-	shapePoints, cumulativeDistances = dedupShapePoints(shapePoints, cumulativeDistances)
-
 	if len(shapePoints) < 2 || len(cumulativeDistances) != len(shapePoints) {
 		return nil, -1
 	}

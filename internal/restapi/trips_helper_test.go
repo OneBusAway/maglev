@@ -236,6 +236,36 @@ func TestCalculateBatchStopDistances(t *testing.T) {
 	assert.NotZero(t, results[0].DistanceAlongTrip, "Distance should not be zero")
 }
 
+// A trip without a usable shape is measured stop to stop, as Java does, so a
+// stop visited twice still gets a larger distance the second time.
+func TestCalculateBatchStopDistances_WithoutUsableShape(t *testing.T) {
+	api := &RestAPI{}
+	stopCoords := map[string]struct{ lat, lon float64 }{
+		"stop_A": {lat: 37.7749, lon: -122.4194},
+		"stop_B": {lat: 37.7849, lon: -122.4094},
+	}
+	stops := []gtfsdb.StopTime{{StopID: "stop_A"}, {StopID: "stop_B"}, {StopID: "stop_A"}}
+	leg := utils.Distance(37.7749, -122.4194, 37.7849, -122.4094)
+
+	tests := []struct {
+		name        string
+		shapePoints []gtfs.ShapePoint
+	}{
+		{name: "no shape"},
+		{name: "one-point shape", shapePoints: []gtfs.ShapePoint{{Latitude: 37.7749, Longitude: -122.4194}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := api.calculateBatchStopDistances(stops, tt.shapePoints, stopCoords, "agency_1")
+
+			require.Len(t, results, 3)
+			assert.Zero(t, results[0].DistanceAlongTrip)
+			assert.InDelta(t, leg, results[1].DistanceAlongTrip, 0.01)
+			assert.InDelta(t, 2*leg, results[2].DistanceAlongTrip, 0.01)
+		})
+	}
+}
+
 // TestBuildStopTimesList_ErrorHandling tests error handling when batch query fails
 func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 	api := createTestApi(t)
@@ -300,7 +330,7 @@ func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 		}
 	})
 
-	t.Run("Empty shape points - all distances zero", func(t *testing.T) {
+	t.Run("Empty shape points - stop to stop distances", func(t *testing.T) {
 		emptyShape := []gtfs.ShapePoint{}
 
 		result := buildStopTimesList(api, ctx, stopTimes, emptyShape, agencyID)
@@ -308,10 +338,9 @@ func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 		assert.NotEmpty(t, result, "Should return stop times")
 		assert.Equal(t, len(stopTimes), len(result), "Should return same number of stop times")
 
-		// All distances should be 0 with no shape data
-		for _, st := range result {
-			assert.Equal(t, 0.0, st.DistanceAlongTrip, "Distance should be 0 with no shape")
-		}
+		// Distances are measured stop to stop with no shape data
+		assert.Zero(t, result[0].DistanceAlongTrip)
+		assert.Positive(t, result[len(result)-1].DistanceAlongTrip)
 	})
 }
 
@@ -2085,6 +2114,121 @@ func TestGetNextAndPreviousTripIDs_TripNotInBlockOnDate(t *testing.T) {
 	assert.Empty(t, prev)
 }
 
+func TestGetNextAndPreviousTripIDs_BlocklessTripSharesID(t *testing.T) {
+	tests := []struct {
+		name    string
+		blockID sql.NullString
+	}{
+		{
+			name:    "empty_string_block_id",
+			blockID: nulls.String(""),
+		},
+		{
+			name:    "null_block_id",
+			blockID: sql.NullString{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+			ctx := context.Background()
+			queries := api.GtfsManager.GtfsDB.Queries
+
+			agencyID := "RABA"
+			serviceDate := time.Date(2024, 6, 16, 0, 0, 0, 0, time.UTC)
+
+			_, _ = queries.CreateAgency(ctx, gtfsdb.CreateAgencyParams{ID: "RABA", Name: "RABA", Url: "a", Timezone: "utc"})
+			_, _ = queries.CreateRoute(ctx, gtfsdb.CreateRouteParams{ID: "1", AgencyID: "RABA", Type: 3})
+			_, _ = queries.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+				ID:        "1",
+				StartDate: "20240101",
+				EndDate:   "20241231",
+				Sunday:    1,
+			})
+			_, _ = queries.CreateStop(ctx, gtfsdb.CreateStopParams{ID: "stop1", Name: nulls.String("Stop 1")})
+			_, _ = queries.CreateStop(ctx, gtfsdb.CreateStopParams{ID: "stop2", Name: nulls.String("Stop 2")})
+
+			// Trip 1: blockless trip with ID "shared_block"
+			_, err := queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+				ID:               "shared_block",
+				RouteID:          "1",
+				ServiceID:        "1",
+				BlockID:          tt.blockID,
+				MinArrivalTime:   nulls.Int64(1000),
+				MaxDepartureTime: nulls.Int64(2000),
+			})
+			require.NoError(t, err)
+
+			// Trip 2: blocked trip with BlockID "shared_block"
+			_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+				ID:               "trip_blocked",
+				RouteID:          "1",
+				ServiceID:        "1",
+				BlockID:          nulls.String("shared_block"),
+				MinArrivalTime:   nulls.Int64(3000),
+				MaxDepartureTime: nulls.Int64(4000),
+			})
+			require.NoError(t, err)
+
+			_, err = queries.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+				TripID:        "shared_block",
+				ArrivalTime:   1000,
+				DepartureTime: 1000,
+				StopID:        "stop1",
+				StopSequence:  1,
+			})
+			require.NoError(t, err)
+
+			_, err = queries.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+				TripID:        "trip_blocked",
+				ArrivalTime:   3000,
+				DepartureTime: 3000,
+				StopID:        "stop2",
+				StopSequence:  1,
+			})
+			require.NoError(t, err)
+
+			trip1, err := queries.GetTrip(ctx, "shared_block")
+			require.NoError(t, err)
+
+			trip2, err := queries.GetTrip(ctx, "trip_blocked")
+			require.NoError(t, err)
+
+			// Test GetNextAndPreviousTripIDs for blockless trip
+			next1, prev1, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip1, agencyID, serviceDate)
+			require.NoError(t, err)
+			assert.Equal(t, utils.FormCombinedID(agencyID, "trip_blocked"), next1)
+			assert.Empty(t, prev1)
+
+			// Test GetNextAndPreviousTripIDs for blocked trip
+			next2, prev2, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip2, agencyID, serviceDate)
+			require.NoError(t, err)
+			assert.Empty(t, next2)
+			assert.Equal(t, utils.FormCombinedID(agencyID, "shared_block"), prev2)
+
+			// Test blockTripSequence
+			seq1, ok1 := api.blockTripSequence(ctx, "shared_block", serviceDate)
+			assert.True(t, ok1)
+			assert.Equal(t, 0, seq1)
+
+			seq2, ok2 := api.blockTripSequence(ctx, "trip_blocked", serviceDate)
+			assert.True(t, ok2)
+			assert.Equal(t, 1, seq2)
+
+			// Test getFirstStopOfNextTripInBlock
+			nextStop1 := api.getFirstStopOfNextTripInBlock(ctx, "shared_block")
+			require.NotNil(t, nextStop1)
+			assert.Equal(t, "stop2", nextStop1.StopID)
+			assert.Equal(t, "trip_blocked", nextStop1.TripID)
+
+			nextStop2 := api.getFirstStopOfNextTripInBlock(ctx, "trip_blocked")
+			assert.Nil(t, nextStop2)
+		})
+	}
+}
+
 func makeTestTrip(id string, directionID sql.NullInt64) gtfsdb.Trip {
 	return gtfsdb.Trip{ID: id, DirectionID: directionID}
 }
@@ -2718,6 +2862,38 @@ func TestBuildTripStatus_ShapelessTripScheduledPosition(t *testing.T) {
 	}
 }
 
+// totalDistanceAlongTrip is the active trip's length. When that trip has no
+// shape it is the stop-to-stop distance, even if the requested trip has one.
+func TestBuildTripStatus_ShapelessTripTotalDistance(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 10, 0, 0, time.UTC)
+	serviceDate := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	files := agencyPrefixFiles()
+	files["shapes.txt"] += "detour,37.7749,-122.4194,1\n" +
+		"detour,37.8049,-122.4194,2\n" +
+		"detour,37.7849,-122.4094,3\n"
+	files["trips.txt"] += "other-route,svc,shaped-trip,other-block,detour\n"
+	files["stop_times.txt"] += "shaped-trip,09:00:00,09:00:00,stop-1,1\n" +
+		"shaped-trip,09:30:00,09:30:00,stop-2,2\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "shapeless.zip", files)
+
+	tests := []struct {
+		name   string
+		tripID string
+	}{
+		{name: "active trip requested", tripID: "other-trip"},
+		{name: "shaped block-mate requested", tripID: "shaped-trip"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, _, err := api.BuildTripStatus(context.Background(), "other", tt.tripID, nil, serviceDate, now, nil)
+			require.NoError(t, err)
+
+			require.Equal(t, "other_other-trip", status.ActiveTripID)
+			assert.InDelta(t, utils.Distance(37.7749, -122.4194, 37.7849, -122.4094), status.TotalDistanceAlongTrip, 0.01)
+		})
+	}
+}
+
 // TestBuildTripStatus_ShapelessTripCrossesAntimeridian verifies that a
 // scheduled position stays near the two stops when their longitudes wrap.
 func TestBuildTripStatus_ShapelessTripCrossesAntimeridian(t *testing.T) {
@@ -2764,17 +2940,17 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 	tests := []struct {
 		name     string
 		lat, lon float64
-		shape    []gtfs.ShapePoint
+		shape    []gtfsdb.GetShapePointsByTripIDRow
 		expected float64
 	}{
 		{
 			name: "Duplicates and non duplicates",
 			lat:  40.0,
 			lon:  -122.0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 41.0, Longitude: -122.0},
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 41.0, Lon: -122.0},
 			},
 			expected: 90.0,
 		},
@@ -2782,9 +2958,9 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 			name: "Duplicates only",
 			lat:  40.0,
 			lon:  -122.0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
-				{Latitude: 40.0, Longitude: -122.0},
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
 			},
 			expected: -1,
 		},
@@ -2792,8 +2968,8 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 			name: "Single point",
 			lat:  40.0,
 			lon:  -122.0,
-			shape: []gtfs.ShapePoint{
-				{Latitude: 40.0, Longitude: -122.0},
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
 			},
 			expected: -1,
 		},
@@ -2801,7 +2977,7 @@ func TestInferOrientationFromShapeDuplicatePoints(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := inferOrientationFromShape(tc.lat, tc.lon, tc.shape)
+			got := inferOrientationFromShape(tc.lat, tc.lon, shapeRowsToPoints(tc.shape))
 			assert.InDelta(t, tc.expected, got, 1e-6)
 		})
 	}

@@ -103,7 +103,8 @@ type Manager struct {
 
 	// Per-feed last successfully applied vehicle feed timestamp
 	feedVehicleTimestamp map[string]uint64 // feedID -> timestamp
-
+	// Per-feed last successfully applied trip updates feed timestamp
+	feedTripTimestamp map[string]uint64 // feedID -> timestamp
 	// Exported metrics client dependency
 	Metrics *metrics.Metrics
 
@@ -212,6 +213,12 @@ func (manager *Manager) MarkReady() {
 // The source can be either a URL or a local file path
 func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 	logger := slog.Default().With(slog.String("component", "gtfs_manager"))
+	if config.StaticRefreshInterval < 0 {
+		return nil, fmt.Errorf("gtfs-static-refresh-interval must be positive")
+	}
+	if config.StaticRefreshInterval == 0 {
+		config.StaticRefreshInterval = appconf.DefaultStaticRefreshInterval
+	}
 
 	// Use configurable backoffs or default to production values
 	backoffs := config.StartupRetries
@@ -249,16 +256,18 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedVehicleDataTime:  make(map[string]time.Time),
 		feedRetainedVehicles: make(map[string]map[vehicleKey]struct{}),
 		feedVehicleTimestamp: make(map[string]uint64),
+		feedTripTimestamp:    make(map[string]uint64),
 		feedTripAgency:       make(map[string]map[string]string),
 		feedTripDataTime:     make(map[string]time.Time),
 		Metrics:              config.Metrics,
 	}
 
-	var attemptsMade int
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		attemptsMade = attempt
 		_, reloadErr := manager.ReloadStatic(ctx)
 		if reloadErr == nil {
+			if attempt > 1 {
+				logger.Info("GTFS data loaded after retry", slog.Int("attempts", attempt))
+			}
 			break
 		}
 		if attempt < maxAttempts {
@@ -277,15 +286,15 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 			continue
 		}
 
+		if manager.startFromStoredFeed(ctx, logger, reloadErr) {
+			break
+		}
+
 		err = gtfsDB.Close()
 		if err != nil {
 			logging.LogError(logger, "closing DB failed", err)
 		}
 		return nil, fmt.Errorf("failed to load GTFS data after %d attempts: %w", maxAttempts, reloadErr)
-	}
-
-	if attemptsMade > 1 {
-		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
 	}
 
 	manager.PrintStatistics(ctx)
@@ -777,16 +786,11 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 		return nil, fmt.Errorf("get trip %q for vehicle lookup: %w", tripID, err)
 	}
 
-	// Java treats a blockless trip as its own block, and the direct lookup
-	// above already checked that trip.
-	requestedBlockID := nulls.StringOrEmpty(requestedTrip.BlockID)
-	if requestedBlockID == "" {
-		return nil, nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(requestedTrip)
 
-	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, requestedTrip.BlockID)
+	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
-		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", requestedBlockID, err)
+		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", effectiveBlockID.String, err)
 	}
 
 	blockTripIDs := make(map[string]bool, len(blockTrips))

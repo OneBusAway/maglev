@@ -37,6 +37,7 @@ type Config struct {
 	GTFSDataPath          string
 	Env                   appconf.Environment
 	EnableGTFSTidy        bool
+	StaticRefreshInterval time.Duration
 	StartupRetries        []time.Duration
 	Metrics               *metrics.Metrics
 	Clock                 clock.Clock
@@ -85,6 +86,15 @@ func (config Config) feedAgencyFilters() map[string]map[string]bool {
 		filters[feed.ID] = filter
 	}
 	return filters
+}
+
+// staticFeedID is the ID of the static feed the importer loads, or "" when
+// the config lists no static feeds.
+func (config Config) staticFeedID() string {
+	if len(config.StaticFeeds) == 0 {
+		return ""
+	}
+	return config.StaticFeeds[0].ID
 }
 
 func (config Config) isLocalFile() bool {

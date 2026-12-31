@@ -196,7 +196,7 @@
         },
         {
           "code": "1045",
-          "direction": "E",
+          "direction": "",
           "id": "25_1045",
           "lat": 40.625938,
           "locationType": 0,

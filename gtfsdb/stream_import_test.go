@@ -445,7 +445,7 @@ func TestNormalizeMissingAgencyIDs(t *testing.T) {
 		{Id: "Named Transit_id", Name: "Named Transit"},
 		{Id: "keep-me", Name: "Explicit Transit"},
 	}
-	normalizeMissingAgencyIDs(agencies)
+	normalizeMissingAgencyIDs(agencies, false)
 	assert.Equal(t, "Empty Cell Transit", agencies[0].Id)
 	assert.Equal(t, "Named Transit", agencies[1].Id)
 	assert.Equal(t, "keep-me", agencies[2].Id)
@@ -459,7 +459,7 @@ func TestNormalizeMissingAgencyIDs_SkipsCollisionWithExplicitID(t *testing.T) {
 		{Id: "Metro", Name: "Other"},
 		{Id: "Metro_id", Name: "Metro"},
 	}
-	normalizeMissingAgencyIDs(agencies)
+	normalizeMissingAgencyIDs(agencies, false)
 	assert.Equal(t, "Metro", agencies[0].Id)
 	assert.Equal(t, "Metro_id", agencies[1].Id, "must not overwrite the explicit Metro agency")
 }
@@ -501,6 +501,12 @@ func TestParseGtfsStream_MissingAgencyIDUsesAgencyName(t *testing.T) {
 			agencyTxt:  "agency_id,agency_name,agency_url,agency_timezone\n25," + agencyName + ",http://example.com,America/Los_Angeles\n",
 			routesTxt:  "route_id,agency_id,route_type\nr,25,3\n",
 			wantAgency: "25",
+		},
+		{
+			name:       "explicit agency_id matches synthesized form",
+			agencyTxt:  "\uFEFF agency_id ,agency_name,agency_url,agency_timezone\n" + agencyName + "_id," + agencyName + ",http://example.com,America/Los_Angeles\n",
+			routesTxt:  "route_id,agency_id,route_type\nr," + agencyName + "_id,3\n",
+			wantAgency: agencyName + "_id",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -612,4 +618,35 @@ func TestStreamedImportSkipsStopsWithNonFiniteCoordinates(t *testing.T) {
 			assert.False(t, stop.ParentStation.Valid)
 		}
 	})
+}
+
+func TestAgencyIDUpgradeReimportsAnUnchangedFeed(t *testing.T) {
+	const agencyID = "Metro_id"
+	feed := smallFeed(t, map[string]string{
+		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\nMetro_id,Metro,https://example.com,UTC\n",
+		"routes.txt":     "route_id,agency_id,route_type\nr,Metro_id,3\n",
+		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nst1,One,47.6,-122.3\nst2,Two,47.7,-122.4\n",
+		"trips.txt":      "route_id,service_id,trip_id\nr,s,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,08:00:00,08:00:00,st1,1\nt1,08:10:00,08:10:00,st2,2\n",
+	})
+	ctx := t.Context()
+	client := newTestClient(t)
+	data, err := ParseGtfsData(feed, "agency-upgrade")
+	require.NoError(t, err)
+	// Emulate a version 5 import of the same bytes with the rewritten ID.
+	data.Static.Agencies[0].Id = "Metro"
+	_, err = client.StoreGtfsData(ctx, data)
+	require.NoError(t, err)
+	_, err = client.DB.ExecContext(ctx, "PRAGMA user_version = 5")
+	require.NoError(t, err)
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
+
+	data, err = ParseGtfsData(feed, "agency-upgrade")
+	require.NoError(t, err)
+	changed, err := client.StoreGtfsData(ctx, data)
+	require.NoError(t, err)
+	require.True(t, changed)
+	route, err := client.Queries.GetRoute(ctx, "r")
+	require.NoError(t, err)
+	assert.Equal(t, agencyID, route.AgencyID)
 }

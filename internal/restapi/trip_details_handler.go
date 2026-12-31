@@ -84,30 +84,36 @@ func localizeTripTimes(params *TripParams, loc *time.Location) {
 }
 
 // runningServiceDateForTrip returns the service date of the trip instance
-// running at currentTime when the request names no serviceDate: the previous
-// day's instance for a trip still running past midnight, otherwise the query
-// day. It uses the same resolver as trips-for-route and trips-for-location.
+// running at currentTime when the request names no serviceDate: the query day's
+// instance if it is running, otherwise the newest earlier one still running,
+// otherwise the query day. An earlier instance can be days old, because GTFS
+// stop times may run past 48:00:00 on long-distance rail. An instance counts as
+// running within the same window as in trips-for-route and trips-for-location.
 func (api *RestAPI) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip, currentTime time.Time, loc *time.Location) (servicedate.Date, error) {
 	queryDay := servicedate.FromInstant(currentTime, loc)
 	// The previous day's instance can only be running if the trip's span
-	// reaches this far past that day's start (the same bound runsOn applies),
+	// reaches this far past that day's start (the same bound the loop applies),
 	// so other trips resolve to the query day without reading the calendar.
 	sincePreviousDayStart := currentTime.Sub(queryDay.AddDays(-1).Start(loc))
 	if !trip.MaxDepartureTime.Valid || time.Duration(trip.MaxDepartureTime.Int64) < sincePreviousDayStart-runningLate {
 		return queryDay, nil
 	}
-	days, err := api.serviceIDsForDays(ctx, queryDay)
-	if err != nil {
-		return servicedate.Date{}, err
+	for day := queryDay; ; day = day.AddDays(-1) {
+		sinceDayStart := currentTime.Sub(day.Start(loc))
+		if time.Duration(trip.MaxDepartureTime.Int64) < sinceDayStart-runningLate {
+			return queryDay, nil
+		}
+		if !tripWindowOverlapsRange(trip, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
+			continue
+		}
+		active, err := api.serviceActiveOn(ctx, trip.ServiceID, day)
+		if err != nil {
+			return servicedate.Date{}, err
+		}
+		if active {
+			return day, nil
+		}
 	}
-	resolver := newServiceDateResolverFor(queryDay, loc, currentTime.In(loc), days)
-	// Compare the resolved midnight rather than reading a date from it: on a
-	// day with no local midnight, Midnight normalizes into the previous day.
-	previousDay := queryDay.AddDays(-1)
-	if resolver.Resolve(trip).Equal(previousDay.Midnight(loc)) {
-		return previousDay, nil
-	}
-	return queryDay, nil
 }
 
 func (api *RestAPI) resolveTripQueryTime(queryTime *time.Time, loc *time.Location) time.Time {
@@ -380,7 +386,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if len(tripsToInclude) > 0 {
-			referencedTrips, err := api.buildReferencedTrips(ctx, agencyID, tripsToInclude)
+			referencedTrips, err := api.buildReferencedTrips(ctx, tripsToInclude)
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
@@ -505,7 +511,7 @@ func uniqueReferencedTrips(tripsToInclude []string) ([]referencedTripEntry, []st
 	return orderedEntries, uniqueTripIDs
 }
 
-func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, tripsToInclude []string) ([]*models.Trip, error) {
+func (api *RestAPI) buildReferencedTrips(ctx context.Context, tripsToInclude []string) ([]*models.Trip, error) {
 	referencedTrips := []*models.Trip{}
 	orderedEntries, uniqueTripIDs := uniqueReferencedTrips(tripsToInclude)
 
@@ -553,13 +559,19 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			continue
 		}
 
-		blockID := utils.FormBlockID(agencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
+		// Every ID but the trip's own is filed under its route's agency, which
+		// differs from the request's in a two-agency block. For blockId this
+		// matches Java. Java gives serviceId and shapeId the feed's default agency
+		// instead, but maglev uses the route's agency because shape/{id} only
+		// resolves a shape under the agency of a route that uses it.
+		tripAgencyID := refRoute.AgencyID
+		blockID := utils.FormBlockID(tripAgencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
 
 		refTripModel := &models.Trip{
 			ID:                   entry.combinedID,
-			RouteID:              utils.FormCombinedID(refRoute.AgencyID, refTrip.RouteID),
-			ServiceID:            utils.FormCombinedID(agencyID, refTrip.ServiceID),
-			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
+			RouteID:              utils.FormCombinedID(tripAgencyID, refTrip.RouteID),
+			ServiceID:            utils.FormCombinedID(tripAgencyID, refTrip.ServiceID),
+			ShapeID:              utils.FormCombinedID(tripAgencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
 			TripHeadsign:         nulls.StringOrEmpty(refTrip.TripHeadsign),
 			TripShortName:        nulls.StringOrEmpty(refTrip.TripShortName),
 			DirectionID:          nulls.DirectionIDString(refTrip.DirectionID),

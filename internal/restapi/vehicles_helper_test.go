@@ -342,7 +342,7 @@ func TestResolveActiveTripID(t *testing.T) {
 		got, gotDate := api.resolveActiveTripID(ctx, nominal.ID, refTime)
 		assert.Equal(t, active.ID, got,
 			"expected the trip whose scheduled window contains the reference time")
-		assert.True(t, serviceDate.Equal(gotDate),
+		assert.Equal(t, servicedate.Of(serviceDate), gotDate,
 			"a same-day match keeps the reference date, got %v", gotDate)
 	})
 
@@ -364,6 +364,69 @@ func TestResolveActiveTripID(t *testing.T) {
 	t.Run("falls back to nominal for unknown trip", func(t *testing.T) {
 		got, _ := api.resolveActiveTripID(ctx, "nonexistent-trip", serviceDate)
 		assert.Equal(t, "nonexistent-trip", got)
+	})
+
+	t.Run("resolves active trip when blockless nominal trip shares ID with block", func(t *testing.T) {
+		serviceID := serviceIDs[0]
+		nominalRow, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, blockTrips[0].ID)
+		require.NoError(t, err)
+		routeID := nominalRow.RouteID
+
+		sharedBlockID := "blockless-shared-block-id"
+
+		// Nominal trip is blockless with ID matching the block ID.
+		_, err = api.GtfsManager.GtfsDB.Queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID:               sharedBlockID,
+			RouteID:          routeID,
+			ServiceID:        serviceID,
+			BlockID:          nulls.String(""),
+			MinArrivalTime:   nulls.Int64(10 * int64(time.Hour)),
+			MaxDepartureTime: nulls.Int64(10*int64(time.Hour) + int64(30*time.Minute)),
+		})
+		require.NoError(t, err)
+
+		// Active trip has explicit block_id pointing to the shared block ID.
+		_, err = api.GtfsManager.GtfsDB.Queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID:               "trip-in-shared-block",
+			RouteID:          routeID,
+			ServiceID:        serviceID,
+			BlockID:          nulls.String(sharedBlockID),
+			MinArrivalTime:   nulls.Int64(11 * int64(time.Hour)),
+			MaxDepartureTime: nulls.Int64(11*int64(time.Hour) + int64(30*time.Minute)),
+		})
+		require.NoError(t, err)
+
+		// Reference time inside the active trip's window (11:15).
+		refTime := serviceDate.Add(11*time.Hour + 15*time.Minute)
+		got, gotDate := api.resolveActiveTripID(ctx, sharedBlockID, refTime)
+		assert.Equal(t, "trip-in-shared-block", got,
+			"a vehicle reporting a blockless trip must resolve to the active trip in its shared block")
+		assert.Equal(t, servicedate.Of(serviceDate), gotDate)
+	})
+
+	t.Run("lone blockless trip resolves to itself", func(t *testing.T) {
+		serviceID := serviceIDs[0]
+		nominalRow, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, blockTrips[0].ID)
+		require.NoError(t, err)
+		routeID := nominalRow.RouteID
+
+		loneTripID := "lone-blockless-trip"
+		_, err = api.GtfsManager.GtfsDB.Queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID:               loneTripID,
+			RouteID:          routeID,
+			ServiceID:        serviceID,
+			BlockID:          nulls.String(""),
+			MinArrivalTime:   nulls.Int64(14 * int64(time.Hour)),
+			MaxDepartureTime: nulls.Int64(14*int64(time.Hour) + int64(30*time.Minute)),
+		})
+		require.NoError(t, err)
+
+		// Reference time outside its window when no other trip exists in the block.
+		refTime := serviceDate.Add(15 * time.Hour)
+		got, gotDate := api.resolveActiveTripID(ctx, loneTripID, refTime)
+		assert.Equal(t, loneTripID, got,
+			"a lone blockless trip must resolve to itself")
+		assert.Equal(t, servicedate.Of(serviceDate), gotDate)
 	})
 
 	t.Run("resolves a past-midnight trip on the following calendar day", func(t *testing.T) {
@@ -403,7 +466,7 @@ func TestResolveActiveTripID(t *testing.T) {
 		got, gotDate := api.resolveActiveTripID(ctx, "rollover-nominal", refTime)
 		assert.Equal(t, "rollover-past-midnight", got,
 			"a trip whose window exceeds 24:00 must match a reference time on the next calendar day")
-		assert.True(t, serviceDate.Equal(gotDate),
+		assert.Equal(t, servicedate.Of(serviceDate), gotDate,
 			"the matched trip runs on the previous service day, got %v", gotDate)
 	})
 
@@ -509,7 +572,7 @@ func TestResolveActiveTripID_OffsetsFromServiceDayStart(t *testing.T) {
 			}
 			got, gotDate := api.resolveActiveTripID(ctx, nominalID, now)
 			assert.Equal(t, want, got)
-			assert.True(t, tc.wantDate.Midnight(loc).Equal(gotDate), "got service date %v", gotDate)
+			assert.Equal(t, tc.wantDate, gotDate)
 		})
 	}
 }

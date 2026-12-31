@@ -23,6 +23,10 @@
     "rows": 48,
     "sha256": "cf2f3c6e24f27a249aff341a1da9a733a43d9683f301643bfbda0b92c6e5d3f0"
   },
+  "feed_info": {
+    "rows": 1,
+    "sha256": "adad1617cedca27406c6b73bf3c48594022ce3ea910dcc32b272039c8aef2ca6"
+  },
   "frequencies": {
     "rows": 0,
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -61,7 +65,7 @@
   },
   "stops": {
     "rows": 375,
-    "sha256": "49f56e88e082de981ddab237368a4606e7b0f47359f69f37ed5d5daeca2b4a23"
+    "sha256": "b0e7b27a2d3a7705abecf19b571129d3c6012f7ab4afb643b2989e81208d33dc"
   },
   "translations": {
     "rows": 0,
