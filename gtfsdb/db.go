@@ -57,6 +57,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearCalendarDatesStmt, err = db.PrepareContext(ctx, clearCalendarDates); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearCalendarDates: %w", err)
 	}
+	if q.clearFeedInfoStmt, err = db.PrepareContext(ctx, clearFeedInfo); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearFeedInfo: %w", err)
+	}
 	if q.clearFrequenciesStmt, err = db.PrepareContext(ctx, clearFrequencies); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearFrequencies: %w", err)
 	}
@@ -113,6 +116,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createCalendarDateStmt, err = db.PrepareContext(ctx, createCalendarDate); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateCalendarDate: %w", err)
+	}
+	if q.createFeedInfoStmt, err = db.PrepareContext(ctx, createFeedInfo); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateFeedInfo: %w", err)
 	}
 	if q.createFrequencyStmt, err = db.PrepareContext(ctx, createFrequency); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateFrequency: %w", err)
@@ -233,6 +239,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getFrequenciesForTripsStmt, err = db.PrepareContext(ctx, getFrequenciesForTrips); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFrequenciesForTrips: %w", err)
+	}
+	if q.getFrequencyStopTimesForStopsInWindowStmt, err = db.PrepareContext(ctx, getFrequencyStopTimesForStopsInWindow); err != nil {
+		return nil, fmt.Errorf("error preparing query GetFrequencyStopTimesForStopsInWindow: %w", err)
 	}
 	if q.getFrequencyTripIDsStmt, err = db.PrepareContext(ctx, getFrequencyTripIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFrequencyTripIDs: %w", err)
@@ -402,6 +411,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listAgencyIdsStmt, err = db.PrepareContext(ctx, listAgencyIds); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAgencyIds: %w", err)
 	}
+	if q.listFeedInfoStmt, err = db.PrepareContext(ctx, listFeedInfo); err != nil {
+		return nil, fmt.Errorf("error preparing query ListFeedInfo: %w", err)
+	}
 	if q.listRoutesStmt, err = db.PrepareContext(ctx, listRoutes); err != nil {
 		return nil, fmt.Errorf("error preparing query ListRoutes: %w", err)
 	}
@@ -487,6 +499,11 @@ func (q *Queries) Close() error {
 	if q.clearCalendarDatesStmt != nil {
 		if cerr := q.clearCalendarDatesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearCalendarDatesStmt: %w", cerr)
+		}
+	}
+	if q.clearFeedInfoStmt != nil {
+		if cerr := q.clearFeedInfoStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearFeedInfoStmt: %w", cerr)
 		}
 	}
 	if q.clearFrequenciesStmt != nil {
@@ -582,6 +599,11 @@ func (q *Queries) Close() error {
 	if q.createCalendarDateStmt != nil {
 		if cerr := q.createCalendarDateStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createCalendarDateStmt: %w", cerr)
+		}
+	}
+	if q.createFeedInfoStmt != nil {
+		if cerr := q.createFeedInfoStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createFeedInfoStmt: %w", cerr)
 		}
 	}
 	if q.createFrequencyStmt != nil {
@@ -782,6 +804,11 @@ func (q *Queries) Close() error {
 	if q.getFrequenciesForTripsStmt != nil {
 		if cerr := q.getFrequenciesForTripsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getFrequenciesForTripsStmt: %w", cerr)
+		}
+	}
+	if q.getFrequencyStopTimesForStopsInWindowStmt != nil {
+		if cerr := q.getFrequencyStopTimesForStopsInWindowStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getFrequencyStopTimesForStopsInWindowStmt: %w", cerr)
 		}
 	}
 	if q.getFrequencyTripIDsStmt != nil {
@@ -1064,6 +1091,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listAgencyIdsStmt: %w", cerr)
 		}
 	}
+	if q.listFeedInfoStmt != nil {
+		if cerr := q.listFeedInfoStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listFeedInfoStmt: %w", cerr)
+		}
+	}
 	if q.listRoutesStmt != nil {
 		if cerr := q.listRoutesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listRoutesStmt: %w", cerr)
@@ -1159,6 +1191,7 @@ type Queries struct {
 	clearBlockTripIndicesStmt                 *sql.Stmt
 	clearCalendarStmt                         *sql.Stmt
 	clearCalendarDatesStmt                    *sql.Stmt
+	clearFeedInfoStmt                         *sql.Stmt
 	clearFrequenciesStmt                      *sql.Stmt
 	clearRoutesStmt                           *sql.Stmt
 	clearShapesStmt                           *sql.Stmt
@@ -1178,6 +1211,7 @@ type Queries struct {
 	createBlockTripIndexStmt                  *sql.Stmt
 	createCalendarStmt                        *sql.Stmt
 	createCalendarDateStmt                    *sql.Stmt
+	createFeedInfoStmt                        *sql.Stmt
 	createFrequencyStmt                       *sql.Stmt
 	createProblemReportStopStmt               *sql.Stmt
 	createProblemReportTripStmt               *sql.Stmt
@@ -1218,6 +1252,7 @@ type Queries struct {
 	getFirstStopOfNextTripInBlockStmt         *sql.Stmt
 	getFrequenciesForTripStmt                 *sql.Stmt
 	getFrequenciesForTripsStmt                *sql.Stmt
+	getFrequencyStopTimesForStopsInWindowStmt *sql.Stmt
 	getFrequencyTripIDsStmt                   *sql.Stmt
 	getImportMetadataStmt                     *sql.Stmt
 	getInServiceTripIDsForStopsStmt           *sql.Stmt
@@ -1274,6 +1309,7 @@ type Queries struct {
 	getTripsForRouteInActiveServiceIDsStmt    *sql.Stmt
 	listAgenciesStmt                          *sql.Stmt
 	listAgencyIdsStmt                         *sql.Stmt
+	listFeedInfoStmt                          *sql.Stmt
 	listRoutesStmt                            *sql.Stmt
 	listStopsStmt                             *sql.Stmt
 	listTripsStmt                             *sql.Stmt
@@ -1300,6 +1336,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		clearBlockTripIndicesStmt:                 q.clearBlockTripIndicesStmt,
 		clearCalendarStmt:                         q.clearCalendarStmt,
 		clearCalendarDatesStmt:                    q.clearCalendarDatesStmt,
+		clearFeedInfoStmt:                         q.clearFeedInfoStmt,
 		clearFrequenciesStmt:                      q.clearFrequenciesStmt,
 		clearRoutesStmt:                           q.clearRoutesStmt,
 		clearShapesStmt:                           q.clearShapesStmt,
@@ -1319,6 +1356,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createBlockTripIndexStmt:                  q.createBlockTripIndexStmt,
 		createCalendarStmt:                        q.createCalendarStmt,
 		createCalendarDateStmt:                    q.createCalendarDateStmt,
+		createFeedInfoStmt:                        q.createFeedInfoStmt,
 		createFrequencyStmt:                       q.createFrequencyStmt,
 		createProblemReportStopStmt:               q.createProblemReportStopStmt,
 		createProblemReportTripStmt:               q.createProblemReportTripStmt,
@@ -1359,6 +1397,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getFirstStopOfNextTripInBlockStmt:         q.getFirstStopOfNextTripInBlockStmt,
 		getFrequenciesForTripStmt:                 q.getFrequenciesForTripStmt,
 		getFrequenciesForTripsStmt:                q.getFrequenciesForTripsStmt,
+		getFrequencyStopTimesForStopsInWindowStmt: q.getFrequencyStopTimesForStopsInWindowStmt,
 		getFrequencyTripIDsStmt:                   q.getFrequencyTripIDsStmt,
 		getImportMetadataStmt:                     q.getImportMetadataStmt,
 		getInServiceTripIDsForStopsStmt:           q.getInServiceTripIDsForStopsStmt,
@@ -1415,6 +1454,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getTripsForRouteInActiveServiceIDsStmt:    q.getTripsForRouteInActiveServiceIDsStmt,
 		listAgenciesStmt:                          q.listAgenciesStmt,
 		listAgencyIdsStmt:                         q.listAgencyIdsStmt,
+		listFeedInfoStmt:                          q.listFeedInfoStmt,
 		listRoutesStmt:                            q.listRoutesStmt,
 		listStopsStmt:                             q.listStopsStmt,
 		listTripsStmt:                             q.listTripsStmt,
