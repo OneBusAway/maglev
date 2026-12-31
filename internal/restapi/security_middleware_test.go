@@ -93,7 +93,7 @@ func TestSecurityHeadersOPTIONSRequest(t *testing.T) {
 	headers := rec.Header()
 	assert.Equal(t, "*", headers.Get("Access-Control-Allow-Origin"))
 	assert.Equal(t, "GET, OPTIONS", headers.Get("Access-Control-Allow-Methods"))
-	assert.Equal(t, "Content-Type, Authorization", headers.Get("Access-Control-Allow-Headers"))
+	assert.Equal(t, "Content-Type, Authorization, X-API-Key", headers.Get("Access-Control-Allow-Headers"))
 	assert.Equal(t, "86400", headers.Get("Access-Control-Max-Age"))
 }
 
