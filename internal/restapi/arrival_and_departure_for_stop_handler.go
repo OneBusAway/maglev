@@ -482,6 +482,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
 	tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+	tripRef.BikesAllowed = utils.MapTripBikesAllowed(trip.BikesAllowed)
 	references.Trips = append(references.Trips, *tripRef)
 
 	// Include active trip if it's different from the parameter trip and trip status is not null
@@ -505,6 +506,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
 					activeTripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(activeTrip.WheelchairAccessible)
+					activeTripRef.BikesAllowed = utils.MapTripBikesAllowed(activeTrip.BikesAllowed)
 					references.Trips = append(references.Trips, *activeTripRef)
 				}
 			}

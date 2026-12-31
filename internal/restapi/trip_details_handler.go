@@ -580,6 +580,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, tripsToInclude []s
 			TimeZone:             "",
 			PeakOffPeak:          0,
 			WheelchairAccessible: utils.MapTripWheelchairAccessible(refTrip.WheelchairAccessible),
+			BikesAllowed:         utils.MapTripBikesAllowed(refTrip.BikesAllowed),
 		}
 
 		referencedTrips = append(referencedTrips, refTripModel)
