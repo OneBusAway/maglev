@@ -142,6 +142,15 @@ func TestRecentShapesDeduplicatesOnce(t *testing.T) {
 	assert.True(t, cached.repeats(cached.points[0]))
 	assert.False(t, cached.repeats(cached.points[1]))
 	assert.False(t, cached.repeats(cached.points[2]))
+
+	// Uncached callers reuse duplicate-free input slices without copying.
+	clean := []gtfsdb.GetShapePointsWithDistanceRow{
+		{Lat: 0, Lon: 0, ShapePtSequence: 1},
+		{Lat: 0, Lon: 1, ShapePtSequence: 2},
+	}
+	res := dedupShapePointsWithDistance(clean, false)
+	assert.Equal(t, &clean[0], &res.points[0])
+	assert.Nil(t, res.repeatedSeqs)
 }
 
 // shapeReadCountingDB counts reads of a shape's points, and fails them while

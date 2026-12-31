@@ -51,23 +51,34 @@ func (s cachedShape) repeats(point gtfsdb.GetShapePointsWithDistanceRow) bool {
 // Otherwise a stop on a repeated point can get the zero-length segment, and
 // atan2(0, 0) = 0 reads as East. If the kept point has no shape_dist_traveled,
 // it takes the first one a dropped copy has, so the shape can still be matched
-// by distance. The returned slice is always a fresh, tightly sized copy so the
-// input is never changed and spare query capacity is freed.
-func dedupShapePointsWithDistance(points []gtfsdb.GetShapePointsWithDistanceRow) cachedShape {
+// by distance. The input slice is never mutated. When no repeats exist and
+// copyIfClean is false, the input slice is returned directly; when copyIfClean
+// is true (for cache retention), it is cloned to free spare query capacity.
+func dedupShapePointsWithDistance(points []gtfsdb.GetShapePointsWithDistanceRow, copyIfClean bool) cachedShape {
 	if len(points) == 0 {
 		return cachedShape{}
 	}
-	kept := make([]gtfsdb.GetShapePointsWithDistanceRow, 0, len(points))
-	kept = append(kept, points[0])
-	var repeated map[int64]struct{}
-	for _, point := range points[1:] {
+	firstDup := -1
+	for i := 1; i < len(points); i++ {
+		if samePlace(points[i], points[i-1]) {
+			firstDup = i
+			break
+		}
+	}
+	if firstDup < 0 {
+		if copyIfClean {
+			points = slices.Clone(points)
+		}
+		return cachedShape{points: points}
+	}
+	kept := make([]gtfsdb.GetShapePointsWithDistanceRow, firstDup, len(points)-1)
+	copy(kept, points[:firstDup])
+	repeated := make(map[int64]struct{})
+	for _, point := range points[firstDup:] {
 		last := &kept[len(kept)-1]
 		if !samePlace(point, *last) {
 			kept = append(kept, point)
 			continue
-		}
-		if repeated == nil {
-			repeated = make(map[int64]struct{})
 		}
 		repeated[last.ShapePtSequence] = struct{}{}
 		if !last.ShapeDistTraveled.Valid {
@@ -125,7 +136,7 @@ func (c *recentShapes) findLocked(shapeID string) (cachedShape, bool) {
 // shapes until the total fits the budget. Adding a shape that is already cached
 // replaces its points. A shape larger than the whole budget is kept on its own.
 func (c *recentShapes) add(shapeID string, points []gtfsdb.GetShapePointsWithDistanceRow) cachedShape {
-	shape := dedupShapePointsWithDistance(points)
+	shape := dedupShapePointsWithDistance(points, true)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if element, ok := c.entries[shapeID]; ok {

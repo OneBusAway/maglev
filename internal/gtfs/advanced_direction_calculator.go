@@ -331,7 +331,7 @@ func (adc *AdvancedDirectionCalculator) shapePoints(ctx context.Context, shapeID
 		if err != nil {
 			return cachedShape{}, err
 		}
-		return dedupShapePointsWithDistance(points), nil
+		return dedupShapePointsWithDistance(points, false), nil
 	}
 	if shape, ok := adc.recentShapes.get(shapeID); ok {
 		return shape, nil
