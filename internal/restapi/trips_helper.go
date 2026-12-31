@@ -754,7 +754,8 @@ func frequencyNearWindow(freqs []gtfsdb.Frequency, q int64, before, after time.D
 }
 
 // frequencyFromServiceStart returns the row whose window contains queryTime,
-// measured from serviceStart, or nil when there are no rows.
+// measured from serviceStart. When queryTime is outside every window it returns
+// the first row, so only nil means that the trip has no rows.
 func frequencyFromServiceStart(freqs []gtfsdb.Frequency, serviceStart, queryTime time.Time) *models.Frequency {
 	if len(freqs) == 0 {
 		return nil
