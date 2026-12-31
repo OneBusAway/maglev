@@ -2302,7 +2302,7 @@ const getBlockTripSequence = `-- name: GetBlockTripSequence :one
 WITH BlockTrips AS (
     SELECT id, ROW_NUMBER() OVER (ORDER BY min_arrival_time, id) - 1 AS seq
     FROM trips
-    WHERE block_id = ?2
+    WHERE ((block_id = ?2) OR (id = ?2 AND COALESCE(block_id, '') = ''))
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT seq FROM BlockTrips WHERE id = ?1
@@ -2556,7 +2556,7 @@ WHERE st.trip_id = (
     SELECT next_trip_id FROM (
         SELECT id, LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
         FROM trips
-        WHERE block_id = ?1
+        WHERE ((block_id = ?1) OR (id = ?1 AND COALESCE(block_id, '') = ''))
           AND service_id IN (/*SLICE:service_ids*/?)
     ) WHERE id = ?3
 )
@@ -2667,6 +2667,103 @@ func (q *Queries) GetFrequenciesForTrips(ctx context.Context, tripIds []string) 
 			&i.EndTime,
 			&i.HeadwaySecs,
 			&i.ExactTimes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getFrequencyStopTimesForStopsInWindow = `-- name: GetFrequencyStopTimesForStopsInWindow :many
+SELECT DISTINCT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    t.route_id,
+    t.service_id,
+    t.trip_headsign,
+    t.block_id,
+    COALESCE((SELECT first.departure_time
+        FROM stop_times first
+        WHERE first.trip_id = st.trip_id
+        ORDER BY first.stop_sequence
+        LIMIT 1), st.departure_time) AS first_departure_time
+FROM frequencies f
+         JOIN stop_times st ON st.trip_id = f.trip_id
+         JOIN trips t ON t.id = f.trip_id
+WHERE ((f.end_time + (st.departure_time - first_departure_time) >= ?1
+        AND f.start_time + (st.arrival_time - first_departure_time) <= ?2)
+    OR (st.departure_time >= ?1 AND st.arrival_time <= ?2))
+  AND st.stop_id IN (/*SLICE:stop_ids*/?)
+ORDER BY st.stop_id, st.arrival_time
+`
+
+type GetFrequencyStopTimesForStopsInWindowParams struct {
+	WindowStartNanos int64
+	WindowEndNanos   int64
+	StopIds          []string
+}
+
+type GetFrequencyStopTimesForStopsInWindowRow struct {
+	TripID             string
+	ArrivalTime        int64
+	DepartureTime      int64
+	StopID             string
+	StopSequence       int64
+	StopHeadsign       sql.NullString
+	RouteID            string
+	ServiceID          string
+	TripHeadsign       sql.NullString
+	BlockID            sql.NullString
+	FirstDepartureTime int64
+}
+
+// Returns the visits of frequency trips whose stop time or any interval is
+// inside the window. GTFS start_time and end_time are departures from the first
+// stop, so they are moved by the time from that departure to the visit.
+func (q *Queries) GetFrequencyStopTimesForStopsInWindow(ctx context.Context, arg GetFrequencyStopTimesForStopsInWindowParams) ([]GetFrequencyStopTimesForStopsInWindowRow, error) {
+	query := getFrequencyStopTimesForStopsInWindow
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WindowStartNanos)
+	queryParams = append(queryParams, arg.WindowEndNanos)
+	if len(arg.StopIds) > 0 {
+		for _, v := range arg.StopIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", strings.Repeat(",?", len(arg.StopIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetFrequencyStopTimesForStopsInWindowRow
+	for rows.Next() {
+		var i GetFrequencyStopTimesForStopsInWindowRow
+		if err := rows.Scan(
+			&i.TripID,
+			&i.ArrivalTime,
+			&i.DepartureTime,
+			&i.StopID,
+			&i.StopSequence,
+			&i.StopHeadsign,
+			&i.RouteID,
+			&i.ServiceID,
+			&i.TripHeadsign,
+			&i.BlockID,
+			&i.FirstDepartureTime,
 		); err != nil {
 			return nil, err
 		}
@@ -2850,7 +2947,7 @@ WITH NavTrips AS (
         LAG(id)  OVER (ORDER BY min_arrival_time, id) AS prev_trip_id,
         LEAD(id) OVER (ORDER BY min_arrival_time, id) AS next_trip_id
     FROM trips
-    WHERE block_id = ?2
+    WHERE ((block_id = ?2) OR (id = ?2 AND COALESCE(block_id, '') = ''))
       AND service_id IN (/*SLICE:service_ids*/?)
 )
 SELECT prev_trip_id, next_trip_id
@@ -5127,7 +5224,7 @@ SELECT
 FROM
     trips
 WHERE
-    block_id = ?
+    (block_id = ?1) OR (id = ?1 AND COALESCE(block_id, '') = '')
 `
 
 type GetTripsByBlockIDRow struct {
@@ -5181,7 +5278,7 @@ SELECT
     t.min_arrival_time AS earliest_time,
     t.max_departure_time AS latest_time
 FROM trips t
-WHERE t.block_id = ?
+WHERE ((t.block_id = ?1) OR (t.id = ?1 AND COALESCE(t.block_id, '') = ''))
   AND t.service_id IN (/*SLICE:service_ids*/?)
 ORDER BY t.min_arrival_time, t.id
 `
