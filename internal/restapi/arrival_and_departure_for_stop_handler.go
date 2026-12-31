@@ -898,7 +898,7 @@ func (api *RestAPI) getPredictedTimes(
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
 		return time.Time{}, time.Time{}, false, false
 	}
-	if !tripUpdateOnServiceDate(*realTimeTrip, clock.serviceDate) {
+	if !api.realtimeOnServiceDate(ctx, *realTimeTrip, realTimeTrip.Timestamp, clock.serviceDate) {
 		return time.Time{}, time.Time{}, false, false
 	}
 	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, clock.serviceDate)) {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
+	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/servicedate"
@@ -261,7 +263,8 @@ func (api *RestAPI) arrivalCanceled(ctx context.Context, tripID string, vehicle 
 		return true
 	}
 	hasCancelingUpdate := slices.ContainsFunc(api.GtfsManager.GetTripUpdatesForTrip(tripID), func(tripUpdate gtfs.Trip) bool {
-		return tripUpdate.ID.ScheduleRelationship == gtfsrt.TripDescriptor_CANCELED && tripUpdateOnServiceDate(tripUpdate, serviceDate)
+		return tripUpdate.ID.ScheduleRelationship == gtfsrt.TripDescriptor_CANCELED &&
+			api.realtimeOnServiceDate(ctx, tripUpdate, tripUpdate.Timestamp, serviceDate)
 	})
 	if !hasCancelingUpdate {
 		return false
@@ -276,9 +279,10 @@ func (api *RestAPI) arrivalCanceled(ctx context.Context, tripID string, vehicle 
 
 // vehicleServiceDate returns the service date the vehicle is running tripID on.
 // A position vehicle names it with its trip's start_date; without one it is the
-// date of that trip's instance running at the given time. The reported trip can be
-// another trip of tripID's block. A nil positionVehicle means the vehicle is known
-// only from a trip update.
+// run of that trip that undated realtime data produced at the given time
+// describes (undatedRunServiceDate), so it agrees with the run the vehicle's
+// data is matched to. The reported trip can be another trip of tripID's block.
+// A nil positionVehicle means the vehicle is known only from a trip update.
 func (api *RestAPI) vehicleServiceDate(ctx context.Context, positionVehicle *gtfs.Vehicle, tripID string, at time.Time, location *time.Location) (servicedate.Date, error) {
 	if positionVehicle == nil {
 		return api.tripUpdateVehicleServiceDate(ctx, tripID, at, location), nil
@@ -293,7 +297,113 @@ func (api *RestAPI) vehicleServiceDate(ctx context.Context, positionVehicle *gtf
 	if err != nil {
 		return servicedate.Date{}, err
 	}
-	return api.runningServiceDateForTrip(ctx, trip, at, location)
+	return api.undatedRunServiceDate(ctx, trip, at, location)
+}
+
+// realtimeOnServiceDate reports whether realtime data carrying descriptor,
+// produced at recordTime (nil when the feed omits it), describes the trip's
+// run on serviceDate. The realtime snapshot is keyed by trip ID alone, so
+// without this check one day's data reaches every run of the trip.
+//
+// A start_date names the run. Without one, undatedRunServiceDate picks it from
+// when the data was produced. A trip missing from the static data has no other
+// runs to tell apart. A failed lookup counts as another run, leaving this one
+// scheduled.
+func (api *RestAPI) realtimeOnServiceDate(ctx context.Context, descriptor gtfs.Trip, recordTime *time.Time, serviceDate time.Time) bool {
+	if descriptor.ID.HasStartDate {
+		return tripUpdateOnServiceDate(descriptor, serviceDate)
+	}
+	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, descriptor.ID.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		warnIfRealDBError(err, "realtimeOnServiceDate: trip lookup failed", "trip_id", descriptor.ID.ID)
+		return false
+	}
+	producedAt := api.Clock.Now()
+	if recordTime != nil && !recordTime.IsZero() {
+		producedAt = *recordTime
+	}
+	date, err := api.undatedRunServiceDate(ctx, trip, producedAt, serviceDate.Location())
+	if err != nil {
+		warnIfRealDBError(err, "realtimeOnServiceDate: service date lookup failed", "trip_id", descriptor.ID.ID)
+		return false
+	}
+	return date == servicedate.Of(serviceDate)
+}
+
+// undatedRunServiceDate returns the service date of the run that undated
+// realtime data produced at producedAt describes. It is
+// runningServiceDateForTrip's choice when that run is in service at
+// producedAt. Otherwise the data describes a run that is late past its end or
+// not yet started, so it is the nearest scheduled run a day either side.
+func (api *RestAPI) undatedRunServiceDate(ctx context.Context, trip gtfsdb.Trip, producedAt time.Time, loc *time.Location) (servicedate.Date, error) {
+	date, err := api.runningServiceDateForTrip(ctx, trip, producedAt, loc)
+	if err != nil {
+		return date, err
+	}
+	inService, err := api.runInServiceAt(ctx, trip, date, producedAt, loc)
+	if err != nil || inService {
+		return date, err
+	}
+	return api.nearestScheduledRun(ctx, trip, producedAt, loc, date)
+}
+
+// runInServiceAt reports whether trip's run on serviceDate is in service at
+// at, by runningServiceDateForTrip's test: its service runs that day and its
+// scheduled window overlaps at, allowing it to run late or early.
+func (api *RestAPI) runInServiceAt(ctx context.Context, trip gtfsdb.Trip, serviceDate servicedate.Date, at time.Time, loc *time.Location) (bool, error) {
+	sinceDayStart := at.Sub(serviceDate.Start(loc))
+	if !tripWindowOverlapsRange(trip, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
+		return false, nil
+	}
+	return api.serviceActiveOn(ctx, trip.ServiceID, serviceDate)
+}
+
+// nearestScheduledRun returns the service date, from the day before at's to
+// the day after, of trip's run whose scheduled span is nearest to at. Days
+// the trip's service does not run are skipped; a tie goes to the later run.
+// It returns fallback when the trip has no span or none of the days runs it.
+func (api *RestAPI) nearestScheduledRun(ctx context.Context, trip gtfsdb.Trip, at time.Time, loc *time.Location, fallback servicedate.Date) (servicedate.Date, error) {
+	freqs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, trip.ID)
+	if err != nil {
+		return servicedate.Date{}, err
+	}
+	spanStart, spanEnd, ok := tripScheduledSpan(trip, freqs)
+	if !ok {
+		return fallback, nil
+	}
+	nearest, nearestGap := fallback, time.Duration(math.MaxInt64)
+	queryDay := servicedate.FromInstant(at, loc)
+	for day := queryDay.AddDays(-1); day != queryDay.AddDays(2); day = day.AddDays(1) {
+		active, err := api.serviceActiveOn(ctx, trip.ServiceID, day)
+		if err != nil {
+			return servicedate.Date{}, err
+		}
+		dayStart := day.Start(loc)
+		if gap := gapToSpan(at, dayStart.Add(spanStart), dayStart.Add(spanEnd)); active && gap <= nearestGap {
+			nearest, nearestGap = day, gap
+		}
+	}
+	return nearest, nil
+}
+
+// gapToSpan returns how far at is from the span [start, end]: zero inside it.
+func gapToSpan(at, start, end time.Time) time.Duration {
+	if at.Before(start) {
+		return start.Sub(at)
+	}
+	if at.After(end) {
+		return at.Sub(end)
+	}
+	return 0
+}
+
+// vehicleOnServiceDate reports whether a position vehicle serves the run on
+// serviceDate. A vehicle with no trip descriptor gives nothing to compare.
+func (api *RestAPI) vehicleOnServiceDate(ctx context.Context, vehicle *gtfs.Vehicle, serviceDate time.Time) bool {
+	return vehicle.Trip == nil || api.realtimeOnServiceDate(ctx, *vehicle.Trip, vehicle.Timestamp, serviceDate)
 }
 
 // tripUpdateVehicleServiceDate returns the service date a vehicle known only from
@@ -364,11 +474,14 @@ func (api *RestAPI) positionVehicleByID(requestedID, agencyID string) *gtfs.Vehi
 }
 
 func (api *RestAPI) positionMatchesRequestedTrip(ctx context.Context, vehicle *gtfs.Vehicle, tripID string, serviceDate time.Time) bool {
+	if !api.vehicleOnServiceDate(ctx, vehicle, serviceDate) {
+		return false
+	}
 	reportedTripID := vehicle.Trip.ID.ID
 	if reportedTripID == tripID {
 		return true
 	}
-	if runsOwnSchedule(vehicle) || !tripUpdateOnServiceDate(*vehicle.Trip, serviceDate) {
+	if runsOwnSchedule(vehicle) {
 		return false
 	}
 	shiftTripIDs, resolved := api.loadBlockShiftTripIDs(ctx, tripID, serviceDate)

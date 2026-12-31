@@ -363,6 +363,9 @@ func (api *RestAPI) statusRecordUpdates(ctx context.Context, input tripStatusInp
 	} else {
 		updates = api.vehicleRecordUpdates(ctx, api.blockTripUpdates(blockTripIDs), input.vehicle, input.serviceDate)
 	}
+	updates = slices.DeleteFunc(updates, func(update tripUpdateForTrip) bool {
+		return !api.realtimeOnServiceDate(ctx, update.tu, update.tu.Timestamp, input.serviceDate)
+	})
 	if api.vehicleRecordExpired(updates) {
 		return nil
 	}

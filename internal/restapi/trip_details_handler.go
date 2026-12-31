@@ -478,6 +478,28 @@ func tripSpanCovers(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, offset time.Dura
 	return false
 }
 
+// tripScheduledSpan returns the offsets (since the service-day start) of the
+// first and last moment of the trip's scheduled span, as tripSpanCovers
+// defines it; across a frequency trip's windows it runs from the first
+// window's start to the last window's end plus one run. ok is false for a
+// trip with no stop times.
+func tripScheduledSpan(trip gtfsdb.Trip, freqs []gtfsdb.Frequency) (start, end time.Duration, ok bool) {
+	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
+		return 0, 0, false
+	}
+	start, end = time.Duration(trip.MinArrivalTime.Int64), time.Duration(trip.MaxDepartureTime.Int64)
+	if len(freqs) == 0 {
+		return start, end, true
+	}
+	runDuration := end - start
+	start, end = time.Duration(freqs[0].StartTime), time.Duration(freqs[0].EndTime)
+	for _, freq := range freqs[1:] {
+		start = min(start, time.Duration(freq.StartTime))
+		end = max(end, time.Duration(freq.EndTime))
+	}
+	return start, end + runDuration, true
+}
+
 // referencedTripEntry pairs a trip reference's response ID with the bare trip
 // ID used to look it up.
 type referencedTripEntry struct {
