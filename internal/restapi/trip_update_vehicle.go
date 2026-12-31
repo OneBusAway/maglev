@@ -279,10 +279,11 @@ func (api *RestAPI) arrivalCanceled(ctx context.Context, tripID string, vehicle 
 
 // vehicleServiceDate returns the service date the vehicle is running tripID on.
 // A position vehicle names it with its trip's start_date; without one it is the
-// run of that trip that undated realtime data produced at the given time
-// describes (undatedRunServiceDate), so it agrees with the run the vehicle's
-// data is matched to. The reported trip can be another trip of tripID's block.
-// A nil positionVehicle means the vehicle is known only from a trip update.
+// run of that trip that the position describes at its own timestamp, or at the
+// given time if it has none (undatedRunServiceDate). That is the run
+// realtimeOnServiceDate matches the vehicle to. The reported trip can be another
+// trip of tripID's block. A nil positionVehicle means the vehicle is known only
+// from a trip update.
 func (api *RestAPI) vehicleServiceDate(ctx context.Context, positionVehicle *gtfs.Vehicle, tripID string, at time.Time, location *time.Location) (servicedate.Date, error) {
 	if positionVehicle == nil {
 		return api.tripUpdateVehicleServiceDate(ctx, tripID, at, location), nil
@@ -296,6 +297,9 @@ func (api *RestAPI) vehicleServiceDate(ctx context.Context, positionVehicle *gtf
 	}
 	if err != nil {
 		return servicedate.Date{}, err
+	}
+	if positionVehicle.Timestamp != nil && !positionVehicle.Timestamp.IsZero() {
+		at = *positionVehicle.Timestamp
 	}
 	return api.undatedRunServiceDate(ctx, trip, at, location)
 }

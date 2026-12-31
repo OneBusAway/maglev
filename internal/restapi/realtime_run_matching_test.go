@@ -291,11 +291,12 @@ func TestUndatedUpdate_BlockAcrossMidnightKeepsOneServiceDate(t *testing.T) {
 // data is matched to, so they keep its status across midnight.
 func TestUndatedVehicle_TripEndpointsNearMidnight(t *testing.T) {
 	tests := []struct {
-		name       string
-		stops      []string
-		producedAt *time.Time
-		update     feedUpdate
-		want       servicedate.Date
+		name         string
+		stops        []string
+		producedAt   *time.Time
+		requestDelay time.Duration // from producedAt to the request
+		update       feedUpdate
+		want         servicedate.Date
 	}{
 		{
 			name:       "a bus 35 min late after a 24:14 end",
@@ -311,6 +312,15 @@ func TestUndatedVehicle_TripEndpointsNearMidnight(t *testing.T) {
 			update:     feedUpdate{stopID: freqStopAID, stopSequence: 1, delay: 2 * time.Minute},
 			want:       runDay.AddDays(1),
 		},
+		{
+			// At 00:15 the nearest run changes from runDay's to the next day's.
+			name:         "a position sent just before the nearest run changes and requested just after",
+			stops:        []string{"12:00:00", freqStopAID, "12:30:00", freqStopBID},
+			producedAt:   at(runDay.AddDays(1), time.UTC, 14*time.Minute),
+			requestDelay: 2 * time.Minute,
+			update:       feedUpdate{stopID: freqStopBID, stopSequence: 2, delay: 2 * time.Minute},
+			want:         runDay,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -318,7 +328,7 @@ func TestUndatedVehicle_TripEndpointsNearMidnight(t *testing.T) {
 			update := tt.update
 			update.tripID, update.vehicleID = "midnight-trip", runVehicleID
 			addTrip(files, freqServiceID, update.tripID, "", tt.stops...)
-			api := newRealtimeTestAPI(t, files, *tt.producedAt, testFeed{producedAt: tt.producedAt, updates: []feedUpdate{update}})
+			api := newRealtimeTestAPI(t, files, tt.producedAt.Add(tt.requestDelay), testFeed{producedAt: tt.producedAt, updates: []feedUpdate{update}})
 			vehicleID := freqAgencyID + "_" + runVehicleID
 
 			endpoints := []struct{ name, url string }{
