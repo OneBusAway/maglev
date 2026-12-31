@@ -1866,3 +1866,22 @@ func TestVehiclesForAgency_ActiveTripIDUsesRouteAgency(t *testing.T) {
 	}
 	t.Fatal("references.trips is missing X_tA")
 }
+
+// A vehicle on its nominal trip keeps one ID for it, even when the feed's
+// route_id names another agency's route.
+func TestVehiclesForAgency_ActiveTripIDResolvesWithWrongRouteID(t *testing.T) {
+	now := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC)
+	api := createTestApiWithFeedAndClock(t, models.GetFixturePath(t, "two-agency-block.zip"), clock.NewMockClock(now))
+
+	api.GtfsManager.MockAddVehicleWithOptions("v1", "tA", "RY", gtfs.MockVehicleOptions{Timestamp: &now})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("Y"))
+	vehicle := findVehicleStatusByID(model.Data.List, "v1")
+	require.NotNil(t, vehicle)
+	require.NotNil(t, vehicle.TripStatus)
+
+	tripIDs := make([]string, 0, len(model.Data.References.Trips))
+	for _, trip := range model.Data.References.Trips {
+		tripIDs = append(tripIDs, trip.ID)
+	}
+	assert.Contains(t, tripIDs, vehicle.TripStatus.ActiveTripID)
+}
