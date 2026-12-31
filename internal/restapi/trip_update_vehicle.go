@@ -321,9 +321,11 @@ func (api *RestAPI) realtimeOnServiceDate(ctx context.Context, descriptor gtfs.T
 		warnIfRealDBError(err, "realtimeOnServiceDate: trip lookup failed", "trip_id", descriptor.ID.ID)
 		return false
 	}
-	producedAt := api.Clock.Now()
+	var producedAt time.Time
 	if recordTime != nil && !recordTime.IsZero() {
 		producedAt = *recordTime
+	} else {
+		producedAt = api.Clock.Now()
 	}
 	date, err := api.undatedRunServiceDate(ctx, trip, producedAt, serviceDate.Location())
 	if err != nil {
@@ -498,7 +500,7 @@ func (api *RestAPI) positionMatchesRequestedTrip(ctx context.Context, vehicle *g
 }
 
 func (api *RestAPI) vehicleFromTripUpdate(ctx context.Context, tripUpdate gtfs.Trip, tripID string, blockUpdates []tripUpdateForTrip, serviceDate time.Time) (*gtfs.Vehicle, []tripUpdateForTrip) {
-	if !tripUpdateOnServiceDate(tripUpdate, serviceDate) || api.tripUpdateVehicleHasPosition(ctx, tripUpdate, tripID, serviceDate) {
+	if !api.realtimeOnServiceDate(ctx, tripUpdate, tripUpdate.Timestamp, serviceDate) || api.tripUpdateVehicleHasPosition(ctx, tripUpdate, tripID, serviceDate) {
 		return nil, nil
 	}
 	vehicleID := api.tripUpdateVehicleID(ctx, tripUpdate, tripID)

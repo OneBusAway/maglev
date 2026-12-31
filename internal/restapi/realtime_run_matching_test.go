@@ -161,6 +161,9 @@ type runArrival struct {
 	PredictedArrivalTime   int64  `json:"predictedArrivalTime"`
 	PredictedDepartureTime int64  `json:"predictedDepartureTime"`
 	VehicleID              string `json:"vehicleId"`
+	TripStatus             struct {
+		Status string `json:"status"`
+	} `json:"tripStatus"`
 }
 
 type runEntryResponse[T any] struct {
@@ -212,6 +215,7 @@ func assertScheduled(t *testing.T, arrival runArrival) {
 	assert.Zero(t, arrival.PredictedArrivalTime, "predictedArrivalTime")
 	assert.Zero(t, arrival.PredictedDepartureTime, "predictedDepartureTime")
 	assert.Empty(t, arrival.VehicleID, "vehicleId")
+	assert.NotEqual(t, "CANCELED", arrival.TripStatus.Status, "tripStatus.status")
 }
 
 // assertUpdateMatchesRun checks that the ingested update for tripID matches
@@ -502,6 +506,42 @@ func TestUndatedUpdate_NearestRun(t *testing.T) {
 				return
 			}
 			assertPredictedRun(t, api, update, tt.want, loc)
+		})
+	}
+}
+
+// TestUndatedUpdate_LeavesTheNearbyRunScheduled covers a trip whose runs on two
+// service dates are both within an hour of the update, which names no vehicle.
+// The vehicle built for the update must serve only the run it describes.
+func TestUndatedUpdate_LeavesTheNearbyRunScheduled(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			files := frequencyFixtureFiles()
+			addTrip(files, freqServiceID, "long-trip", "", "04:30:00", freqStopAID, "27:10:00", freqStopBID)
+			// 35 min after runDay's run ends and 45 min before the next one starts.
+			nextDay := runDay.AddDays(1)
+			producedAt := at(nextDay, time.UTC, 3*time.Hour+45*time.Minute)
+			update := feedUpdate{tripID: "long-trip", stopID: freqStopBID, stopSequence: 2, delay: 40 * time.Minute, canceled: canceled}
+			api := newRealtimeTestAPI(t, files, *producedAt, testFeed{producedAt: producedAt, updates: []feedUpdate{update}})
+			query := fmt.Sprintf("time=%d&minutesBefore=60&minutesAfter=60", producedAt.UnixMilli())
+
+			status, arrival := singularArrival(t, api, "long-trip", freqStopBID, runDay, time.UTC, "")
+			row, listed := pluralArrivals(t, api, "long-trip", freqStopBID, query)[runDay.Midnight(time.UTC).UnixMilli()]
+			if canceled {
+				assert.Equal(t, http.StatusNotFound, status, "the canceled run is hidden")
+				assert.False(t, listed, "the canceled run is not listed")
+			} else {
+				require.Equal(t, http.StatusOK, status)
+				assertPredictedBy(t, arrival, update.delay)
+				assertPredictedBy(t, row, update.delay)
+			}
+
+			status, arrival = singularArrival(t, api, "long-trip", freqStopAID, nextDay, time.UTC, "")
+			require.Equal(t, http.StatusOK, status, "the next run is found")
+			assertScheduled(t, arrival)
+			row, listed = pluralArrivals(t, api, "long-trip", freqStopAID, query)[nextDay.Midnight(time.UTC).UnixMilli()]
+			require.True(t, listed, "the next run is listed")
+			assertScheduled(t, row)
 		})
 	}
 }
