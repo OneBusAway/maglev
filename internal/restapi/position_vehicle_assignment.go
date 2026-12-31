@@ -67,6 +67,21 @@ func (api *RestAPI) preferredPositionVehicle(ctx context.Context, tripID string,
 	return vehicle
 }
 
+// vehicleInRequestedShift reports whether the vehicle runs a trip in the
+// requested service date's shift. The position-only record is found by trip ID
+// alone, so another instance of a daily trip, or another shift reusing the
+// block_id, would otherwise supply it. A descriptor with no start date passes
+// the date check, as it does on the update path, and rests on shift membership.
+func (api *RestAPI) vehicleInRequestedShift(ctx context.Context, input tripStatusInput) bool {
+	if input.vehicle == nil || input.vehicle.Trip == nil {
+		return false
+	}
+	if !tripUpdateOnServiceDate(*input.vehicle.Trip, input.serviceDate) {
+		return false
+	}
+	return slices.Contains(api.blockShiftTripIDsSortedByStartTime(ctx, input.tripID, input.serviceDate), input.vehicle.Trip.ID.ID)
+}
+
 func (api *RestAPI) preferredLivePositionVehicle(tripIDs []string, serviceDate time.Time) *gtfs.Vehicle {
 	trips := make(map[string]bool, len(tripIDs))
 	for _, id := range tripIDs {

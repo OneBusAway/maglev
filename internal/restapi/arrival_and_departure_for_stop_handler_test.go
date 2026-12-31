@@ -689,6 +689,44 @@ func TestArrivalAndDepartureForStop_VehiclePositionAlonePredicts(t *testing.T) {
 	assert.Equal(t, entry.ScheduledDepartureTime.UnixMilli(), entry.PredictedDepartureTime.UnixMilli())
 }
 
+// A vehicle whose trip descriptor is dated to another service date must not
+// predict this date's arrival.
+func TestArrivalAndDepartureForStop_PositionOnlyVehicleFromAnotherServiceDateIsNotPredicted(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, combinedStopID, tripID, _ := setupDelayPropTestData(t, api, 1)
+	now := mockClock.Now()
+	api.GtfsManager.MockSetAgencyVehicles("_test", "dp-agency", []gtfs.Vehicle{{
+		ID:        &gtfs.VehicleID{ID: "v1"},
+		Timestamp: &now,
+		Trip: &gtfs.Trip{ID: gtfs.TripID{
+			ID:           tripID,
+			RouteID:      "dp-route",
+			StartDate:    time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC),
+			HasStartDate: true,
+		}},
+	}})
+
+	nextServiceDate := time.Date(2010, 1, 2, 0, 0, 0, 0, time.UTC)
+	endpoint := fmt.Sprintf(
+		"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&stopSequence=1",
+		combinedStopID,
+		utils.FormCombinedID("dp-agency", tripID),
+		nextServiceDate.UnixMilli(),
+	)
+
+	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	entry := model.Data.Entry
+	assert.False(t, entry.Predicted)
+	assert.True(t, entry.PredictedArrivalTime.IsZero())
+	assert.True(t, entry.PredictedDepartureTime.IsZero())
+}
+
 func TestArrivalAndDepartureForStop_BlockNotActiveIsNotPredicted(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)

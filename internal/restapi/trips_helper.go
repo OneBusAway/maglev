@@ -323,7 +323,8 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
 	// A canceled update is hidden at the response bean layer (hideCanceledTrips,
 	// ArrivalsAndDeparturesBeanServiceImpl.java:267), so it is not a position-only record.
-	extras.positionOnly = !hasRealtimeTripUpdate && !discarded && hasVehicleRealtimeData && len(updates) == 0
+	extras.positionOnly = !hasRealtimeTripUpdate && !discarded && hasVehicleRealtimeData && len(updates) == 0 &&
+		api.vehicleInRequestedShift(ctx, input)
 
 	if hasRealtimeTripUpdate {
 		status.ScheduleDeviation = scheduleDeviation

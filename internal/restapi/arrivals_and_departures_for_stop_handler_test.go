@@ -1723,6 +1723,58 @@ func TestPluralArrivals_MixedFeedKeepsTripUpdateRecords(t *testing.T) {
 		"a block with a TripUpdate keeps its own deviation")
 }
 
+// A block id reused by two buses on overlapping trips must not let one bus
+// predict the other's arrival.
+func TestArrivalAndDepartureForStop_PositionOnlyVehicleFromAnotherShiftIsNotPredicted(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	setupDelayPropTestData(t, api, 1)
+	blockID := "dp-block-shift-" + t.Name()
+	queriedTripID := addShiftBlockTrip(t, api, "queried", blockID, 8*time.Hour, 8*time.Hour+5*time.Minute)
+	otherTripID := addShiftBlockTrip(t, api, "other", blockID, 7*time.Hour, 9*time.Hour)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", otherTripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	endpoint := fmt.Sprintf(
+		"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&stopSequence=1",
+		utils.FormCombinedID("dp-agency", "dp-stop"),
+		utils.FormCombinedID("dp-agency", queriedTripID),
+		serviceMidnight.UnixMilli(),
+	)
+
+	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	entry := model.Data.Entry
+	assert.False(t, entry.Predicted)
+	assert.True(t, entry.PredictedArrivalTime.IsZero())
+	assert.True(t, entry.PredictedDepartureTime.IsZero())
+}
+
+// The vehicle may be running an earlier trip of the same shift; the gate is
+// about the shift, not the trip.
+func TestPluralArrivals_PositionOnlyVehicleOnABlockMatePredicts(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, combinedStopID, tripID, _ := setupDelayPropTestData(t, api, 1)
+	earlierTripID := addEarlierBlockTrip(t, api)
+	now := mockClock.Now()
+	api.GtfsManager.MockAddVehicleWithOptions("v1", earlierTripID, "dp-route", internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(combinedStopID))
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	assert.True(t, a.Predicted)
+	assert.Equal(t, a.ScheduledArrivalTime.UnixMilli(), a.PredictedArrivalTime.UnixMilli())
+}
+
 func TestPluralArrivals_StaleVehiclePositionDoesNotPredict(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)
@@ -2260,6 +2312,29 @@ func addSecondBlockTrip(t *testing.T, api *RestAPI) string {
 		TripID: tripID, StopID: "dp-stop", StopSequence: 1,
 		ArrivalTime:   int64(8 * time.Hour),
 		DepartureTime: int64(8*time.Hour + 5*time.Minute),
+	})
+	require.NoError(t, err)
+	return tripID
+}
+
+// addShiftBlockTrip adds a trip with time bounds in the given block, which
+// keepShiftContainingTrip needs to detect overlapping shifts.
+func addShiftBlockTrip(t *testing.T, api *RestAPI, name, blockID string, first, last time.Duration) string {
+	t.Helper()
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+
+	tripID := "dp-trip-" + name + "-" + t.Name()
+	_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+		BlockID:          nulls.String(blockID),
+		MinArrivalTime:   nulls.Int64(int64(first)),
+		MaxDepartureTime: nulls.Int64(int64(last)),
+	})
+	require.NoError(t, err)
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripID, StopID: "dp-stop", StopSequence: 1,
+		ArrivalTime: int64(first), DepartureTime: int64(last),
 	})
 	require.NoError(t, err)
 	return tripID
