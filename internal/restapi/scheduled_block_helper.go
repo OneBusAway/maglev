@@ -1030,7 +1030,7 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 // coordinates cannot be resolved (unknown stop_id in stopByID); at that
 // point we can't do any better than the pre-fix behaviour.
 func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
-	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopByID))
+	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopIDs, stopByID))
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
