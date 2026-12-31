@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,4 +274,50 @@ func TestReadLatestTripDepartureUnknownOnQueryError(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.False(t, manager.readLatestTripDeparture(t.Context(), slog.Default()).known)
+}
+
+// TestUpdateStaticGTFSConcurrentSetGtfsURL checks that the periodic updater
+// handles feed refresh failures while the configured GTFS URL changes concurrently.
+func TestUpdateStaticGTFSConcurrentSetGtfsURL(t *testing.T) {
+	var requests atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "simulated feed failure", http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	manager := initManagerWithFileDB(t)
+	manager.config.StaticRefreshInterval = 5 * time.Millisecond
+	manager.SetGtfsURL(server.URL)
+
+	manager.wg.Add(1)
+	go manager.updateStaticGTFS(context.Background())
+
+	stopURLUpdates := make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-stopURLUpdates:
+				return
+			case <-ticker.C:
+				manager.SetGtfsURL(server.URL)
+			}
+		}
+	}()
+
+	t.Cleanup(func() {
+		close(stopURLUpdates)
+		<-done
+	})
+	require.Eventually(t, func() bool {
+		return requests.Load() >= 5
+	}, 5*time.Second, 10*time.Millisecond)
 }
