@@ -248,6 +248,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	situations := newSituationCollector()
+	fallback := api.newSituationAgencyFallback()
 
 	// Indexed so an entry's route and agency resolve without a per-trip query.
 	// entryTripID can differ from the active trip on interlined blocks, so the
@@ -323,7 +324,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		var status *models.TripStatus
 		if includeStatus {
 			var statusErr error
-			status, _, statusErr = api.BuildTripStatus(ctx, activeAgencyID, tripID, nil, activeServiceDate, currentTime, freqMap)
+			status, _, statusErr = api.BuildTripStatus(ctx, activeAgencyID, tripID, nil, activeServiceDate, currentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 			if statusErr != nil {
 				reqLogger.Warn("BuildTripStatus failed", "trip_id", tripID, "error", statusErr)
 				status = nil
@@ -346,7 +347,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Schedule:     schedule,
 			Status:       status,
 			ServiceDate:  servicedate.OffsetBase(entryServiceDate).UnixMilli(),
-			SituationIds: situations.addRefs(api.tripSituationRefs(ctx, entryTripID, tripsByID, routeAgencyMap)),
+			SituationIds: situations.addRefs(api.tripSituationRefs(ctx, entryTripID, tripsByID, routeAgencyMap, fallback)),
 			TripId:       utils.FormCombinedID(entryAgencyID, entryTripID),
 		}
 		result = append(result, entry)
@@ -409,7 +410,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		var status *models.TripStatus
 		if includeStatus {
 			var statusErr error
-			status, _, statusErr = api.BuildTripStatus(ctx, agencyID, baseTripID, &vehicle, serviceDate, currentTime, freqMap)
+			status, _, statusErr = api.BuildTripStatus(ctx, agencyID, baseTripID, &vehicle, serviceDate, currentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 			if statusErr != nil {
 				reqLogger.Warn("BuildTripStatus failed for DUPLICATED trip", "trip_id", baseTripID, "error", statusErr)
 				status = nil
@@ -430,7 +431,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Schedule:     schedule,
 			Status:       status,
 			ServiceDate:  servicedate.OffsetBase(serviceDate).UnixMilli(),
-			SituationIds: situations.addRefs(api.tripSituationRefs(ctx, baseTripID, tripsByID, routeAgencyMap)),
+			SituationIds: situations.addRefs(api.tripSituationRefs(ctx, baseTripID, tripsByID, routeAgencyMap, fallback)),
 			TripId:       utils.FormCombinedID(agencyID, dupTripID),
 		}
 		result = append(result, entry)
@@ -463,14 +464,18 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 			Stops:           stopsReferenced,
 			PreFetchedTrips: fetchedTrips,
 			StopIDMap:       stopIDsMap,
-			Situations:      situations.refs,
 		})
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
 		}
+		references.Situations = api.situationReferences(ctx, situations.refs, fallback)
 	} else {
 		references = *models.NewEmptyReferences()
+	}
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
 	}
 	response := models.NewListResponse(result, references, false, api.Clock)
 	api.sendResponse(w, r, response)
@@ -1302,7 +1307,6 @@ type tripReferenceParams struct {
 	Stops           []gtfsdb.Stop
 	PreFetchedTrips []gtfsdb.Trip
 	StopIDMap       map[string][]string
-	Situations      []situationRef
 }
 
 func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenceParams) (models.ReferencesModel, error) {
@@ -1334,7 +1338,6 @@ func (api *RestAPI) buildTripReferences(ctx context.Context, params tripReferenc
 	references.Agencies = utils.MapValues(sets.agencies)
 	references.Routes = sets.routeList()
 	references.Trips = sets.tripReferenceList(params.IncludeTrip)
-	references.Situations = api.situationReferences(ctx, params.Situations)
 	return *references, nil
 }
 
@@ -1346,10 +1349,11 @@ func (api *RestAPI) tripSituationRefs(
 	tripID string,
 	tripsByID map[string]gtfsdb.Trip,
 	routeAgencyMap map[string]string,
+	fallback *situationAgencyFallback,
 ) []situationRef {
 	trip, indexed := tripsByID[tripID]
 	if !indexed {
-		return api.situationRefsForTrip(ctx, tripID)
+		return api.situationRefsForTrip(ctx, tripID, fallback)
 	}
 
 	// An unknown agency would scope the situation ID to "", emitting the bare
@@ -1357,10 +1361,10 @@ func (api *RestAPI) tripSituationRefs(
 	// fallback resolves the route and agency itself rather than guessing.
 	agencyID, agencyKnown := routeAgencyMap[trip.RouteID]
 	if !agencyKnown {
-		return api.situationRefsForTrip(ctx, tripID)
+		return api.situationRefsForTrip(ctx, tripID, fallback)
 	}
 
-	return situationRefsFromAlerts(api.GtfsManager.GetAlertsByIDs(tripID, trip.RouteID, agencyID), api.GtfsManager.FirstStaticAgencyID())
+	return fallback.refs(ctx, api.GtfsManager.GetAlertsByIDs(tripID, trip.RouteID, agencyID))
 }
 
 // tripReferenceSets accumulates the entities a trips-for-route response refers

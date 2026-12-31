@@ -101,6 +101,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	var status *models.TripStatus
 	var statusExtras *tripStatusExtras
+	fallback := api.newSituationAgencyFallback()
 	if params.IncludeStatus {
 		if vehicle == nil {
 			vehicle, err = api.vehicleForTrip(ctx, tripID, serviceDate)
@@ -110,7 +111,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 			}
 		}
 		var statusErr error
-		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, tripStatusShared{freqMap: freqMap, fallback: fallback})
 		if statusErr != nil {
 			reqLogger.Warn("BuildTripStatus failed",
 				"tripID", tripID,
@@ -139,7 +140,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 	// BuildTripStatus above was given this same tripID, so when the status was
 	// built its situations are this trip's and are reused here.
-	situationIDs, situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras)
+	situationRefs := api.tripSituationsFor(ctx, tripID, statusExtras, fallback)
 
 	var frequency *models.Frequency
 	if len(freqRows) > 0 {
@@ -154,7 +155,7 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 		Frequency:    frequency,
 		Status:       status,
 		Schedule:     schedule,
-		SituationIDs: situationIDs,
+		SituationIDs: situationIDsFromRefs(situationRefs),
 	}
 
 	references := models.NewEmptyReferences()
@@ -165,9 +166,13 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 			api.serverErrorResponse(w, r, err)
 			return
 		}
-		references.Situations = situationRefs
+		references.Situations = api.situationReferences(ctx, situationRefs, fallback)
 	}
 
+	if err := fallback.err(); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
+	}
 	response := models.NewEntryResponse(entry, *references, api.Clock)
 	api.sendResponse(w, r, response)
 }

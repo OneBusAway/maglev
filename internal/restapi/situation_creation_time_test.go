@@ -106,7 +106,7 @@ func TestSituationReferenceCreationTimePairing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refs := situationRefsFromAlerts(tc.alerts, "25")
-			got := api.situationReferences(context.Background(), refs)
+			got := api.situationReferences(context.Background(), refs, resolvedAgencyFallback("25"))
 			require.NotNil(t, got)
 			require.Len(t, got, len(tc.ids))
 			for i := range got {

@@ -408,17 +408,16 @@ func (manager *Manager) Alerts() []FeedAlert {
 // feed's first configured agency and the creation time of its current content.
 func (manager *Manager) GetAlertsByIDs(tripID, routeID, agencyID string) []FeedAlert {
 	idx := manager.mergedRealtime().alerts
-	firstStaticAgencyID := manager.FirstStaticAgencyID()
 
-	seen := make(map[string]struct{})
+	seen := make(map[alertIdentity]struct{})
 	var alerts []FeedAlert
 	// Invariant: alertIdx only contains alerts with non-empty IDs (rebuildMergedRealtimeLocked
-	// skips any alert where alert.ID == ""), so the combined situation ID is safe to use.
+	// skips any alert where alert.ID == ""), so the alert identity is safe to use.
 	addUnique := func(candidates []FeedAlert) {
 		for _, a := range candidates {
-			situationID := SituationID(a.ID, AgencyIDForAlert(a, firstStaticAgencyID))
-			if _, ok := seen[situationID]; !ok {
-				seen[situationID] = struct{}{}
+			identity := newAlertIdentity(a)
+			if _, ok := seen[identity]; !ok {
+				seen[identity] = struct{}{}
 				alerts = append(alerts, a)
 			}
 		}
@@ -471,7 +470,7 @@ func (manager *Manager) GetAlertsForTrip(ctx context.Context, tripID string) []F
 // alerts followed by the agency-wide alerts of agencyID, the stop's agency.
 // Java's getServiceAlertsForStopId merges the same two sets, so an agency-wide
 // alert reaches a stop even when no arrival there carries it.
-// Deduplication by combined situation ID lets different agencies publish the
+// Deduplication by agency and alert ID lets different agencies publish the
 // same raw alert ID without hiding one another.
 func (manager *Manager) GetAlertsForStop(stopID, agencyID string) []FeedAlert {
 	idx := manager.mergedRealtime().alerts
@@ -479,7 +478,7 @@ func (manager *Manager) GetAlertsForStop(stopID, agencyID string) []FeedAlert {
 	if agencyID != "" {
 		src = slices.Concat(src, idx.byAgency[agencyID])
 	}
-	return dedupeFeedAlerts(src, manager.FirstStaticAgencyID())
+	return dedupeFeedAlerts(src)
 }
 
 // GetAlertsForRouteStop returns alerts whose informed entity names both the
@@ -488,7 +487,7 @@ func (manager *Manager) GetAlertsForRouteStop(routeID, stopID string) []FeedAler
 	if routeID == "" || stopID == "" {
 		return nil
 	}
-	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byRouteStop[routeStopKey{routeID: routeID, stopID: stopID}], manager.FirstStaticAgencyID())
+	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byRouteStop[routeStopKey{routeID: routeID, stopID: stopID}])
 }
 
 // GetAlertsForTripStop returns alerts whose informed entity names both the
@@ -497,22 +496,37 @@ func (manager *Manager) GetAlertsForTripStop(tripID, stopID string) []FeedAlert 
 	if tripID == "" || stopID == "" {
 		return nil
 	}
-	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byTripStop[tripStopKey{tripID: tripID, stopID: stopID}], manager.FirstStaticAgencyID())
+	return dedupeFeedAlerts(manager.mergedRealtime().alerts.byTripStop[tripStopKey{tripID: tripID, stopID: stopID}])
 }
 
-// dedupeFeedAlerts returns src with each combined situation ID kept once, in
+// alertIdentity keys the alerts that are sure to share a published situation ID.
+// agencyID is "" when neither the alert nor its feed names an agency: such an
+// alert takes the first static agency, which the request resolves, not the
+// manager.
+type alertIdentity struct {
+	agencyID, situationID string
+}
+
+func newAlertIdentity(alert FeedAlert) alertIdentity {
+	agencyID := AgencyIDForAlert(alert, "")
+	return alertIdentity{agencyID: agencyID, situationID: SituationID(alert.ID, agencyID)}
+}
+
+// dedupeFeedAlerts returns src with each alert identity kept once, in
 // first-seen order. An empty input yields nil so callers can treat "no alerts"
-// uniformly.
-func dedupeFeedAlerts(src []FeedAlert, firstStaticAgencyID string) []FeedAlert {
+// uniformly. An alert with no agency can still turn out to share its situation
+// ID with one that names the first static agency; the caller drops that copy
+// when it builds the IDs.
+func dedupeFeedAlerts(src []FeedAlert) []FeedAlert {
 	if len(src) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(src))
+	seen := make(map[alertIdentity]struct{}, len(src))
 	out := make([]FeedAlert, 0, len(src))
 	for _, a := range src {
-		situationID := SituationID(a.ID, AgencyIDForAlert(a, firstStaticAgencyID))
-		if _, ok := seen[situationID]; !ok {
-			seen[situationID] = struct{}{}
+		identity := newAlertIdentity(a)
+		if _, ok := seen[identity]; !ok {
+			seen[identity] = struct{}{}
 			out = append(out, a)
 		}
 	}

@@ -794,7 +794,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 		},
 	}
 
-	situations := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", alerts))
+	situations := api.BuildSituationReferences(context.Background(), resolvedAgencyFallback(""), feedAlertsForTest("", alerts))
 	require.Len(t, situations, 6)
 
 	// First alert: IDs are prefixed with agency

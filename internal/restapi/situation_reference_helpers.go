@@ -19,7 +19,6 @@ type situationEntityIDs struct {
 
 type situationAgencyLookup struct {
 	known                map[string]struct{}
-	firstStaticAgencyID  string
 	routes, stops, trips map[string]string
 }
 
@@ -53,7 +52,7 @@ func appendSituationCandidates(ids []string, id string) []string {
 
 // loadSituationAgencies keeps independent lookup failures local: missing maps
 // fall back during qualification rather than preventing situation construction.
-func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert) situationAgencyLookup {
+func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert, fallback *situationAgencyFallback) situationAgencyLookup {
 	agencies := situationAgencyLookup{
 		known: make(map[string]struct{}), routes: make(map[string]string),
 		stops: make(map[string]string), trips: make(map[string]string),
@@ -62,8 +61,7 @@ func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internal
 		return agencies
 	}
 	ids := collectSituationEntityIDs(alerts)
-	agencies.firstStaticAgencyID = api.GtfsManager.FirstStaticAgencyID()
-	api.loadSituationKnownAgencies(ctx, agencies.known)
+	api.loadSituationKnownAgencies(ctx, agencies.known, fallback)
 	api.loadSituationRouteAgencies(ctx, ids.routes, agencies.routes, "routes")
 	api.loadSituationStopAgencies(ctx, ids.stops, agencies.stops)
 	api.loadSituationTripAgencies(ctx, ids.trips, agencies)
@@ -71,13 +69,15 @@ func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internal
 }
 
 // loadSituationKnownAgencies identifies prefixes that qualification may retain
-// even when the referenced entity is absent from the static feed.
-func (api *RestAPI) loadSituationKnownAgencies(ctx context.Context, agencies map[string]struct{}) {
+// even when the referenced entity is absent from the static feed. The same list
+// resolves the fallback agency, so an entity that needs it costs no second read.
+func (api *RestAPI) loadSituationKnownAgencies(ctx context.Context, agencies map[string]struct{}, fallback *situationAgencyFallback) {
 	ids, err := api.GtfsManager.GtfsDB.Queries.ListAgencyIds(ctx)
 	if err != nil {
 		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch agencies for situation reference", err)
 		return
 	}
+	fallback.seed(ids)
 	for _, id := range ids {
 		agencies[id] = struct{}{}
 	}
@@ -161,14 +161,14 @@ func situationConsequences(alert gtfs.Alert) []models.SituationConsequence {
 // default ("noImpact"), whatever the alert's effect.
 const situationSeverityNoImpact = "noImpact"
 
-// buildSituationReference constructs one situation without reordering selectors
-// or consulting the database again.
-func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAgencyLookup) models.Situation {
+// buildSituationReference constructs one situation without reordering selectors.
+// It calls firstStaticAgencyID only for an entity that nothing else qualifies.
+func buildSituationReference(alert internalgtfs.FeedAlert, agencies situationAgencyLookup, firstStaticAgencyID func() string) models.Situation {
 	situation := models.Situation{
 		ID:                 alert.ID,
 		CreationTime:       models.NewModelTime(time.Time{}),
 		ActiveWindows:      situationActiveWindows(alert.Alert),
-		AllAffects:         situationAffectedEntities(alert, agencies),
+		AllAffects:         situationAffectedEntities(alert, agencies, firstStaticAgencyID),
 		ConsequenceMessage: "",
 		Consequences:       situationConsequences(alert.Alert),
 		PublicationWindows: []any{},
@@ -210,12 +210,14 @@ func situationActiveWindows(alert gtfs.Alert) []models.ActiveWindow {
 
 // situationAffectedEntities preserves repeated selectors and their order while
 // qualifying IDs from database ownership before applying fallback agencies.
-func situationAffectedEntities(alert internalgtfs.FeedAlert, agencies situationAgencyLookup) []models.AffectedEntity {
+func situationAffectedEntities(alert internalgtfs.FeedAlert, agencies situationAgencyLookup, firstStaticAgencyID func() string) []models.AffectedEntity {
 	entities := make([]models.AffectedEntity, 0, len(alert.InformedEntities))
 	for _, entity := range alert.InformedEntities {
 		rawRouteID, rawStopID, rawTripID := extractRawEntityIDs(entity)
 
-		fallbackAgency := entityFallbackAgency(alert, entity, agencies.firstStaticAgencyID)
+		fallbackAgency := func() string {
+			return entityFallbackAgency(alert, entity, firstStaticAgencyID)
+		}
 
 		routeID := qualifyEntityID(rawRouteID, fallbackAgency, agencies.routes, agencies.known)
 		stopID := qualifyEntityID(rawStopID, fallbackAgency, agencies.stops, agencies.known)
