@@ -1281,12 +1281,11 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 	}
 	if len(indexIDs) > 0 {
 		indexedBlocks, err := queries.GetBlocksForBlockTripIndexIDs(ctx, gtfsdb.GetBlocksForBlockTripIndexIDsParams{
-			FromTime:         nulls.Int64(windowStart),
-			ToTime:           nulls.Int64(windowEnd),
-			RouteID:          routeID,
-			IndexIds:         indexIDs,
-			ActiveServiceIds: day.serviceIDs,
-			RouteServiceIds:  day.serviceIDs,
+			FromTime:   nulls.Int64(windowStart),
+			ToTime:     nulls.Int64(windowEnd),
+			RouteID:    routeID,
+			IndexIds:   indexIDs,
+			ServiceIds: day.serviceIDs,
 		})
 		if err != nil {
 			return nil, nil, err

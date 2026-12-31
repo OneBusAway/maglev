@@ -1769,6 +1769,48 @@ func TestTripsForRouteHandler_InterlinedBlock(t *testing.T) {
 	assert.Equal(t, 11*time.Hour+50*time.Minute, entry.Schedule.StopTimes[1].ArrivalTime.Duration)
 }
 
+// A block is listed for a route only while one of its trips on that route is
+// inside the 30 minute late and 10 minute early window, as in Java, even when
+// its trip on another route is running.
+func TestTripsForRouteHandler_InterlinedBlockNeedsRouteTripInWindow(t *testing.T) {
+	tests := []struct {
+		name       string
+		start, end string
+		wantListed bool
+	}{
+		{"ended 30 minutes ago", "11:00:00", "11:30:00", true},
+		{"ended 31 minutes ago", "11:00:00", "11:29:00", false},
+		{"ended hours ago", "06:00:00", "06:30:00", false},
+		{"starts in 10 minutes", "12:10:00", "12:30:00", true},
+		{"starts in 11 minutes", "12:11:00", "12:30:00", false},
+		{"starts in hours", "17:00:00", "17:30:00", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := interlineFiles()
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"tfr-trip-a," + tt.start + "," + tt.start + "," + tripsForRouteStop1ID + ",1\n" +
+				"tfr-trip-a," + tt.end + "," + tt.end + "," + tripsForRouteStop2ID + ",2\n" +
+				"tfr-trip-b,11:55:00,11:55:00," + tripsForRouteStop1ID + ",1\n" +
+				"tfr-trip-b,12:05:00,12:05:00," + tripsForRouteStop2ID + ",2\n"
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tripsForRouteTestClock),
+				"trips-for-route-interline-window.zip", files)
+
+			_, model := callAPIHandler[TripsForRouteResponse](t, api, fmt.Sprintf(
+				"/api/where/trips-for-route/%s.json?key=TEST&includeStatus=true",
+				utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteRouteID)))
+
+			require.Equal(t, http.StatusOK, model.Code)
+			if !tt.wantListed {
+				assert.Empty(t, model.Data.List)
+				return
+			}
+			require.Len(t, model.Data.List, 1)
+			assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-a"), model.Data.List[0].TripId)
+		})
+	}
+}
+
 // TestTripsForRouteHandler_SharedIndexDoesNotLeakUnrelatedBlocks verifies
 // that selecting an index through the requested route does not select other
 // blocks merely because their trips share that index and overlap the window.
@@ -3042,9 +3084,9 @@ func interlinedEntryAfterMidnightFiles() map[string]string {
 			tripsForRouteRouteID + ",tfr-svc-yest,tfr-late-route,Route,0,tfr-late-iblock\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			"tfr-late-otr,24:10:00,24:10:00," + tripsForRouteStop1ID + ",1\n" +
-			"tfr-late-otr,24:45:00,24:45:00," + tripsForRouteStop2ID + ",2\n" +
-			"tfr-late-route,25:00:00,25:00:00," + tripsForRouteStop2ID + ",1\n" +
-			"tfr-late-route,25:30:00,25:30:00," + tripsForRouteStop1ID + ",2\n",
+			"tfr-late-otr,24:35:00,24:35:00," + tripsForRouteStop2ID + ",2\n" +
+			"tfr-late-route,24:40:00,24:40:00," + tripsForRouteStop2ID + ",1\n" +
+			"tfr-late-route,25:10:00,25:10:00," + tripsForRouteStop1ID + ",2\n",
 	}
 }
 
