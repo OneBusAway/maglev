@@ -478,6 +478,16 @@ func tripSpanCovers(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, offset time.Dura
 	return false
 }
 
+// frequencyWindowsOverlapRange reports whether any of the trip's frequency
+// windows, each plus one run as in tripSpanCovers, overlaps [start, end]. A
+// trip with no windows runs at its own stop times, so it is always true.
+func frequencyWindowsOverlapRange(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, start, end time.Duration) bool {
+	runDuration := trip.MaxDepartureTime.Int64 - trip.MinArrivalTime.Int64
+	return len(freqs) == 0 || slices.ContainsFunc(freqs, func(freq gtfsdb.Frequency) bool {
+		return freq.StartTime <= end.Nanoseconds() && freq.EndTime+runDuration >= start.Nanoseconds()
+	})
+}
+
 // tripScheduledSpan returns the offsets (since the service-day start) of the
 // first and last moment of the trip's scheduled span, as tripSpanCovers
 // defines it; across a frequency trip's windows it runs from the first

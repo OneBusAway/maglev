@@ -351,11 +351,20 @@ func (api *RestAPI) undatedRunServiceDate(ctx context.Context, trip gtfsdb.Trip,
 }
 
 // runInServiceAt reports whether trip's run on serviceDate is in service at
-// at, by runningServiceDateForTrip's test: its service runs that day and its
-// scheduled window overlaps at, allowing it to run late or early.
+// at: its service runs that day and its scheduled window overlaps at, allowing
+// it to run late or early. That is runningServiceDateForTrip's test, except that
+// a frequency trip must also be within one of its windows, since its template
+// stop times need not be real times of day.
 func (api *RestAPI) runInServiceAt(ctx context.Context, trip gtfsdb.Trip, serviceDate servicedate.Date, at time.Time, loc *time.Location) (bool, error) {
 	sinceDayStart := at.Sub(serviceDate.Start(loc))
 	if !tripWindowOverlapsRange(trip, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
+		return false, nil
+	}
+	freqs, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, trip.ID)
+	if err != nil {
+		return false, err
+	}
+	if !frequencyWindowsOverlapRange(trip, freqs, sinceDayStart-runningLate, sinceDayStart+runningEarly) {
 		return false, nil
 	}
 	return api.serviceActiveOn(ctx, trip.ServiceID, serviceDate)

@@ -452,6 +452,14 @@ func TestUndatedUpdate_NearestRun(t *testing.T) {
 			want:       runDay,
 		},
 		{
+			name:       "a frequency trip's template stop times alone don't put it in service",
+			stops:      []string{"00:00:00", freqStopAID, "00:10:00", freqStopBID},
+			frequency:  "08:00:00,23:00:00,600,0",
+			producedAt: func(loc *time.Location) *time.Time { return at(runDay.AddDays(1), loc, 5*time.Minute) },
+			update:     feedUpdate{stopID: freqStopBID, stopSequence: 2, delay: 15 * time.Minute},
+			want:       runDay,
+		},
+		{
 			name:       "a run in service, 20 min late, is kept over the nearer next run",
 			stops:      []string{"00:30:00", freqStopAID, "23:55:00", freqStopBID},
 			producedAt: func(loc *time.Location) *time.Time { return at(runDay.AddDays(1), loc, 15*time.Minute) },
