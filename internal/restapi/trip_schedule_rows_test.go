@@ -35,14 +35,14 @@ func TestTripScheduleRowsFor(t *testing.T) {
 	shapeRows, err := api.GtfsManager.GtfsDB.Queries.GetShapePointsByTripID(t.Context(), benchTripManyStops)
 	require.NoError(t, err)
 	require.NotEmpty(t, shapeRows)
-	loaded := &tripScheduleRows{tripID: benchTripManyStops, stopTimes: stopTimes, shapeRows: shapeRows}
-	empty := &tripScheduleRows{tripID: benchTripManyStops}
+	loaded := tripScheduleRows{tripID: benchTripManyStops, stopTimes: stopTimes, stopTimesLoaded: true, shapeRows: shapeRows, shapeRowsLoaded: true}
+	empty := tripScheduleRows{tripID: benchTripManyStops, stopTimesLoaded: true, shapeRowsLoaded: true}
 	counter := swapInQueryCounter(t, api)
 
 	tests := []struct {
 		name    string
 		extras  *tripStatusExtras
-		want    *tripScheduleRows
+		want    tripScheduleRows
 		queries int64
 	}{
 		{name: "reuses the status's rows", extras: statusExtrasFor(t, api, benchTripManyStops), want: loaded, queries: 0},
@@ -65,33 +65,65 @@ func TestTripScheduleRowsFor(t *testing.T) {
 	}
 }
 
-func TestBuildTripStatus_FailedQueryLeavesNoScheduleRows(t *testing.T) {
-	for _, query := range []string{"GetStopTimesForTrip", "GetShapePointsByTripID"} {
-		t.Run(query, func(t *testing.T) {
+// TestTripScheduleRowsFor_RetriesOnlyTheFailedRead fails one of the status's two
+// reads, then checks that the schedule keeps the rows of the other. The shape is
+// optional: when it fails again, the schedule still has its stop times.
+func TestTripScheduleRowsFor_RetriesOnlyTheFailedRead(t *testing.T) {
+	const stopTimesQuery, shapeQuery = "GetStopTimesForTrip", "GetShapePointsByTripID"
+	tests := []struct {
+		name          string
+		failed        string
+		keepsFailing  bool
+		wantReads     map[string]int
+		wantShapeRows bool
+	}{
+		{name: "shape read recovers", failed: shapeQuery, wantReads: map[string]int{shapeQuery: 1}, wantShapeRows: true},
+		{name: "shape read fails again", failed: shapeQuery, keepsFailing: true, wantReads: map[string]int{shapeQuery: 1}},
+		{name: "stop time read recovers", failed: stopTimesQuery, wantReads: map[string]int{stopTimesQuery: 1}, wantShapeRows: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			api := createTestApiWithClock(t, clock.NewMockClock(arrivalsTestClock))
-			original := api.GtfsManager.GtfsDB.Queries
-			t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = original })
-			api.GtfsManager.GtfsDB.Queries = gtfsdb.New(&namedQueryFailureDB{
-				DBTX:  api.GtfsManager.GtfsDB.DB,
-				query: query,
-			})
-
+			db := swapInNamedQueryFailureDB(t, api, tt.failed)
 			extras := statusExtrasFor(t, api, benchTripManyStops)
+			if !tt.keepsFailing {
+				db.query = ""
+			}
+			clear(db.reads)
 
-			assert.Nil(t, extras.scheduleRows)
+			rows, err := api.tripScheduleRowsFor(t.Context(), benchTripManyStops, extras)
+
+			require.NoError(t, err)
+			assert.NotEmpty(t, rows.stopTimes)
+			assert.Equal(t, tt.wantShapeRows, len(rows.shapeRows) > 0)
+			assert.Equal(t, tt.wantReads, db.reads)
 		})
 	}
 }
 
-// namedQueryFailureDB fails the sqlc :many query with the given name.
+func swapInNamedQueryFailureDB(t *testing.T, api *RestAPI, query string) *namedQueryFailureDB {
+	t.Helper()
+	original := api.GtfsManager.GtfsDB.Queries
+	t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = original })
+	db := &namedQueryFailureDB{DBTX: api.GtfsManager.GtfsDB.DB, query: query, reads: make(map[string]int)}
+	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(db)
+	return db
+}
+
+// namedQueryFailureDB counts the sqlc :many queries by name and fails the one
+// called query.
 type namedQueryFailureDB struct {
 	gtfsdb.DBTX
 	query string
+	reads map[string]int
 }
 
 func (db *namedQueryFailureDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(query, "-- name: "+db.query+" :many") {
-		return nil, errors.New("forced query failure")
+	if fields := strings.Fields(query); len(fields) > 3 && fields[1] == "name:" && fields[3] == ":many" {
+		db.reads[fields[2]]++
+		if fields[2] == db.query {
+			return nil, errors.New("forced query failure")
+		}
 	}
 	return db.DBTX.QueryContext(ctx, query, args...)
 }
@@ -101,7 +133,8 @@ func TestBuildTripStatus_KeepsEmptyScheduleRows(t *testing.T) {
 
 	extras := statusExtrasFor(t, api, "trip-without-stop-times")
 
-	require.NotNil(t, extras.scheduleRows)
+	assert.True(t, extras.scheduleRows.stopTimesLoaded)
+	assert.True(t, extras.scheduleRows.shapeRowsLoaded)
 	assert.Empty(t, extras.scheduleRows.stopTimes)
 	assert.Empty(t, extras.scheduleRows.shapeRows)
 }
