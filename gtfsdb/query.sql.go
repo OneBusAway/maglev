@@ -2872,6 +2872,19 @@ func (q *Queries) GetLatestDepartureForStops(ctx context.Context, stopIds []stri
 	return latest_departure_nanos, err
 }
 
+const getLatestStopTimeDeparture = `-- name: GetLatestStopTimeDeparture :one
+SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM stop_times
+`
+
+// Used when the per-trip departure bounds cannot be read during a refresh.
+func (q *Queries) GetLatestStopTimeDeparture(ctx context.Context) (int64, error) {
+	row := q.queryRow(ctx, q.getLatestStopTimeDepartureStmt, getLatestStopTimeDeparture)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
 const getLatestTripDeparture = `-- name: GetLatestTripDeparture :one
 SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
 FROM trips
