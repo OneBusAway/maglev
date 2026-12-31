@@ -460,11 +460,12 @@ func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
 		if trans.Translation == "" {
 			continue
 		}
+		normalizedLang := utils.NormalizeLang(trans.Language)
 		if trans.FieldValue.Valid {
 			key := TranslationValKey{
 				TableName:  trans.TableName,
-				FieldValue: trans.FieldValue.String,
-				Language:   trans.Language,
+				FieldValue: nulls.StringOrEmpty(trans.FieldValue),
+				Language:   normalizedLang,
 			}
 			if newCache.ValueCache[key] == nil {
 				newCache.ValueCache[key] = make(map[string]string)
@@ -473,16 +474,16 @@ func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
 		} else if trans.RecordID.Valid {
 			key := TranslationIDKey{
 				TableName: trans.TableName,
-				RecordID:  trans.RecordID.String,
-				SubID:     trans.RecordSubID.String,
-				Language:  trans.Language,
+				RecordID:  nulls.StringOrEmpty(trans.RecordID),
+				SubID:     nulls.StringOrEmpty(trans.RecordSubID),
+				Language:  normalizedLang,
 			}
 			if newCache.IDCache[key] == nil {
 				newCache.IDCache[key] = make(map[string]string)
 			}
 			newCache.IDCache[key][trans.FieldName] = trans.Translation
 		}
-		newCache.Languages[trans.Language] = struct{}{}
+		newCache.Languages[normalizedLang] = struct{}{}
 	}
 	manager.translationsCache.Store(newCache)
 }

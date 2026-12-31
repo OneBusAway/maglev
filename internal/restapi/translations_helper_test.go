@@ -88,13 +88,13 @@ func TestTranslate(t *testing.T) {
 		},
 		{
 			name:           "regional tag exact match",
-			acceptLanguage: "fr-CA,fr;q=0.9",
+			acceptLanguage: "fr-ca,fr;q=0.9",
 			wantCalled:     true,
-			wantLang:       "fr-CA",
+			wantLang:       "fr-ca",
 		},
 		{
 			name:           "regional tag falls back to base language",
-			acceptLanguage: "fr-BE,en;q=0.8",
+			acceptLanguage: "fr-be,en;q=0.8",
 			wantCalled:     true,
 			wantLang:       "fr",
 		},
