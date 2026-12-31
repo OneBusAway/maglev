@@ -81,8 +81,7 @@ func (manager *Manager) updateStaticGTFS(workerCtx context.Context) { // nolint
 
 				_, err := manager.ReloadStatic(ctx)
 				if err != nil {
-					logging.LogError(logger, "Error updating GTFS data", err,
-						slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
+					logging.LogError(logger, "Error updating GTFS data", err)
 				}
 			}()
 		case <-manager.shutdownChan:
@@ -298,7 +297,8 @@ func (manager *Manager) storeConfiguredFeed(ctx context.Context, logger *slog.Lo
 
 	changed, err := manager.GtfsDB.StoreGtfsData(ctx, newData)
 	if err != nil {
-		logging.LogError(logger, "Error importing GTFS data", err)
+		logging.LogError(logger, "Error importing GTFS data", err,
+			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 		return false, err
 	}
 	return changed, nil
