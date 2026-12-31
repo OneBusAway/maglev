@@ -10,7 +10,7 @@ cleanup() { rm -f "$TMP"; }
 trap cleanup EXIT
 
 echo "Fetching upstream OpenAPI spec from sdk-config..."
-curl -sSfL "$UPSTREAM_URL" -o "$TMP"
+curl -sSfL --retry 5 "$UPSTREAM_URL" -o "$TMP"
 
 printf '# Source: https://github.com/OneBusAway/sdk-config/blob/main/stainless/openapi.yml\n# Fetched: %s\n' "$(date +%Y-%m-%d)" > "$DEST"
 cat "$TMP" >> "$DEST"
