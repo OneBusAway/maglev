@@ -10,6 +10,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -796,8 +797,9 @@ type blockTripRef struct {
 }
 
 // blockTripIDsForServiceDate returns the IDs of trips that share targetTripID's
-// block and are active on serviceDate. Falls back to [targetTripID] when the
-// trip has no block or block lookup fails.
+// block and are active on serviceDate. For a blockless trip, it looks up the
+// block named after its own ID. Falls back to [targetTripID] when block lookup fails
+// or no other trips share the block.
 func (api *RestAPI) blockTripIDsForServiceDate(
 	ctx context.Context,
 	targetTripID string,
@@ -833,14 +835,11 @@ func (api *RestAPI) blockTripsForServiceDate(
 		return []blockTripRef{{id: targetTripID}}
 	}
 	fallback := []blockTripRef{{id: targetTripID, shapeID: nulls.StringOrEmpty(trip.ShapeID)}}
-	blockIDStr := nulls.StringOrEmpty(trip.BlockID)
-	if blockIDStr == "" {
-		return fallback
-	}
-	blockTrips, err := q.GetTripsByBlockID(ctx, trip.BlockID)
+	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
+	blockTrips, err := q.GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTripsByBlockID failed, degrading to single-trip mode",
-			slog.String("trip_id", targetTripID), slog.String("block_id", blockIDStr))
+			slog.String("trip_id", targetTripID), slog.String("block_id", effectiveBlockID.String))
 		return fallback
 	}
 	if len(blockTrips) == 0 {
@@ -1033,22 +1032,7 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 // coordinates cannot be resolved (unknown stop_id in stopByID); at that
 // point we can't do any better than the pre-fix behaviour.
 func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
-	distances := make([]float64, len(stopIDs))
-	if len(stopIDs) == 0 {
-		return distances, 0
-	}
-	var cumulative float64
-	prev, prevOK := stopByID[stopIDs[0]]
-	distances[0] = 0
-	for i := 1; i < len(stopIDs); i++ {
-		curr, currOK := stopByID[stopIDs[i]]
-		if prevOK && currOK {
-			cumulative += utils.Distance(prev.Lat, prev.Lon, curr.Lat, curr.Lon)
-		}
-		distances[i] = cumulative
-		prev, prevOK = curr, currOK
-	}
-	return distances, cumulative
+	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopIDs, stopByID))
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is
