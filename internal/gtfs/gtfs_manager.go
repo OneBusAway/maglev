@@ -245,9 +245,6 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		config.Clock = clock.RealClock{}
 	}
 
-	var translations atomic.Pointer[TranslationCache]
-	translations.Store(newTranslationCache())
-
 	manager := &Manager{
 		GtfsDB:               gtfsDB,
 		config:               config,
@@ -266,8 +263,8 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedTripAgency:       make(map[string]map[string]string),
 		feedTripDataTime:     make(map[string]time.Time),
 		Metrics:              config.Metrics,
-		translationsCache:    translations,
 	}
+	manager.translationsCache.Store(newTranslationCache())
 
 	var attemptsMade int
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
