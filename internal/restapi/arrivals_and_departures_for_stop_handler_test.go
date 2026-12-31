@@ -1917,7 +1917,7 @@ func TestPluralArrivals_StalePropagatedDelayReset(t *testing.T) {
 }
 
 // findRABAStopWithNeighbour returns a RABA stop that has at least one other
-// stop within getNearbyStopIDs's 100m radius. Skips the test if none exist
+// stop with routes within getNearbyStopIDs's 100m radius. Skips the test if none exist
 // in the test fixture (RABA stops can be sparser than that).
 func findRABAStopWithNeighbour(t *testing.T, api *RestAPI, ctx context.Context) gtfsdb.Stop {
 	t.Helper()
@@ -1928,9 +1928,11 @@ func findRABAStopWithNeighbour(t *testing.T, api *RestAPI, ctx context.Context) 
 	require.NoError(t, err)
 	require.NotEmpty(t, candidates, "precondition: RABA should have stops near Redding")
 	for _, c := range candidates {
-		nearby, _, _, err := getNearbyStopIDs(api, ctx, c.Lat, c.Lon, c.ID, "fallback")
+		_, nearby, _, err := getNearbyStopIDs(api, ctx, c.Lat, c.Lon, c.ID, "fallback")
 		require.NoError(t, err)
-		if len(nearby) > 0 {
+		routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, nearby)
+		require.NoError(t, err)
+		if len(routes) > 0 {
 			return c
 		}
 	}
@@ -1971,12 +1973,20 @@ func TestGetNearbyStopIDs_UsesResolvedAgency(t *testing.T) {
 
 	require.NotEmpty(t, result, "expected ≥1 nearby stop within 100m")
 	require.Equal(t, len(result), len(bareIDs))
+	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, bareIDs)
+	require.NoError(t, err)
+	hasRoutes := map[string]bool{}
+	for _, route := range routes {
+		hasRoutes[route.StopID] = true
+	}
+	require.NotEmpty(t, hasRoutes)
 	for i, combinedID := range result {
 		agencyID, codeID, err := utils.ExtractAgencyIDAndCodeID(combinedID)
 		require.NoError(t, err, "combined ID should be parseable: %s", combinedID)
 		assert.Equal(t, codeID, bareIDs[i])
-		if resolved, ok := stopAgencies[codeID]; ok {
-			assert.Equal(t, resolved, agencyID)
+		if hasRoutes[codeID] {
+			assert.NotEqual(t, "WrongFallbackAgency", agencyID)
+			assert.Equal(t, stopAgencies[codeID], agencyID)
 		} else {
 			assert.Equal(t, "WrongFallbackAgency", agencyID, "stop %s has no routes, so it keeps the fallback agency", codeID)
 		}
