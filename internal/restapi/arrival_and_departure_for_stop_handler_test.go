@@ -1803,7 +1803,7 @@ func TestDwellSlack_StopIDOnlyUpdatesUseUniqueSequence(t *testing.T) {
 				tripDelay = &delay
 			}
 			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
-				ID:              gtfs.TripID{ID: tripID},
+				ID:              runTripID(tripID, time.Time{}),
 				Delay:           tripDelay,
 				StopTimeUpdates: updates,
 			}})
@@ -1853,7 +1853,7 @@ func TestDwellSlack_StopIDOnlyPriorDelayBeatsTripDelay(t *testing.T) {
 	farDelay := time.Minute
 	nearDelay := 9 * time.Minute
 	api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
-		ID:    gtfs.TripID{ID: tripID},
+		ID:    runTripID(tripID, time.Time{}),
 		Delay: &tripDelay,
 		StopTimeUpdates: []gtfs.StopTimeUpdate{
 			{StopID: &far, Departure: &gtfs.StopTimeEvent{Delay: &farDelay}},
@@ -1934,7 +1934,7 @@ func TestDwellSlack_StopIDOnlyPriorTimeBeatsTripDelay(t *testing.T) {
 			}
 			tripDelay := 4 * time.Minute
 			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
-				ID:              gtfs.TripID{ID: tripID},
+				ID:              runTripID(tripID, predictionServiceDate),
 				Delay:           &tripDelay,
 				StopTimeUpdates: updates,
 			}})
@@ -1994,7 +1994,7 @@ func TestDwellSlack_TimeOnlyDelayUsesOffsetBaseOnDST(t *testing.T) {
 			late := servicedate.OffsetBase(serviceDate).Add(6*time.Hour + time.Minute + 9*time.Minute)
 			tripDelay := 4 * time.Minute
 			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
-				ID:    gtfs.TripID{ID: tripID},
+				ID:    runTripID(tripID, serviceDate),
 				Delay: &tripDelay,
 				StopTimeUpdates: []gtfs.StopTimeUpdate{
 					{StopID: &far, Departure: &gtfs.StopTimeEvent{Time: &late}},
@@ -2055,7 +2055,7 @@ func TestDwellSlack_TargetArrivalSkipsPriorScheduleRead(t *testing.T) {
 				priorEvent = &gtfs.StopTimeEvent{Time: &late}
 			}
 			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
-				ID: gtfs.TripID{ID: tripID},
+				ID: runTripID(tripID, predictionServiceDate),
 				StopTimeUpdates: []gtfs.StopTimeUpdate{
 					{StopID: &prior, StopSequence: &seq2, Departure: priorEvent},
 					{StopID: &targetStop, StopSequence: &seq4, Arrival: &gtfs.StopTimeEvent{Delay: &targetDelay}},
@@ -2890,7 +2890,7 @@ func TestGetPredictedTimes_SequenceMustAgreeWithStopID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
-			api.GtfsManager.MockAddTripUpdate(tripID, nil, tt.updates)
+			api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{ID: runTripID(tripID, time.Time{}), StopTimeUpdates: tt.updates})
 
 			arr, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, target.StopID, target.StopSequence, scheduledTimes{arrival: scheduled, departure: scheduled}, predictionClock{})
 			require.True(t, predicted)
@@ -3026,7 +3026,7 @@ func TestArrivalAndDepartureForStopHandler_OtherAgencyVehicleId_ReturnsNotFound(
 	// Install an attributed vehicle for agency "25" running the requested trip.
 	api.GtfsManager.MockSetAgencyVehicles("_test", "25", []gtfs.Vehicle{{
 		ID:   &gtfs.VehicleID{ID: vehicleCode},
-		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: rawTripID}},
+		Trip: &gtfs.Trip{ID: runTripID(rawTripID, serviceDate)},
 	}})
 
 	// 1. Positive control: same-agency prefix finds the attributed vehicle.
@@ -3150,13 +3150,14 @@ func TestArrivalAndDepartureForStopHandler_OccupancyStatusFromVehicle(t *testing
 		require.NoError(t, err)
 
 		occ := gtfsrt.VehiclePosition_OccupancyStatus(gtfsrt.VehiclePosition_STANDING_ROOM_ONLY)
+		serviceDate := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC)
 		api.GtfsManager.MockAddVehicleWithOptions("v_occ_test", trip.ID, trip.RouteID, internalgtfs.MockVehicleOptions{
 			OccupancyStatus: &occ,
+			Timestamp:       &serviceDate,
 		})
 
 		stopID := utils.FormCombinedID("25", "4062")
 		tripID := utils.FormCombinedID("25", trip.ID)
-		serviceDate := time.Date(2025, 6, 12, 12, 0, 0, 0, time.UTC)
 
 		endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
 			stopID, tripID, serviceDate.UnixMilli())

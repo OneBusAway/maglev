@@ -3172,6 +3172,7 @@ func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
 
 		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
 			OccupancyStatus: occ,
+			Timestamp:       &arrivalsTestClock,
 		})
 
 		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)
