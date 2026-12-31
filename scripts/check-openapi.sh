@@ -10,7 +10,12 @@ cleanup() { rm -f "$TMP"; }
 trap cleanup EXIT
 
 echo "Checking upstream OpenAPI spec for changes..."
-curl -sSfL --retry 5 "$UPSTREAM_URL" -o "$TMP"
+# Some curl versions exit 0 when Retry-After is longer than --retry-max-time, so
+# also check that the file has content.
+if ! curl --proto '=https' -sSfL --retry 5 --retry-max-time 60 "$UPSTREAM_URL" -o "$TMP" || [ ! -s "$TMP" ]; then
+    echo "ERROR: could not download the upstream openapi.yml" >&2
+    exit 1
+fi
 
 # Skip the 2-line header when comparing
 if tail -n +3 "$LOCAL" | cmp -s "$TMP" -; then
