@@ -322,43 +322,45 @@ func (adc *AdvancedDirectionCalculator) directionFromOrientations(orientations [
 	return adc.getAngleAsDirection(thetaMedian)
 }
 
-// shapePoints reads a shape's points from the database, through recentShapes
-// when the calculator has one. Cache hits return before singleflight, which
-// only merges concurrent reads of a shape that isn't cached.
-func (adc *AdvancedDirectionCalculator) shapePoints(ctx context.Context, shapeID string) ([]gtfsdb.GetShapePointsWithDistanceRow, error) {
+// shapePoints reads a shape's deduplicated points from the database, through
+// recentShapes when the calculator has one. Cache hits return before
+// singleflight, which only merges concurrent reads of a shape that isn't cached.
+func (adc *AdvancedDirectionCalculator) shapePoints(ctx context.Context, shapeID string) (cachedShape, error) {
 	if adc.recentShapes == nil {
-		return adc.queries.GetShapePointsWithDistance(ctx, shapeID)
+		points, err := adc.queries.GetShapePointsWithDistance(ctx, shapeID)
+		if err != nil {
+			return cachedShape{}, err
+		}
+		return dedupShapePointsWithDistance(points), nil
 	}
-	if points, ok := adc.recentShapes.get(shapeID); ok {
-		return points, nil
+	if shape, ok := adc.recentShapes.get(shapeID); ok {
+		return shape, nil
 	}
 	loaded, err, _ := adc.shapeLoads.Do(shapeID, func() (any, error) {
 		// A read that finished after the get above has already cached the shape.
-		if points, ok := adc.recentShapes.peek(shapeID); ok {
-			return points, nil
+		if shape, ok := adc.recentShapes.peek(shapeID); ok {
+			return shape, nil
 		}
 		points, err := adc.queries.GetShapePointsWithDistance(ctx, shapeID)
 		if err != nil {
 			return nil, err
 		}
-		adc.recentShapes.add(shapeID, points)
-		return points, nil
+		return adc.recentShapes.add(shapeID, points), nil
 	})
 	if err != nil {
-		return nil, err
+		return cachedShape{}, err
 	}
-	return loaded.([]gtfsdb.GetShapePointsWithDistanceRow), nil
+	return loaded.(cachedShape), nil
 }
 
 // calculateOrientationAtStop calculates the orientation at a stop using a window of shape points
 // If distTraveled is < 0, it uses stopLat/stopLon for geographic matching (when shape_dist_traveled is unavailable)
 func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.Context, shapeID string, distTraveled float64, stopLat, stopLon float64) (float64, error) {
-	shapePoints, err := adc.shapePoints(ctx, shapeID)
+	shape, err := adc.shapePoints(ctx, shapeID)
 	if err != nil {
 		return 0, err
 	}
-	rawPoints := shapePoints
-	shapePoints = withoutRepeatedPoints(shapePoints)
+	shapePoints := shape.points
 	if len(shapePoints) < 2 {
 		// Insufficient points is a data condition, not a transient error.
 		// Return ErrNoRows so the caller treats this the same as "no shape data".
@@ -436,7 +438,7 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 			}
 		case locatedByDistance && shapePoints[closestIdx].ShapeDistTraveled.Valid &&
 			distTraveled == shapePoints[closestIdx].ShapeDistTraveled.Float64 &&
-			repeatsInShape(rawPoints, shapePoints[closestIdx]):
+			shape.repeats(shapePoints[closestIdx]):
 			// The stop sits exactly at the distance of a point the shape repeats.
 			// Java's binary search finds the point and uses the segment that ends
 			// at it, so do the same rather than let the geometry pick the next
@@ -462,34 +464,6 @@ func (adc *AdvancedDirectionCalculator) calculateOrientationAtStop(ctx context.C
 	return math.Atan2(dy, dx), nil
 }
 
-// withoutRepeatedPoints drops each point that is at the same place as the point
-// before it, keeping the first one, as Java's ShapePointHelper does before it
-// works out stop directions. Otherwise a stop on a repeated point can get the
-// zero-length segment, and atan2(0, 0) = 0 reads as East. If the kept point has
-// no shape_dist_traveled, it takes the first one a dropped copy has, so the
-// shape can still be matched by distance. The input may be the shared cached
-// slice, so it is never changed; a new slice is built only when there is a
-// repeat.
-func withoutRepeatedPoints(points []gtfsdb.GetShapePointsWithDistanceRow) []gtfsdb.GetShapePointsWithDistanceRow {
-	for i := 1; i < len(points); i++ {
-		if !samePlace(points[i], points[i-1]) {
-			continue
-		}
-		kept := make([]gtfsdb.GetShapePointsWithDistanceRow, i, len(points)-1)
-		copy(kept, points[:i])
-		for _, point := range points[i:] {
-			last := &kept[len(kept)-1]
-			if !samePlace(point, *last) {
-				kept = append(kept, point)
-			} else if !last.ShapeDistTraveled.Valid {
-				last.ShapeDistTraveled = point.ShapeDistTraveled
-			}
-		}
-		return kept
-	}
-	return points
-}
-
 // turnsBackOnItself reports whether the shape reverses at mid, so the segment
 // into mid and the segment out of it lie on the same line in opposite
 // directions. The points on either side need not be the same place.
@@ -507,18 +481,6 @@ func turnsBackOnItself(before, mid, after gtfsdb.GetShapePointsWithDistanceRow) 
 	}
 	cross := inLat*outLon - inLon*outLat
 	return math.Abs(cross) <= 1e-6*math.Hypot(inLat, inLon)*math.Hypot(outLat, outLon)
-}
-
-// repeatsInShape reports whether point, which withoutRepeatedPoints kept, is
-// the first of a run of repeated points in points. It matches by sequence, not
-// by place, so a later visit to the same place does not count.
-func repeatsInShape(points []gtfsdb.GetShapePointsWithDistanceRow, point gtfsdb.GetShapePointsWithDistanceRow) bool {
-	for i := 0; i+1 < len(points); i++ {
-		if points[i].ShapePtSequence == point.ShapePtSequence {
-			return samePlace(points[i+1], points[i])
-		}
-	}
-	return false
 }
 
 func samePlace(a, b gtfsdb.GetShapePointsWithDistanceRow) bool {

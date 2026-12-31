@@ -50,7 +50,11 @@ func TestShapeCacheFallbackToDatabase(t *testing.T) {
 
 func TestRecentShapesEvictsLeastRecentlyUsedPoints(t *testing.T) {
 	points := func(n int) []gtfsdb.GetShapePointsWithDistanceRow {
-		return make([]gtfsdb.GetShapePointsWithDistanceRow, n)
+		rows := make([]gtfsdb.GetShapePointsWithDistanceRow, n)
+		for i := range rows {
+			rows[i] = gtfsdb.GetShapePointsWithDistanceRow{Lat: float64(i), Lon: float64(i), ShapePtSequence: int64(i)}
+		}
+		return rows
 	}
 	cache := newRecentShapes(5)
 	cache.add("A", points(2))
@@ -81,16 +85,23 @@ func TestRecentShapesEvictsLeastRecentlyUsedPoints(t *testing.T) {
 // again replaces it rather than keeping a second copy that a later eviction
 // would remove together with the live entry.
 func TestRecentShapesReplacesAShapeAddedTwice(t *testing.T) {
+	distinct := func(n int) []gtfsdb.GetShapePointsWithDistanceRow {
+		rows := make([]gtfsdb.GetShapePointsWithDistanceRow, n)
+		for i := range rows {
+			rows[i] = gtfsdb.GetShapePointsWithDistanceRow{Lat: float64(i), Lon: float64(i), ShapePtSequence: int64(i)}
+		}
+		return rows
+	}
 	cache := newRecentShapes(5)
-	cache.add("A", make([]gtfsdb.GetShapePointsWithDistanceRow, 2))
-	cache.add("A", make([]gtfsdb.GetShapePointsWithDistanceRow, 3))
+	cache.add("A", distinct(2))
+	cache.add("A", distinct(3))
 	assert.Equal(t, 1, cache.order.Len())
 	assert.Equal(t, 3, cache.totalPoints)
 
-	cache.add("B", make([]gtfsdb.GetShapePointsWithDistanceRow, 2))
-	points, ok := cache.get("A")
+	cache.add("B", distinct(2))
+	cached, ok := cache.get("A")
 	assert.True(t, ok)
-	assert.Len(t, points, 3)
+	assert.Len(t, cached.points, 3)
 	assert.Equal(t, 5, cache.totalPoints)
 }
 
@@ -98,10 +109,39 @@ func TestRecentShapesReplacesAShapeAddedTwice(t *testing.T) {
 // points, so the spare capacity of the query result is not kept in memory.
 func TestRecentShapesKeepsNoSpareCapacity(t *testing.T) {
 	cache := newRecentShapes(100)
-	cache.add("A", make([]gtfsdb.GetShapePointsWithDistanceRow, 3, 64))
-	points, ok := cache.get("A")
+	rows := make([]gtfsdb.GetShapePointsWithDistanceRow, 3, 64)
+	for i := range rows {
+		rows[i] = gtfsdb.GetShapePointsWithDistanceRow{Lat: float64(i), Lon: float64(i), ShapePtSequence: int64(i)}
+	}
+	cache.add("A", rows)
+	cached, ok := cache.get("A")
 	require.True(t, ok)
-	assert.Equal(t, 3, cap(points))
+	assert.Equal(t, 3, cap(cached.points))
+}
+
+// TestRecentShapesDeduplicatesOnce checks that consecutive repeated points are
+// dropped when stored in the cache, the kept point inherits the first valid
+// shape_dist_traveled without mutating the input slice, and repeatedSeqs tracks
+// only the sequences that started a run of repeats.
+func TestRecentShapesDeduplicatesOnce(t *testing.T) {
+	cache := newRecentShapes(100)
+	input := []gtfsdb.GetShapePointsWithDistanceRow{
+		{Lat: 0, Lon: 0, ShapePtSequence: 1},
+		{Lat: 0, Lon: 0, ShapePtSequence: 2, ShapeDistTraveled: sql.NullFloat64{Float64: 5, Valid: true}},
+		{Lat: 0, Lon: 1, ShapePtSequence: 3, ShapeDistTraveled: sql.NullFloat64{Float64: 100, Valid: true}},
+		{Lat: 0, Lon: 0, ShapePtSequence: 4, ShapeDistTraveled: sql.NullFloat64{Float64: 200, Valid: true}},
+	}
+	cache.add("A", input)
+
+	cached, ok := cache.get("A")
+	require.True(t, ok)
+	require.Len(t, cached.points, 3)
+	assert.Equal(t, 3, cache.totalPoints)
+	assert.Equal(t, sql.NullFloat64{Float64: 5, Valid: true}, cached.points[0].ShapeDistTraveled)
+	assert.False(t, input[0].ShapeDistTraveled.Valid)
+	assert.True(t, cached.repeats(cached.points[0]))
+	assert.False(t, cached.repeats(cached.points[1]))
+	assert.False(t, cached.repeats(cached.points[2]))
 }
 
 // shapeReadCountingDB counts reads of a shape's points, and fails them while
@@ -157,9 +197,9 @@ func TestShapePointsReadErrorIsNotCached(t *testing.T) {
 	require.Error(t, err)
 
 	db.fail.Store(false)
-	points, err := calculator.shapePoints(context.Background(), "SH1")
+	shape, err := calculator.shapePoints(context.Background(), "SH1")
 	require.NoError(t, err)
-	assert.Len(t, points, len(increasingDirectionShape))
+	assert.Len(t, shape.points, len(increasingDirectionShape))
 	assert.EqualValues(t, 2, db.reads.Load())
 
 	// The third lookup is a hit and doesn't read. The failed read isn't

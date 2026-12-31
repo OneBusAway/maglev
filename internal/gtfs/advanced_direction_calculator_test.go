@@ -761,10 +761,10 @@ func TestCalculateOrientationAtStop_DuplicateShapePoint(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
 
-	// The cached shape is shared, so it must not be changed.
+	// The shape is deduplicated once when cached.
 	cached, ok := calc.recentShapes.peek(shapeID)
 	require.True(t, ok)
-	assert.Len(t, cached, 4)
+	assert.Len(t, cached.points, 3)
 }
 
 // TestCalculateOrientationAtStop_ShapeEndsOnRepeatedPoint covers King County
@@ -1039,9 +1039,12 @@ func TestCalculateOrientationAtStop_RepeatedPointKeepsDistance(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "W", calc.getAngleAsDirection(orientation))
 
+	// The cached copy inherits the first valid distance, while the caller's
+	// input slice is never mutated.
 	cached, ok := calc.recentShapes.peek(shapeID)
 	require.True(t, ok)
-	assert.False(t, cached[0].ShapeDistTraveled.Valid, "the cached shape must not be changed")
+	assert.Equal(t, sql.NullFloat64{Float64: 0, Valid: true}, cached.points[0].ShapeDistTraveled)
+	assert.False(t, shape[0].ShapeDistTraveled.Valid, "the input slice must not be changed")
 }
 
 // TestCalculateOrientationAtStop_AllPointsTheSame verifies a shape whose points
