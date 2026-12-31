@@ -497,3 +497,28 @@ func TestUndatedUpdate_NearestRun(t *testing.T) {
 		})
 	}
 }
+
+// TestRealtimeReachesItsRun_WhenMidnightIsSkipped uses a date whose local
+// midnight doesn't exist: Santiago's clocks went from 00:00 to 01:00.
+func TestRealtimeReachesItsRun_WhenMidnightIsSkipped(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	skipped := servicedate.New(2025, 9, 7)
+	for _, startDate := range []*servicedate.Date{nil, &skipped} {
+		t.Run(fmt.Sprintf("start_date=%t", startDate != nil), func(t *testing.T) {
+			files := frequencyFixtureFiles()
+			files["agency.txt"] = strings.Replace(files["agency.txt"], ",UTC\n", ","+santiago.String()+"\n", 1)
+			addTrip(files, freqServiceID, "morning", "", "08:00:00", freqStopAID, "08:30:00", freqStopBID)
+			producedAt := at(skipped, santiago, 8*time.Hour)
+			update := feedUpdate{tripID: "morning", stopID: freqStopBID, stopSequence: 2, delay: 5 * time.Minute, startDate: startDate}
+			api := newRealtimeTestAPI(t, files, *producedAt, testFeed{producedAt: producedAt, updates: []feedUpdate{update}})
+
+			assertUpdateMatchesRun(t, api, update.tripID, skipped, santiago)
+			rows := pluralArrivals(t, api, update.tripID, freqStopBID, fmt.Sprintf("time=%d&minutesAfter=60", producedAt.UnixMilli()))
+			require.Len(t, rows, 1, "guard: the run is listed")
+			for _, row := range rows {
+				assertPredictedBy(t, row, update.delay)
+			}
+		})
+	}
+}

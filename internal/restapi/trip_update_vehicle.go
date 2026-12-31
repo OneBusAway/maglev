@@ -330,7 +330,7 @@ func (api *RestAPI) realtimeOnServiceDate(ctx context.Context, descriptor gtfs.T
 		warnIfRealDBError(err, "realtimeOnServiceDate: service date lookup failed", "trip_id", descriptor.ID.ID)
 		return false
 	}
-	return date == servicedate.Of(serviceDate)
+	return date == servicedate.FromInstant(serviceDate, serviceDate.Location())
 }
 
 // undatedRunServiceDate returns the service date of the run that undated
@@ -533,9 +533,15 @@ func namesVehicle(tripUpdate gtfs.Trip) bool {
 	return tripUpdate.Vehicle != nil && tripUpdate.Vehicle.ID != nil && tripUpdate.Vehicle.ID.ID != ""
 }
 
+// tripUpdateOnServiceDate reports whether a trip update's start_date, if it has
+// one, is serviceDate's. serviceDate is local midnight, which reads as the day
+// before where the clocks skip midnight, so both dates go through FromInstant.
 func tripUpdateOnServiceDate(tripUpdate gtfs.Trip, serviceDate time.Time) bool {
-	const yyyymmdd = "20060102"
-	return !tripUpdate.ID.HasStartDate || tripUpdate.ID.StartDate.Format(yyyymmdd) == serviceDate.Format(yyyymmdd)
+	if !tripUpdate.ID.HasStartDate {
+		return true
+	}
+	startDate := tripUpdate.ID.StartDate
+	return servicedate.FromInstant(startDate, startDate.Location()) == servicedate.FromInstant(serviceDate, serviceDate.Location())
 }
 
 // blockRunsNear reports whether the trip's block is scheduled to run within
