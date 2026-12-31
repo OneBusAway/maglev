@@ -21,9 +21,9 @@ TMP_PATH="$ZIP_PATH.part"
 trap 'rm -f "$TMP_PATH"' EXIT
 echo "Downloading TriMet GTFS to $ZIP_PATH ..."
 if command -v curl &>/dev/null; then
-  curl -sSfL -o "$TMP_PATH" "$URL"
+  curl --proto '=https' -sSfL -o "$TMP_PATH" "$URL"
 elif command -v wget &>/dev/null; then
-  wget -q -O "$TMP_PATH" "$URL"
+  wget -q --max-redirect=0 -O "$TMP_PATH" "$URL"
 else
   echo "Error: need curl or wget"
   exit 1

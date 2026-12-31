@@ -59,7 +59,11 @@ func TestDownloadPerfDataKeepsOnlyCompleteDownloads(t *testing.T) {
 			source, err := os.ReadFile("download-perf-data.sh")
 			require.NoError(t, err)
 			require.Contains(t, string(source), feedURL)
-			script := strings.ReplaceAll(string(source), feedURL, server.URL+"/gtfs.zip")
+			// The test server uses plain HTTP.
+			script := strings.NewReplacer(
+				feedURL, server.URL+"/gtfs.zip",
+				"--proto '=https'", "--proto '=http'",
+			).Replace(string(source))
 			require.NoError(t, os.Mkdir(filepath.Join(root, "scripts"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "scripts", "download.sh"), []byte(script), 0o755))
 			run := func() (string, error) {
