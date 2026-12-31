@@ -121,6 +121,11 @@ type Manager struct {
 	// Tracks the last stored vehicle-positions payload per feed, so vehicles
 	// age out on their own clock while sibling sub-feeds keep succeeding.
 	feedVehicleLastSuccess map[string]time.Time
+
+	// Locks the translationsCache when it's being updated
+	translationsMutex sync.Mutex
+
+	translationsCache atomic.Pointer[TranslationCache]
 }
 
 // clearFeedData removes stale data for a specific feed when the staleness threshold is crossed
@@ -240,6 +245,9 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		config.Clock = clock.RealClock{}
 	}
 
+	var translations atomic.Pointer[TranslationCache]
+	translations.Store(newTranslationCache())
+
 	manager := &Manager{
 		GtfsDB:               gtfsDB,
 		config:               config,
@@ -258,6 +266,7 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedTripAgency:       make(map[string]map[string]string),
 		feedTripDataTime:     make(map[string]time.Time),
 		Metrics:              config.Metrics,
+		translationsCache:    translations,
 	}
 
 	var attemptsMade int
@@ -399,6 +408,86 @@ func (manager *Manager) Shutdown(ctx context.Context) error {
 		}
 	})
 	return manager.shutdownErr
+}
+
+type TranslationIDKey struct {
+	TableName string
+	RecordID  string
+	SubID     string
+	Language  string
+}
+
+type TranslationValKey struct {
+	TableName  string
+	FieldValue string
+	Language   string
+}
+
+// TranslationCache holds separate caches for translations with
+// RecordID/SubID and FieldValue since they are mutually exclusive
+// to make searching easier. And Languages holds all the
+// available languages in the current cache.
+type TranslationCache struct {
+	IDCache    map[TranslationIDKey]map[string]string
+	ValueCache map[TranslationValKey]map[string]string
+	Languages  map[string]struct{}
+}
+
+func newTranslationCache() *TranslationCache {
+	return &TranslationCache{
+		IDCache:    make(map[TranslationIDKey]map[string]string),
+		ValueCache: make(map[TranslationValKey]map[string]string),
+		Languages:  make(map[string]struct{}),
+	}
+}
+
+// GetTranslations returns a TranslationCache that should never
+// be mutated. It's a read only cache
+func (manager *Manager) GetTranslations() *TranslationCache {
+	return manager.translationsCache.Load()
+}
+
+func (manager *Manager) clearTranslations() {
+	manager.translationsMutex.Lock()
+	defer manager.translationsMutex.Unlock()
+	manager.translationsCache.Store(newTranslationCache())
+}
+
+func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
+	manager.translationsMutex.Lock()
+	defer manager.translationsMutex.Unlock()
+
+	newCache := newTranslationCache()
+
+	for _, trans := range translations {
+		if trans.Translation == "" {
+			continue
+		}
+		if trans.FieldValue.Valid {
+			key := TranslationValKey{
+				TableName:  trans.TableName,
+				FieldValue: trans.FieldValue.String,
+				Language:   trans.Language,
+			}
+			if newCache.ValueCache[key] == nil {
+				newCache.ValueCache[key] = make(map[string]string)
+			}
+			newCache.ValueCache[key][trans.FieldName] = trans.Translation
+		} else if trans.RecordID.Valid {
+			key := TranslationIDKey{
+				TableName: trans.TableName,
+				RecordID:  trans.RecordID.String,
+				SubID:     trans.RecordSubID.String,
+				Language:  trans.Language,
+			}
+			if newCache.IDCache[key] == nil {
+				newCache.IDCache[key] = make(map[string]string)
+			}
+			newCache.IDCache[key][trans.FieldName] = trans.Translation
+		}
+		newCache.Languages[trans.Language] = struct{}{}
+	}
+	manager.translationsCache.Store(newCache)
 }
 
 // GetAgencies returns all agencies from the database.
