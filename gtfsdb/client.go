@@ -181,38 +181,61 @@ func (c *Client) backfillEmptyStopCodes(ctx context.Context) error {
 
 // backfillStopDirections translates stop directions that older imports stored
 // as written in stops.txt, such as "North" or "270", to compass values. A value
-// that doesn't translate becomes NULL, which the API serves as unknown. It
-// rewrites each distinct value once, so a database with none left does no
-// updates.
+// that doesn't translate becomes NULL, which the API serves as unknown. A
+// database with none left does no updates.
 func (c *Client) backfillStopDirections(ctx context.Context) error {
 	return c.withTransaction(ctx, nil, "backfill_stop_directions", func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT direction FROM stops
-			WHERE direction IS NOT NULL
-			AND direction NOT IN ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')`)
-		if err != nil {
-			return fmt.Errorf("failed to list untranslated stop directions: %w", err)
-		}
-		var raw []string
-		for rows.Next() {
-			var direction string
-			if err := rows.Scan(&direction); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("failed to read untranslated stop direction: %w", err)
-			}
-			raw = append(raw, direction)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return fmt.Errorf("failed to list untranslated stop directions: %w", err)
+		stops, err := untranslatedStopDirections(ctx, tx)
+		if err != nil || len(stops) == 0 {
+			return err
 		}
 
-		for _, direction := range raw {
-			if _, err := tx.ExecContext(ctx, "UPDATE stops SET direction = ? WHERE direction = ?",
-				nulls.NonEmptyString(compass.FromStopDirection(direction)), direction); err != nil {
-				return fmt.Errorf("failed to translate stop direction %q: %w", direction, err)
+		// Keyed by id because direction has no index: an update per distinct
+		// value would scan every stop each time.
+		update, err := tx.PrepareContext(ctx, "UPDATE stops SET direction = ? WHERE id = ?")
+		if err != nil {
+			return fmt.Errorf("failed to prepare stop direction update: %w", err)
+		}
+		defer func() { _ = update.Close() }()
+
+		for _, stop := range stops {
+			if _, err := update.ExecContext(ctx,
+				nulls.NonEmptyString(compass.FromStopDirection(stop.direction)), stop.id); err != nil {
+				return fmt.Errorf("failed to translate direction %q of stop %q: %w", stop.direction, stop.id, err)
 			}
 		}
 		return nil
 	})
+}
+
+type storedStopDirection struct {
+	id, direction string
+}
+
+// untranslatedStopDirections lists the stops whose stored direction is not a
+// compass value. It closes its rows before returning, so the caller can write on
+// the same transaction.
+func untranslatedStopDirections(ctx context.Context, tx *sql.Tx) ([]storedStopDirection, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, direction FROM stops
+		WHERE direction IS NOT NULL
+		AND direction NOT IN ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list untranslated stop directions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var stops []storedStopDirection
+	for rows.Next() {
+		var stop storedStopDirection
+		if err := rows.Scan(&stop.id, &stop.direction); err != nil {
+			return nil, fmt.Errorf("failed to read untranslated stop direction: %w", err)
+		}
+		stops = append(stops, stop)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list untranslated stop directions: %w", err)
+	}
+	return stops, nil
 }
 
 // hasLegacyStopAgenciesTable reports whether stop_agencies still has the single-column

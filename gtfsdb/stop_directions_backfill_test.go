@@ -11,19 +11,27 @@ import (
 	"maglev.onebusaway.org/internal/appconf"
 )
 
+// closeAtCleanup closes this client even if the caller's variable is reassigned,
+// as when a test reopens the database.
+func closeAtCleanup(t *testing.T, client *Client) {
+	t.Helper()
+	t.Cleanup(func() { _ = client.Close() })
+}
+
 func TestBackfillStopDirections(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy-stop-directions.db")
 
 	client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
+	closeAtCleanup(t, client)
 
 	// Imports before stops.txt directions were translated stored them as
 	// written, and the precomputer left a value it couldn't replace.
 	_, err = client.DB.ExecContext(ctx, `
 		INSERT INTO stops (id, direction, lat, lon) VALUES
 			('raw-text', 'North', 47.6, -122.3),
+			('raw-text-too', 'North', 47.6, -122.3),
 			('raw-degrees', '270', 47.6, -122.3),
 			('untranslatable', 'Inbound', 47.6, -122.3),
 			('compass', 'SE', 47.6, -122.3),
@@ -36,9 +44,11 @@ func TestBackfillStopDirections(t *testing.T) {
 	// startup backfill rewrites these rows.
 	client, err = NewClient(Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
+	closeAtCleanup(t, client)
 
 	want := map[string]sql.NullString{
 		"raw-text":       {String: "N", Valid: true},
+		"raw-text-too":   {String: "N", Valid: true},
 		"raw-degrees":    {String: "W", Valid: true},
 		"untranslatable": {},
 		"compass":        {String: "SE", Valid: true},
@@ -58,11 +68,7 @@ func TestBackfillStopDirections_ErrorsWhenBackfillFails(t *testing.T) {
 
 	client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		if client != nil {
-			_ = client.Close()
-		}
-	})
+	closeAtCleanup(t, client)
 
 	_, err = client.DB.ExecContext(ctx, `
 		INSERT INTO stops (id, direction, lat, lon) VALUES ('raw-text', 'North', 47.6, -122.3);
