@@ -72,7 +72,13 @@ const connectionBusyTimeoutMs = 5000
 // off unless its DSN enables it. Request handlers run the same small set of
 // queries repeatedly, so caching the compiled statements avoids recompiling
 // them through CGo on every call. The pure-Go driver has no equivalent option.
-const connectionStmtCacheSize = 128
+//
+// Keep this small: SQLite's default per-connection lookaside pool has 100
+// slots, and cached statements prepared without SQLITE_PREPARE_PERSISTENT use
+// those slots. A large cache fills the pool, so FTS5 queries spill to the heap
+// and BenchmarkQuerySearchStopsByName regresses. Raise this once go-sqlite3
+// prepares cached statements with SQLITE_PREPARE_PERSISTENT.
+const connectionStmtCacheSize = 4
 
 // DSN returns the connection string for path with foreign key enforcement,
 // recursive triggers, the page cache size and the busy timeout set, plus the
