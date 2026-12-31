@@ -1086,6 +1086,35 @@ func TestArrivalsAndDeparturesForLocation_VehiclePositionAlonePredicts(t *testin
 	assert.Equal(t, a.ScheduledDepartureTime.UnixMilli(), a.PredictedDepartureTime.UnixMilli())
 }
 
+// A trip that runs in two frequency windows lists a row for each, both at
+// their projected scheduled time.
+func TestArrivalsAndDeparturesForLocation_FrequencyTripTwoWindowsKeepsBothRows(t *testing.T) {
+	api := createTestApiWithTwoWindowFrequencyData(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	now := frequencyFixtureClock
+	api.GtfsManager.MockAddVehicleWithOptions("v1", freqTwoWindowTripID, freqRouteID, internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=37.7749&lon=-122.4194&radius=50"+
+			"&time="+strconv.FormatInt(frequencyFixtureClock.UnixMilli(), 10)+
+			"&minutesBefore=130&minutesAfter=190&frequencyMinutesBefore=130&frequencyMinutesAfter=190")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	tripID := utils.FormCombinedID(freqAgencyID, freqTwoWindowTripID)
+	var arrivals []string
+	for _, a := range model.Data.Entry.ArrivalsAndDepartures {
+		if a.TripID != tripID {
+			continue
+		}
+		assert.False(t, a.Predicted)
+		assert.True(t, a.PredictedArrivalTime.IsZero())
+		arrivals = append(arrivals, a.ScheduledArrivalTime.UTC().Format("15:04"))
+	}
+	assert.Equal(t, []string{"08:05", "10:00"}, arrivals)
+}
+
 func TestArrivalsAndDeparturesForLocation_MixedFeedKeepsTripUpdateRecords(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)

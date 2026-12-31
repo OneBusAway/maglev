@@ -1755,6 +1755,75 @@ func TestArrivalAndDepartureForStop_PositionOnlyVehicleFromAnotherShiftIsNotPred
 	assert.True(t, entry.PredictedDepartureTime.IsZero())
 }
 
+// A frequency trip projects its times from the template, so a position-only
+// record must not publish the template time over the projection.
+func TestPluralArrivals_FrequencyTripKeepsProjectedTimes(t *testing.T) {
+	tests := []struct {
+		name        string
+		tripID      string
+		wantArrival string
+	}{
+		{name: "headway window", tripID: freqTripID, wantArrival: "08:05"},
+		{name: "exact-times window", tripID: freqExactTripID, wantArrival: "08:00"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithFrequencyData(t)
+			defer api.Shutdown()
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			now := frequencyFixtureClock
+			api.GtfsManager.MockAddVehicleWithOptions("v1", tt.tripID, freqRouteID, internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+			endpoint := arrivalsAndDeparturesURL(utils.FormCombinedID(freqAgencyID, freqStopAID), url.Values{
+				"time":         {fmt.Sprintf("%d", frequencyFixtureClock.UnixMilli())},
+				"minutesAfter": {"30"},
+			})
+			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID(freqAgencyID, tt.tripID))
+			assert.False(t, a.Predicted)
+			assert.True(t, a.PredictedArrivalTime.IsZero())
+			assert.Equal(t, tt.wantArrival, a.ScheduledArrivalTime.UTC().Format("15:04"))
+		})
+	}
+}
+
+// A trip that runs in two frequency windows lists a row for each, both at
+// their projected scheduled time.
+func TestPluralArrivals_FrequencyTripTwoWindowsKeepsBothRows(t *testing.T) {
+	api := createTestApiWithTwoWindowFrequencyData(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	now := frequencyFixtureClock
+	api.GtfsManager.MockAddVehicleWithOptions("v1", freqTwoWindowTripID, freqRouteID, internalgtfs.MockVehicleOptions{Timestamp: &now})
+
+	endpoint := arrivalsAndDeparturesURL(utils.FormCombinedID(freqAgencyID, freqStopAID), url.Values{
+		"time":                   {fmt.Sprintf("%d", frequencyFixtureClock.UnixMilli())},
+		"minutesBefore":          {"130"},
+		"minutesAfter":           {"190"},
+		"frequencyMinutesBefore": {"130"},
+		"frequencyMinutesAfter":  {"190"},
+	})
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	tripID := utils.FormCombinedID(freqAgencyID, freqTwoWindowTripID)
+	var arrivals []string
+	for _, a := range model.Data.Entry.ArrivalsAndDepartures {
+		if a.TripID != tripID {
+			continue
+		}
+		assert.False(t, a.Predicted)
+		assert.True(t, a.PredictedArrivalTime.IsZero())
+		arrivals = append(arrivals, a.ScheduledArrivalTime.UTC().Format("15:04"))
+	}
+	assert.Equal(t, []string{"08:05", "10:00"}, arrivals)
+}
+
 // The vehicle may be running an earlier trip of the same shift; the gate is
 // about the shift, not the trip.
 func TestPluralArrivals_PositionOnlyVehicleOnABlockMatePredicts(t *testing.T) {

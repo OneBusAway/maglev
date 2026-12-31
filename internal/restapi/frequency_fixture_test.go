@@ -59,6 +59,22 @@ func createTestApiWithNewWindowFrequencyData(t *testing.T) *RestAPI {
 		files,
 	)
 }
+
+// createTestApiWithTwoWindowFrequencyData builds a RestAPI backed by the shared
+// frequency fixture plus a trip that runs in two frequency windows and is at
+// its first stop at frequencyFixtureClock.
+func createTestApiWithTwoWindowFrequencyData(t *testing.T) *RestAPI {
+	t.Helper()
+	files := frequencyFixtureFiles()
+	files["trips.txt"] += freqRouteID + "," + freqServiceID + "," + freqTwoWindowTripID + ",Two Window Trip,0,freq-block-5\n"
+	files["stop_times.txt"] += freqTwoWindowTripID + ",06:00:00,06:00:00," + freqStopAID + ",1\n" +
+		freqTwoWindowTripID + ",06:10:00,06:10:00," + freqStopBID + ",2\n"
+	files["frequencies.txt"] += freqTwoWindowTripID + ",06:00:00,09:00:00,600,0\n" +
+		freqTwoWindowTripID + ",10:00:00,11:00:00,1200,0\n"
+
+	return createTestApiWithGTFSFixture(t, clock.NewMockClock(frequencyFixtureClock), "frequency-two-window-fixture.zip", files)
+}
+
 func frequencyFixtureFiles() map[string]string {
 	return map[string]string{
 		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
