@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -558,6 +559,37 @@ func TestArrivalAndDepartureForStopHandlerWithMalformedTripID(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, model.Code)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestArrivalAndDepartureForStopHandlerValidatesTripID(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	agency := mustGetAgencies(t, api)[0]
+	stop := mustGetStop(t, api)
+	stopID := utils.FormCombinedID(agency.ID, stop.ID)
+	serviceDate := time.Now().UnixMilli()
+
+	tests := []struct {
+		name   string
+		tripID string
+	}{
+		{"control character", utils.FormCombinedID(agency.ID, "bad%09trip")},
+		{"exceeds max length", utils.FormCombinedID(agency.ID, strings.Repeat("a", 101))},
+		{"invalid UTF-8", utils.FormCombinedID(agency.ID, "%FF")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint := fmt.Sprintf("/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d",
+				stopID, tt.tripID, serviceDate)
+			resp, model := callAPIHandler[strictValidationResponse](t, api, endpoint)
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.Equal(t, http.StatusBadRequest, model.Code)
+			assert.NotEmpty(t, model.Data.FieldErrors["tripId"])
+		})
+	}
 }
 
 func TestArrivalAndDepartureForStopHandlerWithMalformedStopID(t *testing.T) {
@@ -3298,4 +3330,103 @@ func TestArrivalAndDepartureHandler_MultiAgencyReferences(t *testing.T) {
 	}
 	assert.True(t, agencyIDs["a1"], "expected agency a1 in references.Agencies")
 	assert.True(t, agencyIDs["a2"], "expected agency a2 in references.Agencies")
+}
+
+// TestArrivalAndDepartureForStop_OtherAgencyStatusStops verifies that nextStop
+// and closestStop resolve in references.stops when the route belongs to another
+// agency than the queried stop. Status stop IDs use the route's agency.
+func TestArrivalAndDepartureForStop_OtherAgencyStatusStops(t *testing.T) {
+	const (
+		stopAgency  = "A" // agency of the queried stop
+		routeAgency = "B" // agency of the route and trip
+		routeID     = "ROUTE_A"
+		serviceID   = "svc1"
+		tripID      = "t1"
+		stopAID     = "s1"
+		stopBID     = "s2"
+		stopCID     = "s3"
+	)
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			stopAgency + ",Agency A,http://a.example.com,UTC\n" +
+			routeAgency + ",Agency One,http://one.example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			routeID + "," + routeAgency + ",A,Route A,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			serviceID + ",1,1,1,1,1,1,1,20100101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			stopAID + ",Stop A,47.0,-122.0\n" +
+			stopBID + ",Stop B,47.1,-122.0\n" +
+			stopCID + ",Stop C,47.2,-122.0\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			routeID + "," + serviceID + "," + tripID + "\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			tripID + ",08:00:00,08:00:00," + stopAID + ",1\n" +
+			tripID + ",08:10:00,08:10:00," + stopBID + ",2\n" +
+			tripID + ",08:20:00,08:20:00," + stopCID + ",3\n",
+	}
+
+	// At 08:02 the closest stop is stopA and the next stop is stopB.
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
+	api := createTestApiWithGTFSFixture(t, mockClock, "other-agency-status.zip", files)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	seq := uint32(1)
+	api.GtfsManager.MockAddVehicleWithOptions("v1", tripID, routeID, internalgtfs.MockVehicleOptions{
+		CurrentStopSequence: &seq,
+	})
+
+	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	endpoint := fmt.Sprintf(
+		"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&stopSequence=3",
+		utils.FormCombinedID(stopAgency, stopCID),
+		utils.FormCombinedID(routeAgency, tripID),
+		serviceMidnight.UnixMilli(),
+	)
+
+	resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	status := model.Data.Entry.TripStatus
+	require.NotNil(t, status, "tripStatus must be present when vehicle is on trip")
+
+	stopsByID := make(map[string]models.Stop, len(model.Data.References.Stops))
+	for _, s := range model.Data.References.Stops {
+		stopsByID[s.ID] = s
+	}
+	require.NotEmpty(t, status.NextStop, "tripStatus.nextStop must be set")
+	require.NotEmpty(t, status.ClosestStop, "tripStatus.closestStop must be set")
+	require.NotEqual(t, status.NextStop, status.ClosestStop, "the fixture must cover two different status stops")
+	for _, combinedID := range []string{status.NextStop, status.ClosestStop} {
+		_, ok := stopsByID[combinedID]
+		assert.Truef(t, ok, "references.stops must contain %q (route agency)", combinedID)
+	}
+
+	// When the queried stop is also a status stop, both combined IDs must resolve:
+	// entry.stopId is A_s2 and nextStop is B_s2.
+	endpoint2 := fmt.Sprintf(
+		"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&stopSequence=2",
+		utils.FormCombinedID(stopAgency, stopBID),
+		utils.FormCombinedID(routeAgency, tripID),
+		serviceMidnight.UnixMilli(),
+	)
+	resp2, model2 := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint2)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+
+	stopsByID2 := make(map[string]models.Stop, len(model2.Data.References.Stops))
+	for _, s := range model2.Data.References.Stops {
+		stopsByID2[s.ID] = s
+	}
+	// The queried stop must resolve under the stop agency.
+	_, ok := stopsByID2[utils.FormCombinedID(stopAgency, stopBID)]
+	assert.True(t, ok, "references.stops must contain the queried stop %q even when it is also a status stop",
+		utils.FormCombinedID(stopAgency, stopBID))
+	// The status stop reference under the route agency must also resolve.
+	status2 := model2.Data.Entry.TripStatus
+	require.NotNil(t, status2, "tripStatus must be present in the response")
+	require.Equal(t, utils.FormCombinedID(routeAgency, stopBID), status2.NextStop,
+		"tripStatus.nextStop must use the route-agency combined ID")
+	_, ok = stopsByID2[status2.NextStop]
+	assert.True(t, ok, "references.stops must contain nextStop %q for the route-agency combined ID", status2.NextStop)
 }
