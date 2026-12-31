@@ -109,7 +109,7 @@ func TestInitGTFSManager_RestartServesTheStoredScheduleWhenTheConfiguredFeedIsRe
 	ctx := context.Background()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "gtfs.db")
-	good := writeFeed(t, dir, "good.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
+	good := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
 
 	first, err := InitGTFSManager(ctx, Config{
 		GtfsURL:      good,
@@ -124,7 +124,7 @@ func TestInitGTFSManager_RestartServesTheStoredScheduleWhenTheConfiguredFeedIsRe
 
 	logs := captureStructuredLogOutput(t)
 
-	bad := writeFeed(t, dir, "bad.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
+	bad := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
 	second, err := InitGTFSManager(ctx, Config{
 		GtfsURL:      bad,
 		GTFSDataPath: dbPath,
@@ -213,7 +213,7 @@ func TestInitGTFSManager_RestartFailsWhenTheStoredScheduleCannotBeRead(t *testin
 	ctx := context.Background()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "gtfs.db")
-	good := writeFeed(t, dir, "good.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
+	good := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
 
 	first, err := InitGTFSManager(ctx, Config{
 		GtfsURL:      good,
@@ -237,7 +237,7 @@ func TestInitGTFSManager_RestartFailsWhenTheStoredScheduleCannotBeRead(t *testin
 
 	logs := captureStructuredLogOutput(t)
 
-	bad := writeFeed(t, dir, "bad.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
+	bad := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
 	_, err = InitGTFSManager(ctx, Config{
 		GtfsURL:      bad,
 		GTFSDataPath: dbPath,
@@ -259,7 +259,7 @@ func TestInitGTFSManager_RestartFailsWhenTheStoredDepartureBoundCannotBeRead(t *
 	ctx := context.Background()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "gtfs.db")
-	good := writeFeed(t, dir, "good.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
+	good := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
 
 	first, err := InitGTFSManager(ctx, Config{
 		GtfsURL:      good,
@@ -280,7 +280,7 @@ func TestInitGTFSManager_RestartFailsWhenTheStoredDepartureBoundCannotBeRead(t *
 
 	logs := captureStructuredLogOutput(t)
 
-	bad := writeFeed(t, dir, "bad.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
+	bad := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
 	_, err = InitGTFSManager(ctx, Config{
 		GtfsURL:      bad,
 		GTFSDataPath: dbPath,
@@ -301,6 +301,33 @@ func TestInitGTFSManager_RestartStillFailsWhenTheConfiguredFeedCannotBeParsed(t 
 	ctx := context.Background()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "gtfs.db")
+	good := writeFeed(t, dir, "feed.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
+
+	first, err := InitGTFSManager(ctx, Config{
+		GtfsURL:      good,
+		GTFSDataPath: dbPath,
+		Env:          appconf.Development,
+	})
+	require.NoError(t, err)
+	require.NoError(t, first.Shutdown(ctx))
+
+	corrupt := filepath.Join(dir, "feed.zip")
+	require.NoError(t, os.WriteFile(corrupt, []byte("not a zip"), 0o644))
+
+	_, err = InitGTFSManager(ctx, Config{
+		GtfsURL:      corrupt,
+		GTFSDataPath: dbPath,
+		Env:          appconf.Development,
+	})
+	require.Error(t, err, "a feed that cannot be parsed is not a refused replacement")
+}
+
+// The stored schedule may be another agency's when it came from another source, so a
+// refused feed must not start the API with it.
+func TestInitGTFSManager_RestartFailsWhenTheStoredScheduleCameFromAnotherSource(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "gtfs.db")
 	good := writeFeed(t, dir, "good.zip", feedPlanningNoService(t, "good,1,1,1,1,1,0,0,20240101,20251231\n", "good"))
 
 	first, err := InitGTFSManager(ctx, Config{
@@ -311,13 +338,11 @@ func TestInitGTFSManager_RestartStillFailsWhenTheConfiguredFeedCannotBeParsed(t 
 	require.NoError(t, err)
 	require.NoError(t, first.Shutdown(ctx))
 
-	corrupt := filepath.Join(dir, "corrupt.zip")
-	require.NoError(t, os.WriteFile(corrupt, []byte("not a zip"), 0o644))
-
+	bad := writeFeed(t, dir, "bad.zip", feedPlanningNoService(t, "bad,1,1,1,1,1,0,0,20251231,20240101\n", "bad"))
 	_, err = InitGTFSManager(ctx, Config{
-		GtfsURL:      corrupt,
+		GtfsURL:      bad,
 		GTFSDataPath: dbPath,
 		Env:          appconf.Development,
 	})
-	require.Error(t, err, "a feed that cannot be parsed is not a refused replacement")
+	require.ErrorIs(t, err, gtfsdb.ErrRefreshRefused)
 }

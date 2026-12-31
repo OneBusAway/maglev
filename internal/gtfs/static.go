@@ -2,6 +2,7 @@ package gtfs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -80,8 +81,7 @@ func (manager *Manager) updateStaticGTFS(workerCtx context.Context) { // nolint
 
 				_, err := manager.ReloadStatic(ctx)
 				if err != nil {
-					logging.LogError(logger, "Error updating GTFS data", err,
-						slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
+					logging.LogError(logger, "Error updating GTFS data", err)
 				}
 			}()
 		case <-manager.shutdownChan:
@@ -103,24 +103,6 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	return agencyIDs[0], nil
-}
-
-// publishStaticFromStore publishes the static schedule already stored in the database as
-// the manager's snapshot. A reload publishes it after an import or an unchanged feed, and
-// startup publishes it when the configured feed is refused: the stored schedule keeps
-// serving instead of the API failing to start.
-func (manager *Manager) publishStaticFromStore(ctx context.Context, logger *slog.Logger, changed bool) {
-	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
-	if boundsErr != nil {
-		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
-		newRegionBounds = manager.currentRegionBounds()
-	}
-	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
-	if agencyErr != nil {
-		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
-		newFirstAgencyID = manager.FirstStaticAgencyID()
-	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
 }
 
 // publishStoredSchedule publishes the schedule already stored in the database when startup
@@ -152,12 +134,29 @@ func (manager *Manager) publishStoredSchedule(ctx context.Context, logger *slog.
 	return nil
 }
 
-// hasStoredFeed reports whether the database already holds a static import, so startup can
-// serve it when the configured feed is refused. A failed lookup reports false: with no
-// readable import there is nothing to serve.
-func (manager *Manager) hasStoredFeed(ctx context.Context) bool {
-	_, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
-	return err == nil
+// storedFeed returns the metadata of the feed a previous run imported. It reports
+// false when the database holds no usable import of the configured feed.
+func (manager *Manager) storedFeed(ctx context.Context, logger *slog.Logger) (gtfsdb.ImportMetadatum, bool) {
+	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			logging.LogError(logger, "failed to check for a stored GTFS feed", err)
+		}
+		return gtfsdb.ImportMetadatum{}, false
+	}
+	// A schema migration clears the hash to force a reimport, and another
+	// source may be another agency's feed.
+	if metadata.FileHash == "" || metadata.FileSource != manager.config.GtfsURL {
+		return gtfsdb.ImportMetadatum{}, false
+	}
+	return metadata, true
+}
+
+// hasStoredFeed reports whether startup can serve the stored feed when the
+// configured one is refused.
+func (manager *Manager) hasStoredFeed(ctx context.Context, logger *slog.Logger) bool {
+	_, ok := manager.storedFeed(ctx, logger)
+	return ok
 }
 
 // publishStaticSnapshot swaps in the region bounds, first agency and latest
@@ -264,7 +263,7 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 	}
 
-	manager.publishStaticFromStore(ctx, logger, changed)
+	manager.publishStoredFeed(ctx, logger, changed)
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
@@ -279,6 +278,45 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	manager.logFeedExpiry(ctx, logger)
 
 	return changed, nil
+}
+
+// publishStoredFeed reads the values Manager keeps in memory from the feed now
+// in the database, and publishes them.
+func (manager *Manager) publishStoredFeed(ctx context.Context, logger *slog.Logger, changed bool) {
+	newRegionBounds, boundsErr := computeRegionBounds(ctx, manager.GtfsDB)
+	if boundsErr != nil {
+		logging.LogError(logger, "failed to compute region bounds; keeping the previous value", boundsErr)
+		newRegionBounds = manager.currentRegionBounds()
+	}
+	newFirstAgencyID, agencyErr := manager.readFirstAgencyID(ctx)
+	if agencyErr != nil {
+		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
+		newFirstAgencyID = manager.FirstStaticAgencyID()
+	}
+	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
+}
+
+// startFromStoredFeed publishes the feed a previous run imported, after every
+// startup attempt to load the configured one failed with loadErr. It reports
+// false when the database holds no usable import of the configured feed.
+func (manager *Manager) startFromStoredFeed(ctx context.Context, logger *slog.Logger, loadErr error) bool {
+	// Local feeds have no periodic refresh to recover with, so a bad file
+	// still fails startup.
+	if manager.config.isLocalFile() {
+		return false
+	}
+	metadata, ok := manager.storedFeed(ctx, logger)
+	if !ok {
+		return false
+	}
+
+	logger.Warn("Failed to load GTFS data, starting from the feed stored by a previous run",
+		slog.Any("error", loadErr),
+		slog.String("source", appconf.RedactURL(manager.config.GtfsURL)),
+		slog.Time("imported_at", time.Unix(0, metadata.ImportTime).UTC()))
+	manager.publishStoredFeed(ctx, logger, false)
+	manager.logFeedExpiry(ctx, logger)
+	return true
 }
 
 // storeConfiguredFeed fetches the configured feed and, unless the database
@@ -317,7 +355,8 @@ func (manager *Manager) storeConfiguredFeed(ctx context.Context, logger *slog.Lo
 
 	changed, err := manager.GtfsDB.StoreGtfsData(ctx, newData)
 	if err != nil {
-		logging.LogError(logger, "Error importing GTFS data", err)
+		logging.LogError(logger, "Error importing GTFS data", err,
+			slog.String("source", appconf.RedactURL(manager.config.GtfsURL)))
 		return false, err
 	}
 	return changed, nil

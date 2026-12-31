@@ -262,18 +262,19 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		Metrics:              config.Metrics,
 	}
 
-	var attemptsMade int
 	var servingStoredSchedule bool
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		attemptsMade = attempt
 		_, reloadErr := manager.ReloadStatic(ctx)
 		if reloadErr == nil {
+			if attempt > 1 {
+				logger.Info("GTFS data loaded after retry", slog.Int("attempts", attempt))
+			}
 			break
 		}
 		// A refused replacement is refused for its content, so retrying it only delays
 		// startup. When the database already holds a schedule, serve that one: a bad
 		// feed must not take the API down.
-		if errors.Is(reloadErr, gtfsdb.ErrRefreshRefused) && manager.hasStoredFeed(ctx) {
+		if errors.Is(reloadErr, gtfsdb.ErrRefreshRefused) && manager.hasStoredFeed(ctx, logger) {
 			logging.LogError(logger, "refused the configured GTFS feed", reloadErr,
 				slog.String("source", appconf.RedactURL(config.GtfsURL)),
 			)
@@ -294,6 +295,10 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 			case <-time.After(delay):
 			}
 			continue
+		}
+
+		if manager.startFromStoredFeed(ctx, logger, reloadErr) {
+			break
 		}
 
 		err = gtfsDB.Close()
@@ -318,10 +323,6 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 			slog.String("source", appconf.RedactURL(config.GtfsURL)),
 		)
 		manager.logFeedExpiry(ctx, logger)
-	}
-
-	if attemptsMade > 1 && !servingStoredSchedule {
-		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
 	}
 
 	manager.PrintStatistics(ctx)
