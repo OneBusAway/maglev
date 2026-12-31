@@ -301,7 +301,7 @@ func TestStopReferences_DirectionAndCodeMatchBuildStopModel(t *testing.T) {
 			assert.Equal(t, tt.wantCode, refs[0].Code)
 
 			// The reference must agree with the canonical stop builder.
-			canonical := api.buildStopModel(ctx, referringAgencyID, tt.stop, []string{})
+			canonical := api.buildStopModel(referringAgencyID, tt.stop, []string{})
 			assert.Equal(t, canonical.Direction, refs[0].Direction)
 			assert.Equal(t, canonical.Code, refs[0].Code)
 		})

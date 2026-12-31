@@ -331,7 +331,7 @@ func TestTripsForLocationHandler_ReferencesAreConsistent(t *testing.T) {
 			nonEmptyDirections++
 		}
 	}
-	assert.Greater(t, nonEmptyDirections, 0, "at least some stops should have a non-empty direction from DirectionCalculator")
+	assert.Greater(t, nonEmptyDirections, 0, "at least some stops should have a non-empty stored direction")
 
 	for _, route := range refs.Routes {
 		assert.True(t, agencyIDs[route.AgencyID],

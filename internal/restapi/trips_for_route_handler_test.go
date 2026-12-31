@@ -100,18 +100,15 @@ func createTestApiWithGTFSFixture(t *testing.T, c clock.Clock, zipName string, f
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = gtfsManager.Shutdown(context.Background()) })
 
-	dirCalc := internalgtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries)
-
 	application := &app.Application{
 		Config: appconf.Config{
 			Env:       appconf.EnvFlagToEnvironment("test"),
 			ApiKeys:   []string{"TEST"},
 			RateLimit: 100,
 		},
-		GtfsConfig:          gtfsConfig,
-		GtfsManager:         gtfsManager,
-		DirectionCalculator: dirCalc,
-		Clock:               c,
+		GtfsConfig:  gtfsConfig,
+		GtfsManager: gtfsManager,
+		Clock:       c,
 	}
 
 	api := NewRestAPI(application)

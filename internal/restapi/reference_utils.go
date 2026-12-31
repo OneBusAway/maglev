@@ -586,7 +586,7 @@ func stopModelsByIDs(api *RestAPI, ctx context.Context, agencyID string, stopIDs
 			continue
 		}
 		combinedRouteIDs := api.combinedRouteIDsForStop(routesByStop[stopID])
-		modelStops = append(modelStops, api.buildStopModel(ctx, agencyID, stop, combinedRouteIDs))
+		modelStops = append(modelStops, api.buildStopModel(agencyID, stop, combinedRouteIDs))
 	}
 
 	return modelStops, uniqueRouteMap, nil
@@ -724,7 +724,7 @@ func (api *RestAPI) combinedRouteIDsForStop(routesForStop []gtfsdb.Route) []stri
 }
 
 // buildStopModel converts a database stop into a models.Stop with the given combined route IDs.
-func (api *RestAPI) buildStopModel(ctx context.Context, agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
+func (api *RestAPI) buildStopModel(agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
 	if combinedRouteIDs == nil {
 		combinedRouteIDs = []string{}
 	}
@@ -734,7 +734,7 @@ func (api *RestAPI) buildStopModel(ctx context.Context, agencyID string, stop gt
 		Lat:                stop.Lat,
 		Lon:                stop.Lon,
 		Code:               nulls.StringOrNonEmpty(stop.Code, stop.ID),
-		Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stop.ID, stop.Direction),
+		Direction:          nulls.StringOrEmpty(stop.Direction),
 		LocationType:       int(nulls.Int64OrDefault(stop.LocationType, 0)),
 		WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stop.WheelchairBoarding)),
 		RouteIDs:           combinedRouteIDs,
@@ -777,7 +777,7 @@ func (api *RestAPI) stopReferences(ctx context.Context, stops []gtfsdb.Stop, ids
 		// and code follow the same rules as every other stop builder. The agency
 		// argument only feeds ID, which the loop below overwrites with each
 		// referring combined ID, so it is left empty here.
-		stopInfo := api.buildStopModel(ctx, "", stop, routeIDs)
+		stopInfo := api.buildStopModel("", stop, routeIDs)
 
 		for _, combinedID := range idsByBareID[stop.ID] {
 			agencyStop := stopInfo

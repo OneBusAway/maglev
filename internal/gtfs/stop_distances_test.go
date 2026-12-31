@@ -107,10 +107,10 @@ func TestCalculateStopDirection_TripsSharingShape(t *testing.T) {
 	// E from T1 and N from T2 combine into NE. Both use the same shape but must
 	// have distinct validation results and orientation-cache keys.
 	assert.Equal(t, "NE", calculator.CalculateStopDirection(context.Background(), "S4"))
-	valid, ok := calculator.cache.Load().tripDistances.Load("T1")
+	valid, ok := calculator.tripDistances.Load("T1")
 	require.True(t, ok)
 	assert.Equal(t, true, valid)
-	valid, ok = calculator.cache.Load().tripDistances.Load("T2")
+	valid, ok = calculator.tripDistances.Load("T2")
 	require.True(t, ok)
 	assert.Equal(t, false, valid)
 }
@@ -154,10 +154,11 @@ func TestTripDistanceReadFailure_Retries(t *testing.T) {
 	db := &tripDistanceTestDB{DBTX: client.DB}
 	db.fail.Store(true)
 	calculator := NewAdvancedDirectionCalculator(gtfsdb.New(db))
+	logs := captureStructuredLogOutput(t)
 	assert.Empty(t, calculator.CalculateStopDirection(context.Background(), "S4"))
-	_, cached := calculator.cache.Load().directionResults.Load("S4")
-	assert.False(t, cached)
-	_, cached = calculator.cache.Load().tripDistances.Load("T1")
+	assert.Contains(t, logs.String(), "temporary trip-distance read failure")
+	assert.Contains(t, logs.String(), `"stopID":"S4"`)
+	_, cached := calculator.tripDistances.Load("T1")
 	assert.False(t, cached)
 	db.fail.Store(false)
 	assert.Equal(t, "N", calculator.CalculateStopDirection(context.Background(), "S4"))
@@ -186,31 +187,6 @@ func TestTripDistanceCache_ConcurrentStops(t *testing.T) {
 	}
 }
 
-func TestDirectionCacheReload_RetiresInflightCalculations(t *testing.T) {
-	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "0", "0", "0"}, increasingDirectionShape))
-	db := &tripDistanceTestDB{DBTX: client.DB, started: make(chan struct{}), release: make(chan struct{})}
-	calculator := NewAdvancedDirectionCalculator(gtfsdb.New(db))
-	oldCache := calculator.cache.Load()
-	done := make(chan string, 1)
-	go func() { done <- calculator.CalculateStopDirection(context.Background(), "S4") }()
-	<-db.started
-	calculator.ClearCache()
-	newCache := calculator.cache.Load()
-	require.NotSame(t, oldCache, newCache)
-	close(db.release)
-	assert.Equal(t, "N", <-done)
-	_, cached := newCache.directionResults.Load("S4")
-	assert.False(t, cached, "in-flight direction must stay in the retired cache")
-	_, cached = newCache.tripDistances.Load("T1")
-	assert.False(t, cached, "in-flight trip validation must stay in the retired cache")
-	// Change the feed distances so the next generation must validate again.
-	_, err := client.DB.Exec("UPDATE stop_times SET shape_dist_traveled = stop_sequence - 1")
-	require.NoError(t, err)
-	db.started = nil
-	assert.Equal(t, "E", calculator.CalculateStopDirection(context.Background(), "S4"))
-	assert.EqualValues(t, 2, db.reads.Load())
-}
-
 func TestPrecomputeDirections_StopDistancePlaceholders(t *testing.T) {
 	client := directionTestClient(t, buildDirectionFeed(t, []string{"100", "100", "100", "100"}, increasingDirectionShape))
 	precomputer := NewDirectionPrecomputer(client.Queries, client.DB)
@@ -219,5 +195,68 @@ func TestPrecomputeDirections_StopDistancePlaceholders(t *testing.T) {
 		stop, err := client.Queries.GetStop(context.Background(), stopID)
 		require.NoError(t, err)
 		assert.Equal(t, sql.NullString{String: []string{"E", "E", "NE", "N"}[i], Valid: true}, stop.Direction)
+	}
+}
+
+// failingShapeDB fails reads of one shape's points with err.
+type failingShapeDB struct {
+	gtfsdb.DBTX
+	shapeID string
+	err     error
+}
+
+func (db failingShapeDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.HasPrefix(query, "-- name: GetShapePointsWithDistance :many") && len(args) > 0 && args[0] == db.shapeID {
+		return nil, db.err
+	}
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+// A stop on two shapes gets no direction when either shape can't be read,
+// because the import would store a direction taken from the other one alone.
+func TestComputeFromShapes_PartialReadFailure(t *testing.T) {
+	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "900", "2000", "3000"}, increasingDirectionShape))
+	_, err := client.DB.Exec(`
+INSERT INTO shapes (shape_id, lat, lon, shape_pt_sequence, shape_dist_traveled)
+ SELECT 'SH2', lat, lon, shape_pt_sequence, shape_dist_traveled FROM shapes WHERE shape_id = 'SH1';
+INSERT INTO trips (id, route_id, service_id, shape_id)
+ SELECT 'T2', route_id, service_id, 'SH2' FROM trips WHERE id = 'T1';
+INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence, shape_dist_traveled)
+ SELECT 'T2', arrival_time, departure_time, stop_id, stop_sequence, shape_dist_traveled FROM stop_times WHERE trip_id = 'T1';`)
+	require.NoError(t, err)
+
+	direction, err := NewAdvancedDirectionCalculator(client.Queries).computeFromShapes(context.Background(), "S4")
+	require.NoError(t, err)
+	assert.Equal(t, "N", direction)
+
+	for _, shapeID := range []string{"SH1", "SH2"} {
+		t.Run(shapeID, func(t *testing.T) {
+			calculator := NewAdvancedDirectionCalculator(gtfsdb.New(failingShapeDB{DBTX: client.DB, shapeID: shapeID, err: errors.New("temporary shape read failure")}))
+			direction, err := calculator.computeFromShapes(context.Background(), "S4")
+			require.ErrorContains(t, err, shapeID)
+			assert.Empty(t, direction)
+		})
+	}
+}
+
+// A shape read failure is logged once, and a cancellation not at all.
+func TestCalculateStopDirection_ShapeReadErrorLogging(t *testing.T) {
+	client := directionTestClient(t, buildDirectionFeed(t, []string{"0", "900", "2000", "3000"}, increasingDirectionShape))
+	tests := []struct {
+		name     string
+		err      error
+		wantLogs int
+	}{
+		{"failure", errors.New("temporary shape read failure"), 1},
+		{"cancellation", context.Canceled, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calculator := NewAdvancedDirectionCalculator(gtfsdb.New(failingShapeDB{DBTX: client.DB, shapeID: "SH1", err: tt.err}))
+			logs := captureStructuredLogOutput(t)
+
+			assert.Empty(t, calculator.CalculateStopDirection(context.Background(), "S4"))
+			assert.Equal(t, tt.wantLogs, strings.Count(logs.String(), "\n"))
+		})
 	}
 }

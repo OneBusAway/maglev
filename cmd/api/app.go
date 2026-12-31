@@ -180,21 +180,12 @@ func BuildApplication(ctx context.Context, cfg appconf.Config, gtfsCfg gtfs.Conf
 		return nil, fmt.Errorf("failed to initialize GTFS manager: %w", err)
 	}
 
-	var directionCalculator *gtfs.AdvancedDirectionCalculator
-	if gtfsManager != nil {
-		directionCalculator = gtfs.NewAdvancedDirectionCalculator(gtfsManager.GtfsDB.Queries)
-		// Register the calculator on the manager so ForceUpdate can evict the
-		// direction cache after every DB update.
-		gtfsManager.DirectionCalculator = directionCalculator
-	}
-
 	coreApp := &app.Application{
-		Config:              cfg,
-		GtfsConfig:          gtfsCfg,
-		GtfsManager:         gtfsManager,
-		DirectionCalculator: directionCalculator,
-		Clock:               appClock,
-		Metrics:             appMetrics,
+		Config:      cfg,
+		GtfsConfig:  gtfsCfg,
+		GtfsManager: gtfsManager,
+		Clock:       appClock,
+		Metrics:     appMetrics,
 	}
 
 	// Start DB stats collector using a provider so metrics follow DB hot-swap.
