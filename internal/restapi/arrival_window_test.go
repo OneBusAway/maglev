@@ -947,6 +947,20 @@ func TestArrivalFrequencyDiscardedPrediction(t *testing.T) {
 					check(t, arrivals[i])
 				})
 			}
+			// Both stops' rows share the run, and each has its own prediction to clear.
+			t.Run("location with both stops", func(t *testing.T) {
+				wide := url.Values{"time": params["time"], "radius": {"3000"}}
+				stops := map[string]bool{}
+				for _, arrival := range frequencyWindowArrivals(t, api, "location", wide) {
+					if arrival.TripID != utils.FormCombinedID(freqAgencyID, freqTripID) {
+						continue
+					}
+					stops[arrival.StopID] = true
+					assert.Equal(t, tt.wantPredicted, arrival.Predicted, arrival.StopID)
+					assert.Equal(t, tt.wantPredicted, !arrival.PredictedArrivalTime.IsZero(), arrival.StopID)
+				}
+				assert.Len(t, stops, 2)
+			})
 			t.Run("single", func(t *testing.T) {
 				resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, fmt.Sprintf(
 					"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&time=%d",
