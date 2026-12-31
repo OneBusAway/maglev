@@ -664,7 +664,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 			ID:                   t.ID,
 			RouteID:              t.Route.Id,
 			ServiceID:            t.Service.Id,
-			TripHeadsign:         nulls.String(t.Headsign),
+			TripHeadsign:         nulls.String(cmp.Or(t.Headsign, t.Route.LongName)),
 			TripShortName:        nulls.String(t.ShortName),
 			DirectionID:          gtfsDirectionIDToDB(t.DirectionId),
 			BlockID:              nulls.NonEmptyString(t.BlockID),
