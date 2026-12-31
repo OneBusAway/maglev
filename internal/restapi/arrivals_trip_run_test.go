@@ -2,6 +2,8 @@ package restapi
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,27 +21,69 @@ const (
 	tripRunAfter  = 25 * time.Hour
 )
 
+// visitMetrics is how far one loop-trip visit is from the bus.
+type visitMetrics struct {
+	distance  float64
+	stopsAway int
+}
+
+// loopMetricsFromStart gives each visit's metrics, by scheduled offset, for a
+// bus still at the first stop. The hub's 08:10 and 08:30 visits differ in both.
+var loopMetricsFromStart = map[time.Duration]visitMetrics{
+	8 * time.Hour:                {0, 0},
+	8*time.Hour + 10*time.Minute: {111.195, 1},
+	8*time.Hour + 20*time.Minute: {252.930, 2},
+	8*time.Hour + 30*time.Minute: {394.666, 3},
+	8*time.Hour + 40*time.Minute: {633.794, 4},
+}
+
+// wantLoopMetrics returns the metrics expected at loopFixtureClock. Today's bus
+// is halfway from the first stop to the hub, and tomorrow's has not started.
+func wantLoopMetrics(t *testing.T, serviceDate time.Time, offset time.Duration) visitMetrics {
+	t.Helper()
+	want, ok := loopMetricsFromStart[offset]
+	require.True(t, ok, "no loop-trip visit at %s", offset)
+	if serviceDate.Equal(loopFixtureServiceDate) {
+		want.distance -= loopMetricsFromStart[8*time.Hour+10*time.Minute].distance / 2
+		want.stopsAway--
+	}
+	return want
+}
+
 // assertOneStatusPerRun checks that arrivals share a trip status exactly when
-// they share a service date, while each keeps the distance to its own stop.
+// they share a service date, while each visit keeps its own stop's metrics.
 func assertOneStatusPerRun(t *testing.T, arrivals []models.ArrivalAndDeparture, wantPerRun int) {
 	t.Helper()
 	statuses := map[int64]*models.TripStatus{}
-	distances := map[int64]map[float64]bool{}
+	visits := map[int64]map[time.Duration]bool{}
 	for _, arrival := range arrivals {
 		require.NotNil(t, arrival.TripStatus)
 		serviceDate := arrival.ServiceDate.UnixMilli()
 		if statuses[serviceDate] == nil {
 			statuses[serviceDate] = arrival.TripStatus
-			distances[serviceDate] = map[float64]bool{}
+			visits[serviceDate] = map[time.Duration]bool{}
 		}
 		assert.Same(t, statuses[serviceDate], arrival.TripStatus)
 		assert.Equal(t, serviceDate, arrival.TripStatus.ServiceDate.UnixMilli())
-		distances[serviceDate][arrival.DistanceFromStop] = true
+
+		offset := arrival.ScheduledArrivalTime.Sub(arrival.ServiceDate.Time)
+		want := wantLoopMetrics(t, arrival.ServiceDate.Time, offset)
+		assert.InDelta(t, want.distance, arrival.DistanceFromStop, 0.01, "distanceFromStop at %s", offset)
+		assert.Equal(t, want.stopsAway, arrival.NumberOfStopsAway, "numberOfStopsAway at %s", offset)
+		visits[serviceDate][offset] = true
 	}
 	require.Len(t, statuses, 2)
-	for serviceDate, perStop := range distances {
-		assert.Len(t, perStop, wantPerRun, "service date %d", serviceDate)
+	for serviceDate, perRun := range visits {
+		assert.Len(t, perRun, wantPerRun, "service date %d", serviceDate)
 	}
+}
+
+// addLoopVehicle puts a bus without a position on loop-trip.
+func addLoopVehicle(api *RestAPI) {
+	timestamp := loopFixtureClock
+	api.GtfsManager.MockAddVehicleWithOptions("loop-bus", loopTripID, loopRouteID, internalgtfs.MockVehicleOptions{Timestamp: &timestamp})
+	// Predictions are skipped when the feed has no trip updates at all.
+	api.GtfsManager.MockAddTripUpdate("another-trip", nil, nil)
 }
 
 func TestArrivalsShareOneTripStatusPerRun(t *testing.T) {
@@ -51,10 +95,7 @@ func TestArrivalsShareOneTripStatusPerRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			api := createTestApiWithLoopTripData(t)
 			if withVehicle {
-				timestamp := loopFixtureClock
-				api.GtfsManager.MockAddVehicleWithOptions("loop-bus", loopTripID, loopRouteID, internalgtfs.MockVehicleOptions{Timestamp: &timestamp})
-				// Predictions are skipped when the feed has no trip updates at all.
-				api.GtfsManager.MockAddTripUpdate("another-trip", nil, nil)
+				addLoopVehicle(api)
 			}
 			ctx := context.Background()
 
@@ -70,7 +111,7 @@ func TestArrivalsShareOneTripStatusPerRun(t *testing.T) {
 
 			t.Run("for location", func(t *testing.T) {
 				acc := newArrivalsAccumulator()
-				arrivals, pending := finishedArrivalsForStops(t, api, loopFixtureClock, acc,
+				arrivals, pending := finishedArrivalsForStops(t, api, loopFixtureClock, tripRunAfter, acc,
 					loopStopOriginID, loopStopHubID, loopStopFarID, loopStopEndID)
 				require.Len(t, arrivals, 2*loopTripStopCount())
 				assertOneStatusPerRun(t, arrivals, loopTripStopCount())
@@ -88,9 +129,76 @@ func TestArrivalsShareOneTripStatusPerRun(t *testing.T) {
 	}
 }
 
+// queryNamesDB counts the reads of each named sqlc query.
+type queryNamesDB struct {
+	gtfsdb.DBTX
+	reads map[string]int
+}
+
+func (db *queryNamesDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	db.reads[strings.Fields(query)[2]]++
+	return db.DBTX.QueryContext(ctx, query, args...)
+}
+
+func (db *queryNamesDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	db.reads[strings.Fields(query)[2]]++
+	return db.DBTX.QueryRowContext(ctx, query, args...)
+}
+
+// TestArrivalsReadTripStatusOncePerRun checks that a second visit to the hub in
+// the same run adds no reads. The context has no read memo or snapshot cache,
+// so a status built again for that visit would reach the database.
+func TestArrivalsReadTripStatusOncePerRun(t *testing.T) {
+	forStop := func(t *testing.T, api *RestAPI, after time.Duration) int {
+		result, err := api.arrivalsForStop(context.Background(), stopArrivalsInput{
+			StopCode: loopStopHubID, AgencyID: loopAgencyID, Location: time.UTC,
+			QueryTime: loopFixtureClock, Before: tripRunBefore, After: after,
+		}, newArrivalsAccumulator())
+		require.NoError(t, err)
+		return len(result.Arrivals)
+	}
+	forLocation := func(t *testing.T, api *RestAPI, after time.Duration) int {
+		arrivals, _ := finishedArrivalsForStops(t, api, loopFixtureClock, after, newArrivalsAccumulator(), loopStopHubID)
+		return len(arrivals)
+	}
+	tests := []struct {
+		name        string
+		withVehicle bool
+		arrivals    func(t *testing.T, api *RestAPI, after time.Duration) int
+	}{
+		{"for stop, scheduled", false, forStop},
+		{"for stop, with vehicle", true, forStop},
+		{"for location, scheduled", false, forLocation},
+		{"for location, with vehicle", true, forLocation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithLoopTripData(t)
+			if tt.withVehicle {
+				addLoopVehicle(api)
+			}
+			original := api.GtfsManager.GtfsDB.Queries
+			t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = original })
+			readsFor := func(after time.Duration, wantVisits int) map[string]int {
+				counter := &queryNamesDB{DBTX: api.GtfsManager.GtfsDB.DB, reads: map[string]int{}}
+				api.GtfsManager.GtfsDB.Queries = gtfsdb.New(counter)
+				require.Equal(t, wantVisits, tt.arrivals(t, api, after))
+				return counter.reads
+			}
+
+			oneVisit := readsFor(10*time.Minute, 1)
+			twoVisits := readsFor(30*time.Minute, 2)
+
+			// Only the trip status reads the block sequence.
+			assert.Equal(t, 1, oneVisit["GetBlockTripSequence"])
+			assert.Equal(t, oneVisit, twoVisits)
+		})
+	}
+}
+
 // finishedArrivalsForStops runs the arrivals-for-location steps up to a complete
 // trip status, without sorting or trimming.
-func finishedArrivalsForStops(t *testing.T, api *RestAPI, now time.Time, acc *arrivalsAccumulator, stopIDs ...string) ([]models.ArrivalAndDeparture, []statusPendingArrival) {
+func finishedArrivalsForStops(t *testing.T, api *RestAPI, now time.Time, after time.Duration, acc *arrivalsAccumulator, stopIDs ...string) ([]models.ArrivalAndDeparture, []statusPendingArrival) {
 	t.Helper()
 	ctx := context.Background()
 	var stops []gtfsdb.Stop
@@ -104,7 +212,7 @@ func finishedArrivalsForStops(t *testing.T, api *RestAPI, now time.Time, acc *ar
 
 	result, err := api.arrivalsForStops(ctx, multiStopArrivalsInput{
 		Stops: stops, Agencies: agencies,
-		QueryTime: now, Before: tripRunBefore, After: tripRunAfter,
+		QueryTime: now, Before: tripRunBefore, After: after,
 	}, acc)
 	require.NoError(t, err)
 	arrivals := make([]models.ArrivalAndDeparture, len(result.Arrivals))
@@ -144,7 +252,7 @@ func TestArrivalsKeepRunsInDifferentTimezonesApart(t *testing.T) {
 			"east-trip,11:35:00,11:35:00,east-only,2\n",
 	})
 
-	arrivals, _ := finishedArrivalsForStops(t, api, now, newArrivalsAccumulator(), "shared", "east-only")
+	arrivals, _ := finishedArrivalsForStops(t, api, now, tripRunAfter, newArrivalsAccumulator(), "shared", "east-only")
 
 	serviceDates := map[string]map[int64]bool{}
 	for _, arrival := range arrivals {
