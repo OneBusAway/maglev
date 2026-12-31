@@ -100,6 +100,8 @@ type Manager struct {
 	feedVehicleDataTime map[string]time.Time
 	// Per-feed vehicles kept after dropping out of the feed's latest update
 	feedRetainedVehicles map[string]map[vehicleKey]struct{} // feedID -> retained vehicle keys
+	// Per-feed last trip update of each vehicle whose update left the feed
+	feedKeptTripUpdates map[string]map[vehicleKey]keptTripUpdate
 
 	// Per-feed last successfully applied vehicle feed timestamp
 	feedVehicleTimestamp map[string]uint64 // feedID -> timestamp
@@ -144,6 +146,7 @@ func (manager *Manager) clearFeedData(feedID string) {
 	delete(manager.feedVehicleAgency, feedID)
 	delete(manager.feedVehicleDataTime, feedID)
 	delete(manager.feedRetainedVehicles, feedID)
+	delete(manager.feedKeptTripUpdates, feedID)
 
 	delete(manager.feedLastUpdate, feedID)
 
@@ -170,6 +173,7 @@ func (manager *Manager) clearStaleTripUpdates(feedID string) bool {
 	delete(manager.feedTripAgency, feedID)
 	delete(manager.feedTripDataTime, feedID)
 	delete(manager.feedTripUpdateSeen, feedID)
+	delete(manager.feedKeptTripUpdates, feedID)
 	manager.rebuildMergedRealtimeLocked()
 	return true
 }
@@ -195,6 +199,7 @@ func (manager *Manager) clearStaleVehicles(feedID string) bool {
 	delete(manager.feedVehicleAgency, feedID)
 	delete(manager.feedVehicleDataTime, feedID)
 	delete(manager.feedRetainedVehicles, feedID)
+	delete(manager.feedKeptTripUpdates, feedID)
 	manager.rebuildMergedRealtimeLocked()
 	return true
 }

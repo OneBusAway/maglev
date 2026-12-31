@@ -1404,6 +1404,136 @@ func TestVehicleMerge_RetainedVehicleKeepsUntakenTrip(t *testing.T) {
 	assert.Equal(t, "V1", previousLive[0].ID.ID, "publishing a feed must not mutate an earlier snapshot")
 }
 
+// keptUpdateFeed polls a feed that has at most one vehicle and one update, both
+// on trip-x.
+type keptUpdateFeed struct {
+	t        *testing.T
+	manager  *Manager
+	feed     RTFeedConfig
+	payloads map[string][]byte
+}
+
+func newKeptUpdateFeed(t *testing.T) *keptUpdateFeed {
+	f := &keptUpdateFeed{t: t, manager: newTestManager(), payloads: map[string][]byte{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(f.payloads[r.URL.Path]) }))
+	t.Cleanup(server.Close)
+	f.feed = RTFeedConfig{ID: "test-feed", TripUpdatesURL: server.URL + "/trips", VehiclePositionsURL: server.URL + "/vehicles", Enabled: true, RefreshInterval: 30}
+	return f
+}
+
+// poll applies a feed of the given age. An empty vehicleID means no vehicle.
+func (f *keptUpdateFeed) poll(age time.Duration, vehicleID string, update *gtfsrt.TripUpdate) {
+	f.t.Helper()
+	header := &gtfsrt.FeedHeader{GtfsRealtimeVersion: proto.String("2.0"), Timestamp: proto.Uint64(uint64(time.Now().Add(-age).Unix()))}
+	trips, vehicles := &gtfsrt.FeedMessage{Header: header}, &gtfsrt.FeedMessage{Header: header}
+	if update != nil {
+		trips.Entity = []*gtfsrt.FeedEntity{{Id: proto.String("u"), TripUpdate: update}}
+	}
+	if vehicleID != "" {
+		vehicles.Entity = []*gtfsrt.FeedEntity{{Id: proto.String("p"), Vehicle: positionOnTrip(vehicleID, "trip-x", 47.1, nil)}}
+	}
+	var err error
+	f.payloads["/trips"], err = proto.Marshal(trips)
+	require.NoError(f.t, err)
+	f.payloads["/vehicles"], err = proto.Marshal(vehicles)
+	require.NoError(f.t, err)
+	require.True(f.t, f.manager.updateFeedRealtime(context.Background(), f.feed))
+}
+
+func (f *keptUpdateFeed) delays() []time.Duration {
+	var delays []time.Duration
+	for _, trip := range f.manager.GetTripUpdatesForTrip("trip-x") {
+		delays = append(delays, *trip.Delay)
+	}
+	return delays
+}
+
+// updateOnTripX builds an update for trip-x. An empty vehicleID names none.
+func updateOnTripX(vehicleID string, delay time.Duration) *gtfsrt.TripUpdate {
+	update := &gtfsrt.TripUpdate{Trip: &gtfsrt.TripDescriptor{TripId: proto.String("trip-x")}, Delay: proto.Int32(int32(delay.Seconds()))}
+	if vehicleID != "" {
+		update.Vehicle = &gtfsrt.VehicleDescriptor{Id: &vehicleID}
+	}
+	return update
+}
+
+func TestKeptTripUpdate(t *testing.T) {
+	late := []time.Duration{10 * time.Minute}
+
+	for _, updateVehicle := range []string{"V1", ""} {
+		t.Run("kept when the vehicle leaves/update names "+updateVehicle, func(t *testing.T) {
+			f := newKeptUpdateFeed(t)
+			f.poll(60*time.Second, "V1", updateOnTripX(updateVehicle, 10*time.Minute))
+			seenAt, ok := f.manager.TripUpdateFirstSeen("trip-x")
+			require.True(t, ok)
+			for _, age := range []time.Duration{40 * time.Second, 20 * time.Second} {
+				f.poll(age, "", nil)
+				assert.Equal(t, late, f.delays())
+				keptSeenAt, ok := f.manager.TripUpdateFirstSeen("trip-x")
+				assert.True(t, ok)
+				assert.Equal(t, seenAt, keptSeenAt)
+			}
+		})
+	}
+
+	t.Run("dropped 5 minutes after its last update", func(t *testing.T) {
+		f := newKeptUpdateFeed(t)
+		f.poll(6*time.Minute, "V1", updateOnTripX("V1", 10*time.Minute))
+		f.poll(0, "", nil)
+		assert.Empty(t, f.delays())
+		assert.NotNil(t, mustGetVehicleForTrip(t, f.manager, context.Background(), "trip-x"), "the vehicle itself stays")
+	})
+
+	t.Run("replaced for good when the feed updates the trip", func(t *testing.T) {
+		for updateVehicle, want := range map[string][]time.Duration{"": {time.Minute}, "V2": nil} {
+			f := newKeptUpdateFeed(t)
+			f.poll(60*time.Second, "V1", updateOnTripX("V1", 10*time.Minute))
+			f.poll(40*time.Second, "", nil)
+			f.poll(20*time.Second, "", updateOnTripX(updateVehicle, time.Minute))
+			assert.Equal(t, []time.Duration{time.Minute}, f.delays())
+			f.poll(0, "", nil)
+			assert.Equal(t, want, f.delays(), "new update names %q", updateVehicle)
+		}
+	})
+
+	t.Run("dropped for good when another vehicle takes the trip", func(t *testing.T) {
+		f := newKeptUpdateFeed(t)
+		f.poll(60*time.Second, "V1", updateOnTripX("V1", 10*time.Minute))
+		f.poll(40*time.Second, "", nil)
+		f.poll(20*time.Second, "V2", nil)
+		assert.Empty(t, f.delays())
+		f.poll(0, "", nil)
+		assert.Empty(t, f.delays())
+	})
+
+	t.Run("not kept for a vehicle it does not name", func(t *testing.T) {
+		f := newKeptUpdateFeed(t)
+		f.poll(60*time.Second, "V1", updateOnTripX("V2", 10*time.Minute))
+		f.poll(40*time.Second, "", nil)
+		assert.Empty(t, f.delays())
+	})
+
+	t.Run("not kept once the vehicle reports without it", func(t *testing.T) {
+		f := newKeptUpdateFeed(t)
+		f.poll(60*time.Second, "V1", updateOnTripX("V1", 10*time.Minute))
+		f.poll(40*time.Second, "V1", nil)
+		f.poll(20*time.Second, "", nil)
+		assert.Empty(t, f.delays())
+	})
+
+	t.Run("not exported", func(t *testing.T) {
+		f := newKeptUpdateFeed(t)
+		f.manager = newTestManagerWithRoutes(map[string]*gtfs.Route{"route-x": {Id: "route-x", Agency: &gtfs.Agency{Id: "A"}}})
+		update := updateOnTripX("V1", 10*time.Minute)
+		update.Trip.RouteId = proto.String("route-x")
+		f.poll(60*time.Second, "V1", update)
+		require.Len(t, f.manager.TripUpdatesForAgency("A").TripUpdates, 1)
+		f.poll(40*time.Second, "", nil)
+		assert.Equal(t, late, f.delays())
+		assert.Empty(t, f.manager.TripUpdatesForAgency("A").TripUpdates)
+	})
+}
+
 // TestVehicleMerge_RetainedVehicleReleasesTripTakenInAnotherFeed checks that a
 // retained vehicle loses its trip to a live vehicle from a different feed,
 // whichever feed sorts first.
