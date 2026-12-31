@@ -438,7 +438,7 @@ func agencyReferencesForStops(agencyRows []gtfsdb.GetAgenciesForStopsRow) []mode
 // agency on a feed with no agency-ids is qualified with the request's
 // fallback agency, which is read only if an entity needs it.
 func (api *RestAPI) BuildSituationReferences(ctx context.Context, fallback *situationAgencyFallback, alerts []internalgtfs.FeedAlert) []models.Situation {
-	agencies := api.loadSituationAgencies(ctx, alerts)
+	agencies := api.loadSituationAgencies(ctx, alerts, fallback)
 	firstStaticAgencyID := func() string { return fallback.agencyID(ctx) }
 	situations := make([]models.Situation, 0, len(alerts))
 	for _, alert := range alerts {

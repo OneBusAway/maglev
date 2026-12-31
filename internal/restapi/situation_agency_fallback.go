@@ -51,6 +51,18 @@ func (f *situationAgencyFallback) agencyID(ctx context.Context) string {
 	return id
 }
 
+// seed resolves the fallback from the feed's agency IDs, in ID order, when a
+// helper has loaded them anyway. A value or error already read is kept.
+func (f *situationAgencyFallback) seed(orderedAgencyIDs []string) {
+	if f.loaded {
+		return
+	}
+	f.loaded = true
+	if len(orderedAgencyIDs) > 0 {
+		f.id = orderedAgencyIDs[0]
+	}
+}
+
 // err reports a failed read of the first static agency. IDs built after one lack
 // their prefix, so the request must fail rather than return them.
 func (f *situationAgencyFallback) err() error {

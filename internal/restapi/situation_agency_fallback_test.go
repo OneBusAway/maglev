@@ -257,19 +257,17 @@ func situationEndpoints(situationID string) map[string]string {
 
 // TestSituationAgencyFallbackReadOnlyWhenNeeded makes every first agency read
 // fail. An alert that names agency 25 has a complete situation ID, so its
-// route-only selector needs the fallback only when the response serializes the
-// entity and the feed has no such route.
+// route-only selector never needs that read: the feed names the route's agency, or
+// the agency list loaded with the references gives the fallback.
 func TestSituationAgencyFallbackReadOnlyWhenNeeded(t *testing.T) {
 	tests := []struct {
 		name       string
 		extraRoute string
 		query      string
-		wantStatus int
-		wantReads  int
 	}{
-		{name: "entity in the feed", extraRoute: "154", wantStatus: http.StatusOK},
-		{name: "unknown entity", extraRoute: "missing-route", wantStatus: http.StatusInternalServerError, wantReads: 1},
-		{name: "unknown entity not serialized", extraRoute: "missing-route", query: "&includeReferences=false", wantStatus: http.StatusOK},
+		{name: "entity in the feed", extraRoute: "154"},
+		{name: "unknown entity", extraRoute: "missing-route"},
+		{name: "unknown entity not serialized", extraRoute: "missing-route", query: "&includeReferences=false"},
 	}
 	for _, tt := range tests {
 		for name, endpoint := range situationEndpoints("25_known") {
@@ -292,12 +290,34 @@ func TestSituationAgencyFallbackReadOnlyWhenNeeded(t *testing.T) {
 
 				resp, model := callAPIHandler[models.ResponseModel](t, api, endpoint+tt.query)
 
-				assert.Equal(t, tt.wantStatus, resp.StatusCode)
-				assert.Equal(t, tt.wantStatus, model.Code)
-				assert.Equal(t, tt.wantReads, db.reads)
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				assert.Equal(t, http.StatusOK, model.Code)
+				assert.Zero(t, db.reads)
 			})
 		}
 	}
+}
+
+// TestSituationReferencesReuseLoadedAgencyList checks that building references
+// qualifies an unknown entity with the first agency of the list it loads, and
+// keeps a value the request resolved earlier.
+func TestSituationReferencesReuseLoadedAgencyList(t *testing.T) {
+	api := createTestApi(t)
+	db := swapInFirstAgencyDB(t, api)
+	explicit, route := "explicit", "missing-route"
+	alerts := []internalgtfs.FeedAlert{{Alert: gtfs.Alert{ID: "x", InformedEntities: []gtfs.AlertInformedEntity{{AgencyID: &explicit}, {RouteID: &route}}}}}
+
+	for want, fallback := range map[string]*situationAgencyFallback{
+		"25_missing-route":      api.newSituationAgencyFallback(),
+		"earlier_missing-route": resolvedAgencyFallback("earlier"),
+	} {
+		situations := api.BuildSituationReferences(t.Context(), fallback, alerts)
+		require.Len(t, situations, 1)
+		require.Len(t, situations[0].AllAffects, 2)
+		assert.Equal(t, want, situations[0].AllAffects[1].RouteID)
+		assert.NoError(t, fallback.err())
+	}
+	assert.Zero(t, db.reads)
 }
 
 // TestSituationIgnoresUnrelatedAgencylessAlerts checks that alerts which can't

@@ -52,7 +52,7 @@ func appendSituationCandidates(ids []string, id string) []string {
 
 // loadSituationAgencies keeps independent lookup failures local: missing maps
 // fall back during qualification rather than preventing situation construction.
-func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert) situationAgencyLookup {
+func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internalgtfs.FeedAlert, fallback *situationAgencyFallback) situationAgencyLookup {
 	agencies := situationAgencyLookup{
 		known: make(map[string]struct{}), routes: make(map[string]string),
 		stops: make(map[string]string), trips: make(map[string]string),
@@ -61,7 +61,7 @@ func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internal
 		return agencies
 	}
 	ids := collectSituationEntityIDs(alerts)
-	api.loadSituationKnownAgencies(ctx, agencies.known)
+	api.loadSituationKnownAgencies(ctx, agencies.known, fallback)
 	api.loadSituationRouteAgencies(ctx, ids.routes, agencies.routes, "routes")
 	api.loadSituationStopAgencies(ctx, ids.stops, agencies.stops)
 	api.loadSituationTripAgencies(ctx, ids.trips, agencies)
@@ -69,13 +69,15 @@ func (api *RestAPI) loadSituationAgencies(ctx context.Context, alerts []internal
 }
 
 // loadSituationKnownAgencies identifies prefixes that qualification may retain
-// even when the referenced entity is absent from the static feed.
-func (api *RestAPI) loadSituationKnownAgencies(ctx context.Context, agencies map[string]struct{}) {
+// even when the referenced entity is absent from the static feed. The same list
+// resolves the fallback agency, so an entity that needs it costs no second read.
+func (api *RestAPI) loadSituationKnownAgencies(ctx context.Context, agencies map[string]struct{}, fallback *situationAgencyFallback) {
 	ids, err := api.GtfsManager.GtfsDB.Queries.ListAgencyIds(ctx)
 	if err != nil {
 		logQueryError(logging.ForComponent(ctx, "http_server"), "failed to fetch agencies for situation reference", err)
 		return
 	}
+	fallback.seed(ids)
 	for _, id := range ids {
 		agencies[id] = struct{}{}
 	}
