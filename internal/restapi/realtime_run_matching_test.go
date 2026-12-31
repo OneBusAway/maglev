@@ -546,6 +546,18 @@ func TestUndatedUpdate_LeavesTheNearbyRunScheduled(t *testing.T) {
 	}
 }
 
+// TestUndatedUpdate_MatchesByProductionTime has the request arrive just past
+// midnight, when the API clock alone would pick the next day's run.
+func TestUndatedUpdate_MatchesByProductionTime(t *testing.T) {
+	files := frequencyFixtureFiles()
+	addTrip(files, freqServiceID, "day-trip", "", "06:00:00", freqStopAID, "18:00:00", freqStopBID)
+	producedAt := at(runDay, time.UTC, 24*time.Hour-time.Second)
+	update := feedUpdate{tripID: "day-trip", stopID: freqStopBID, stopSequence: 2, delay: 5 * time.Minute}
+	api := newRealtimeTestAPI(t, files, producedAt.Add(2*time.Second), testFeed{producedAt: producedAt, updates: []feedUpdate{update}})
+
+	assertUpdateMatchesRun(t, api, update.tripID, runDay, time.UTC)
+}
+
 // TestRealtimeReachesItsRun_WhenMidnightIsSkipped uses a date whose local
 // midnight doesn't exist: Santiago's clocks went from 00:00 to 01:00.
 func TestRealtimeReachesItsRun_WhenMidnightIsSkipped(t *testing.T) {
