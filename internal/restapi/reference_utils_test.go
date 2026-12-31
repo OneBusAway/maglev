@@ -552,9 +552,12 @@ func TestBuildReferencedTrips_CrossAgencyRouteID(t *testing.T) {
 			"svc1,1,1,1,1,1,1,1,20240101,20991231\n",
 		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
 			"s1,Stop 1,37.7749,-122.4194\n",
-		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
-			"r100,svc1,t1,Headsign,0\n" +
-			"r300,svc1,t2,Headsign,0\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id,block_id,shape_id,wheelchair_accessible\n" +
+			"r100,svc1,t1,Headsign,0,blk1,,\n" +
+			"r300,svc1,t2,Headsign,0,blk1,shp2,1\n",
+		"shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" +
+			"shp2,37.7749,-122.4194,1\n" +
+			"shp2,37.7849,-122.4094,2\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			"t1,08:00:00,08:00:00,s1,1\n" +
 			"t1,08:05:00,08:05:00,s1,2\n" +
@@ -565,13 +568,19 @@ func TestBuildReferencedTrips_CrossAgencyRouteID(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "cross-agency-referenced-trips.zip", files)
 	ctx := context.Background()
 
-	trips, err := api.buildReferencedTrips(ctx, "A1", []string{"A1_t2"})
+	trips, err := api.buildReferencedTrips(ctx, []string{"A1_t2"})
 	require.NoError(t, err)
 	require.Len(t, trips, 1)
 
 	// The linked trip runs on A2's route, so its routeId has to carry A2 for the
-	// reference to resolve, even though the request was scoped to A1.
+	// reference to resolve, even though the request was scoped to A1. Its
+	// serviceId, shapeId and blockId follow the same route agency; see
+	// buildReferencedTrips for where that matches Java and where it doesn't.
 	assert.Equal(t, "A2_r300", trips[0].RouteID)
+	assert.Equal(t, "A2_svc1", trips[0].ServiceID)
+	assert.Equal(t, "A2_shp2", trips[0].ShapeID)
+	assert.Equal(t, "A2_blk1", trips[0].BlockID)
+	assert.Equal(t, models.Accessible, trips[0].WheelchairAccessible)
 
 	refs := &models.ReferencesModel{Trips: []models.Trip{*trips[0]}}
 	require.NoError(t, api.appendTripRouteReferences(ctx, refs, "A1"))
@@ -759,6 +768,17 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 			},
 		},
 		{
+			ID:        "alert-explicit-unknown-effect",
+			Effect:    gtfs.UnknownEffect, // explicit UNKNOWN_EFFECT in protobuf
+			HasEffect: true,
+			InformedEntities: []gtfs.AlertInformedEntity{
+				{
+					AgencyID: &agency,
+					RouteID:  &route,
+				},
+			},
+		},
+		{
 			ID:     "alert-no-effect",
 			Effect: gtfs.NoEffect, // 10 -> NO_EFFECT: Java GtfsRealtimeAlertLibrary emits consequence for any effect present
 			InformedEntities: []gtfs.AlertInformedEntity{
@@ -784,7 +804,7 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	}
 
 	situations := api.BuildSituationReferences(context.Background(), feedAlertsForTest("", alerts))
-	require.Len(t, situations, 5)
+	require.Len(t, situations, 6)
 
 	// First alert: IDs are prefixed with agency
 	require.Len(t, situations[0].AllAffects, 1)
@@ -810,25 +830,33 @@ func TestBuildSituationReferences_Parity(t *testing.T) {
 	assert.Equal(t, "40_TRIP1", affect2.TripID)
 	assert.Empty(t, situations[1].Consequences)
 
-	// Third alert: UNKNOWN_EFFECT produces empty consequences, and trip.route_id does not overwrite routeID
+	// Third alert: absent effect (UNKNOWN_EFFECT with HasEffect=false) produces empty consequences,
+	// and trip.route_id does not overwrite routeID
 	require.Len(t, situations[2].AllAffects, 1)
 	affect3 := situations[2].AllAffects[0]
 	assert.Equal(t, "40_2LINE", affect3.RouteID)
 	assert.Equal(t, "40_TRIP_WITH_ROUTE", affect3.TripID)
 	assert.Empty(t, situations[2].Consequences)
 
-	// Fourth alert: NO_EFFECT emits consequence with empty condition and conditionDetails matching Java
+	// Fourth alert: explicit UNKNOWN_EFFECT emits consequence matching Java alert.hasEffect()
 	require.Len(t, situations[3].Consequences, 1)
 	assert.Equal(t, "", situations[3].Consequences[0].Condition)
-	noEffectJSON, err := json.Marshal(situations[3].Consequences[0].ConditionDetails)
+	explicitUnknownJSON, err := json.Marshal(situations[3].Consequences[0].ConditionDetails)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(explicitUnknownJSON))
+
+	// Fifth alert: NO_EFFECT emits consequence with empty condition and conditionDetails matching Java
+	require.Len(t, situations[4].Consequences, 1)
+	assert.Equal(t, "", situations[4].Consequences[0].Condition)
+	noEffectJSON, err := json.Marshal(situations[4].Consequences[0].ConditionDetails)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"diversionPath":{"length":0,"levels":"","points":""},"diversionStopIds":[]}`, string(noEffectJSON))
 
-	// Fifth alert: trip.route_id is used when trip_id is empty
-	require.Len(t, situations[4].AllAffects, 1)
-	affect5 := situations[4].AllAffects[0]
-	assert.Equal(t, "40_OTHER_ROUTE", affect5.RouteID)
-	assert.Empty(t, affect5.TripID)
+	// Sixth alert: trip.route_id is used when trip_id is empty
+	require.Len(t, situations[5].AllAffects, 1)
+	affect6 := situations[5].AllAffects[0]
+	assert.Equal(t, "40_OTHER_ROUTE", affect6.RouteID)
+	assert.Empty(t, affect6.TripID)
 }
 
 func TestExtractRawEntityIDs(t *testing.T) {

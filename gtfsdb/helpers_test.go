@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -416,8 +418,20 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			lang TEXT, phone TEXT, fare_url TEXT, email TEXT
 		);
 		INSERT INTO agencies (id, name, url, timezone) VALUES ('1', 'Test', 'https://example.com', 'UTC');
-		CREATE TABLE calendar (end_date TEXT);
-		CREATE TABLE calendar_dates (date TEXT, exception_type INTEGER);
+		CREATE TABLE calendar (
+			id TEXT NOT NULL DEFAULT 'used',
+			end_date TEXT,
+			monday INTEGER NOT NULL DEFAULT 1,
+			tuesday INTEGER NOT NULL DEFAULT 1,
+			wednesday INTEGER NOT NULL DEFAULT 1,
+			thursday INTEGER NOT NULL DEFAULT 1,
+			friday INTEGER NOT NULL DEFAULT 1,
+			saturday INTEGER NOT NULL DEFAULT 1,
+			sunday INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE TABLE calendar_dates (service_id TEXT NOT NULL DEFAULT 'used', date TEXT, exception_type INTEGER);
+		CREATE TABLE trips (service_id TEXT NOT NULL, max_departure_time INTEGER);
+		INSERT INTO trips (service_id) VALUES ('used');
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			file_hash TEXT NOT NULL,
@@ -471,7 +485,18 @@ func TestUpdateFeedExpiresAtFromCalendar(t *testing.T) {
 	require.True(t, got.Valid)
 	assert.Equal(t, expected.Unix(), got.Int64)
 
-	// 3. Re-running with empty calendar resets to NULL.
+	// 3. A row with no weekday flags plans no regular service, so it cannot
+	// move the expiry. That is how a calendar row whose end_date came before
+	// its start_date is stored.
+	_, err = db.Exec(`INSERT INTO calendar
+		(end_date, monday, tuesday, wednesday, thursday, friday, saturday, sunday)
+		VALUES ('20280401', 0, 0, 0, 0, 0, 0, 0)`)
+	require.NoError(t, err)
+	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
+	assert.Equal(t, expected.Unix(), readExpiresAt(t).Int64,
+		"a calendar row with no weekday flags must not extend the feed's expiry")
+
+	// 4. Re-running with empty calendar resets to NULL.
 	_, err = db.Exec("DELETE FROM calendar")
 	require.NoError(t, err)
 	require.NoError(t, updateFeedExpiresAtFromCalendar(ctx, q))
@@ -546,19 +571,27 @@ func TestStoreGtfsData_BlocklessTripStoresNullBlockID(t *testing.T) {
 
 func TestUpdateFeedExpiresAtFromCalendar_Timezones(t *testing.T) {
 	tests := []struct {
-		name      string
-		date      string
-		timezones []string
-		want      string
+		name           string
+		date           string
+		timezones      []string
+		pastMidnightNs int64 // non-zero: insert into trips so feed uses this departure time
+		want           string
 	}{
-		{"New York winter", "20270313", []string{"America/New_York"}, "2027-03-14T04:59:59Z"},
-		{"Seattle summer", "20270701", []string{"America/Los_Angeles"}, "2027-07-02T06:59:59Z"},
-		{"east of UTC", "20270313", []string{"Asia/Tokyo"}, "2027-03-13T14:59:59Z"},
-		{"fractional offset", "20270313", []string{"Asia/Kolkata"}, "2027-03-13T18:29:59Z"},
-		{"spring forward", "20270314", []string{"America/New_York"}, "2027-03-15T03:59:59Z"},
-		{"fall back", "20271107", []string{"America/New_York"}, "2027-11-08T04:59:59Z"},
-		{"multiple zones", "20270313", []string{"Asia/Tokyo", "America/Los_Angeles", "America/New_York", "America/Los_Angeles"}, "2027-03-14T07:59:59Z"},
-		{"trimmed timezone", "20270313", []string{" America/New_York "}, "2027-03-14T04:59:59Z"},
+		{"New York winter", "20270313", []string{"America/New_York"}, 0, "2027-03-14T04:59:59Z"},
+		{"Seattle summer", "20270701", []string{"America/Los_Angeles"}, 0, "2027-07-02T06:59:59Z"},
+		{"east of UTC", "20270313", []string{"Asia/Tokyo"}, 0, "2027-03-13T14:59:59Z"},
+		{"fractional offset", "20270313", []string{"Asia/Kolkata"}, 0, "2027-03-13T18:29:59Z"},
+		{"spring forward", "20270314", []string{"America/New_York"}, 0, "2027-03-15T03:59:59Z"},
+		// fall back: noon on 2027-11-07 is EST (UTC-5) since transition was at 2 AM;
+		// noon EST − 12h = midnight EDT + 1h (05:00Z) + 23h59m59s = 04:59:59Z.
+		{"fall back", "20271107", []string{"America/New_York"}, 0, "2027-11-08T04:59:59Z"},
+		{"multiple zones", "20270313", []string{"Asia/Tokyo", "America/Los_Angeles", "America/New_York", "America/Los_Angeles"}, 0, "2027-03-14T07:59:59Z"},
+		{"trimmed timezone", "20270313", []string{" America/New_York "}, 0, "2027-03-14T04:59:59Z"},
+		// DST-eve: trip runs past midnight into the DST transition day.
+		// spring forward eve: svc 2027-03-13 LA, dep 26:30 → noon PST(UTC-8)−12h=08:00Z+26h30m=10:30Z
+		{"spring forward eve", "20270313", []string{"America/Los_Angeles"}, int64(26*time.Hour + 30*time.Minute), "2027-03-14T10:30:00Z"},
+		// fall back eve: svc 2027-11-06 NY, dep 25:30 → noon EDT(UTC-4)−12h=04:00Z+25h30m=05:30Z
+		{"fall back eve", "20271106", []string{"America/New_York"}, int64(25*time.Hour + 30*time.Minute), "2027-11-07T05:30:00Z"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -571,6 +604,10 @@ func TestUpdateFeedExpiresAtFromCalendar_Timezones(t *testing.T) {
 			}
 			_, err = db.Exec("INSERT INTO calendar (end_date) VALUES (?)", tt.date)
 			require.NoError(t, err)
+			if tt.pastMidnightNs > 0 {
+				_, err = db.Exec("UPDATE trips SET max_departure_time = ? WHERE service_id = 'used'", tt.pastMidnightNs)
+				require.NoError(t, err)
+			}
 			require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
 			metadata, err := q.GetImportMetadata(t.Context())
 			require.NoError(t, err)
@@ -597,6 +634,28 @@ func TestUpdateFeedExpiresAtFromCalendar_InvalidTimezonePreservesExpiry(t *testi
 			assert.Equal(t, before.FeedExpiresAt, after.FeedExpiresAt)
 		})
 	}
+}
+
+// TestUpdateFeedExpiresAtFromCalendar_PastMidnightTrip verifies that when the
+// feed contains a trip with a departure after midnight (departure time > 24h),
+// the expiry is set beyond the end-of-day floor.
+func TestUpdateFeedExpiresAtFromCalendar_PastMidnightTrip(t *testing.T) {
+	db, q := newFeedExpiryTestDB(t)
+	// Trip departs at 25:30 (1:30 AM next day) = 25h30m from midnight.
+	pastMidnightNs := int64(25*time.Hour + 30*time.Minute)
+	_, err := db.Exec("INSERT INTO calendar (end_date) VALUES ('20270313')")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE trips SET max_departure_time = ? WHERE service_id = 'used'", pastMidnightNs)
+	require.NoError(t, err)
+
+	require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
+
+	metadata, err := q.GetImportMetadata(t.Context())
+	require.NoError(t, err)
+	require.True(t, metadata.FeedExpiresAt.Valid)
+	// Default agency timezone is UTC: noon UTC − 12h = 00:00Z, plus 25h30m = 2027-03-14T01:30:00Z.
+	assert.Equal(t, "2027-03-14T01:30:00Z",
+		time.Unix(metadata.FeedExpiresAt.Int64, 0).UTC().Format(time.RFC3339))
 }
 
 func TestStoreGtfsData_UnchangedFeedRefreshesExpiry(t *testing.T) {
@@ -704,7 +763,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 	serviceDate := time.Date(2025, 6, 15, 0, 0, 0, 0, time.UTC)
 
 	t.Run("empty agencies returns error", func(t *testing.T) {
-		_, err := latestAgencyExpiry(serviceDate, nil)
+		_, err := latestAgencyExpiry(serviceDate, nil, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot calculate feed expiry without an agency timezone")
 	})
@@ -713,7 +772,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		agencies := []Agency{
 			{ID: "agency_1", Timezone: "   "},
 		}
-		_, err := latestAgencyExpiry(serviceDate, agencies)
+		_, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `agency "agency_1" has empty timezone`)
 	})
@@ -722,7 +781,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		agencies := []Agency{
 			{ID: "agency_1", Timezone: "Invalid/Not_A_Timezone"},
 		}
-		_, err := latestAgencyExpiry(serviceDate, agencies)
+		_, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `agency "agency_1" has invalid timezone`)
 	})
@@ -731,7 +790,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		agencies := []Agency{
 			{ID: "agency_1", Timezone: "America/Los_Angeles"},
 		}
-		expiry, err := latestAgencyExpiry(serviceDate, agencies)
+		expiry, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.NoError(t, err)
 
 		loc, err := time.LoadLocation("America/Los_Angeles")
@@ -747,12 +806,28 @@ func TestLatestAgencyExpiry(t *testing.T) {
 			{ID: "la_agency", Timezone: "America/Los_Angeles"},
 			{ID: "ny_agency_dup", Timezone: "America/New_York"},
 		}
-		expiry, err := latestAgencyExpiry(serviceDate, agencies)
+		expiry, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.NoError(t, err)
 
 		locLA, err := time.LoadLocation("America/Los_Angeles")
 		require.NoError(t, err)
 		expected := time.Date(2025, 6, 15, 23, 59, 59, 0, locLA)
+		assert.Equal(t, expected, expiry)
+	})
+
+	t.Run("past-midnight trip extends expiry beyond end of day", func(t *testing.T) {
+		agencies := []Agency{
+			{ID: "agency_1", Timezone: "America/Los_Angeles"},
+		}
+		// A trip that runs until 25:30:00 = 25.5 h in nanoseconds since midnight.
+		pastMidnightNs := int64(25*time.Hour + 30*time.Minute)
+		expiry, err := latestAgencyExpiry(serviceDate, agencies, pastMidnightNs)
+		require.NoError(t, err)
+
+		loc, err := time.LoadLocation("America/Los_Angeles")
+		require.NoError(t, err)
+		midnight := time.Date(2025, 6, 15, 0, 0, 0, 0, loc)
+		expected := midnight.Add(time.Duration(pastMidnightNs))
 		assert.Equal(t, expected, expiry)
 	})
 }
@@ -761,6 +836,11 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 	// Do not overwrite hashes for existing versions.
 	knownHashes := map[int]string{
 		1: "1194bf134b12563b4ad12469c952b7587ab70c9ef247ba3a788fc4357158288a",
+		2: "540f7b8ed47dfbd577c92cdbb714c7ccf15624c35104364c344fd8167e30c860",
+		3: "bd90ef298ace8c323d453757da97b710befe91efdedd5a5c8e20e85afec087cd",
+		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
+		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -771,4 +851,289 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 
 	require.Equal(t, expectedHash, actualHash,
 		"schema.sql changed: bump schemaVersion and add a new hash entry")
+}
+func TestStoreGtfsDataTranslationsImportAndReimport(t *testing.T) {
+	client, err := NewClient(Config{DBPath: ":memory:", Env: appconf.Test})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	baseFiles := map[string]string{
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"stop_1,Central Station,47.6062,-122.3321\n" +
+			"stop_2,North Station,47.6162,-122.3321\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign\n" +
+			"r,s,t1,Downtown\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,stop_1,1\n" +
+			"t1,08:10:00,08:10:00,stop_2,2\n",
+	}
+
+	initialFiles := maps.Clone(baseFiles)
+	initialFiles["translations.txt"] = "table_name,field_name,language,translation,record_id,record_sub_id,field_value\n" +
+		"stops,stop_name,es,Estacion Central,stop_1,,\n" +
+		"trips,trip_headsign,es,Centro,,,Downtown\n"
+
+	parsed, err := ParseGtfsData(smallFeed(t, initialFiles), "test-source")
+	require.NoError(t, err)
+	_, err = client.StoreGtfsData(t.Context(), parsed)
+	require.NoError(t, err)
+
+	got, err := client.Queries.GetAllTranslations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	assert.True(t, got[0].RecordID.Valid)
+	assert.Equal(t, "stop_1", got[0].RecordID.String)
+	assert.False(t, got[0].RecordSubID.Valid)
+	assert.False(t, got[0].FieldValue.Valid)
+
+	assert.False(t, got[1].RecordID.Valid)
+	assert.False(t, got[1].RecordSubID.Valid)
+	assert.True(t, got[1].FieldValue.Valid)
+	assert.Equal(t, "Downtown", got[1].FieldValue.String)
+
+	reimportFiles := maps.Clone(baseFiles)
+	reimportFiles["translations.txt"] = "table_name,field_name,language,translation,record_id,record_sub_id,field_value\n" +
+		"stops,stop_name,fr,Gare Centrale,stop_1,,\n"
+
+	parsedReimport, err := ParseGtfsData(smallFeed(t, reimportFiles), "test-source-v2")
+	require.NoError(t, err)
+	_, err = client.StoreGtfsData(t.Context(), parsedReimport)
+	require.NoError(t, err)
+
+	gotAfter, err := client.Queries.GetAllTranslations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, gotAfter, 1)
+	assert.True(t, gotAfter[0].RecordID.Valid)
+	assert.False(t, gotAfter[0].RecordSubID.Valid)
+	assert.False(t, gotAfter[0].FieldValue.Valid)
+	assert.Equal(t, "fr", gotAfter[0].Language)
+	assert.Equal(t, "Gare Centrale", gotAfter[0].Translation)
+	assert.Equal(t, "stop_1", gotAfter[0].RecordID.String)
+}
+
+// TestDatabaseMigration_RebuildsSearchIndexes checks that a version 3 database,
+// whose tokenizer split words at combining marks, gets its search indexes
+// rebuilt from the names already stored, without a new import.
+func TestDatabaseMigration_RebuildsSearchIndexes(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewClient(Config{DBPath: filepath.Join(t.TempDir(), "v3.db"), Env: appconf.Development})
+	require.NoError(t, err)
+	defer func() { _ = client.Close() }()
+
+	_, err = client.DB.ExecContext(ctx, `
+		DROP TABLE routes_fts;
+		CREATE VIRTUAL TABLE routes_fts USING fts5 (
+			id UNINDEXED, agency_id UNINDEXED, short_name, long_name, desc,
+			content = 'routes', content_rowid = 'rowid'
+		);
+		DROP TABLE stops_fts;
+		CREATE VIRTUAL TABLE stops_fts USING fts5 (id UNINDEXED, stop_name, tokenize = 'unicode61');
+		INSERT INTO agencies (id, name, url, timezone) VALUES ('a', 'A', 'http://a.example', 'UTC');
+		INSERT INTO routes (id, agency_id, long_name, type) VALUES ('r1', 'a', 'की लाइन', 3), ('r2', 'a', 'कुतुब लाइन', 3);
+		INSERT INTO stops (id, name, lat, lon) VALUES ('s1', 'की बाज़ार', 28.6, 77.2), ('s2', 'कुतुब मीनार', 28.6, 77.2);
+		PRAGMA user_version = 3;
+	`)
+	require.NoError(t, err)
+
+	matches := func(table string) []string {
+		rows, err := client.DB.QueryContext(ctx, fmt.Sprintf(`SELECT id FROM %[1]s WHERE %[1]s MATCH '"की"*' ORDER BY id`, table))
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var ids []string
+		for rows.Next() {
+			var id string
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	require.Equal(t, []string{"r1", "r2"}, matches("routes_fts"))
+	require.Equal(t, []string{"s1", "s2"}, matches("stops_fts"))
+
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
+
+	assert.Equal(t, []string{"r1"}, matches("routes_fts"))
+	assert.Equal(t, []string{"s1"}, matches("stops_fts"))
+}
+
+func TestDatabaseMigration_LegacyAddsTTSStopName(t *testing.T) {
+	for _, startVersion := range []int{0, 1} {
+		t.Run(fmt.Sprintf("user_version_%d", startVersion), func(t *testing.T) {
+			ctx := context.Background()
+			dbPath := filepath.Join(t.TempDir(), fmt.Sprintf("v%d.db", startVersion))
+
+			db, err := sql.Open(DriverName, dbPath)
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			_, err = db.ExecContext(ctx, fmt.Sprintf(`
+				CREATE TABLE stops (
+					id TEXT PRIMARY KEY,
+					code TEXT,
+					name TEXT,
+					desc TEXT,
+					lat REAL NOT NULL,
+					lon REAL NOT NULL,
+					zone_id TEXT,
+					url TEXT,
+					location_type INTEGER DEFAULT 0,
+					timezone TEXT,
+					wheelchair_boarding INTEGER DEFAULT 0,
+					platform_code TEXT,
+					direction TEXT,
+					parent_station TEXT
+				) STRICT;
+				CREATE TABLE import_metadata (
+					id INTEGER PRIMARY KEY CHECK (id = 1),
+					file_hash TEXT NOT NULL,
+					import_time INTEGER NOT NULL,
+					file_source TEXT NOT NULL,
+					feed_expires_at INTEGER
+				) STRICT;
+				INSERT INTO import_metadata (id, file_hash, import_time, file_source)
+				VALUES (1, 'abc12345', 1000, 'https://example.com/gtfs.zip');
+				PRAGMA user_version = %d;
+			`, startVersion))
+			require.NoError(t, err)
+
+			require.NoError(t, performDatabaseMigration(ctx, db))
+
+			var userVersion int
+			require.NoError(t, db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion))
+			assert.Equal(t, schemaVersion, userVersion)
+
+			var colCount int
+			require.NoError(t, db.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM pragma_table_info('stops') WHERE name = 'tts_stop_name'`,
+			).Scan(&colCount))
+			assert.Equal(t, 1, colCount)
+
+			var fileSource string
+			require.NoError(t, db.QueryRowContext(ctx,
+				`SELECT file_source FROM import_metadata WHERE id = 1`,
+			).Scan(&fileSource))
+			assert.Empty(t, fileSource, "migration should invalidate file_source to trigger re-import")
+
+			// Verify a subsequent StoreGtfsData re-imports cleanly without panicking on FileHash[:8].
+			require.NoError(t, db.Close())
+			client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+
+			rabaBytes, err := os.ReadFile("../testdata/raba.zip")
+			require.NoError(t, err)
+			parsed, err := ParseGtfsData(rabaBytes, "https://example.com/gtfs.zip")
+			require.NoError(t, err)
+			imported, err := client.StoreGtfsData(ctx, parsed)
+			require.NoError(t, err)
+			assert.True(t, imported)
+		})
+	}
+}
+
+func TestStopTTSStopNamePersistence(t *testing.T) {
+	ctx := context.Background()
+	client := newTestClient(t)
+
+	_, err := client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:          "s_tts",
+		Name:        nulls.String("MLK Jr Way"),
+		Lat:         47.6,
+		Lon:         -122.3,
+		TtsStopName: nulls.NonEmptyString("Martin Luther King Junior Way"),
+	})
+	require.NoError(t, err)
+
+	_, err = client.Queries.CreateStop(ctx, CreateStopParams{
+		ID:          "s_no_tts",
+		Name:        nulls.String("Plain Stop"),
+		Lat:         47.61,
+		Lon:         -122.31,
+		TtsStopName: nulls.NonEmptyString(""),
+	})
+	require.NoError(t, err)
+
+	stopWithTTS, err := client.Queries.GetStop(ctx, "s_tts")
+	require.NoError(t, err)
+	assert.True(t, stopWithTTS.TtsStopName.Valid)
+	assert.Equal(t, "Martin Luther King Junior Way", stopWithTTS.TtsStopName.String)
+
+	stopWithoutTTS, err := client.Queries.GetStop(ctx, "s_no_tts")
+	require.NoError(t, err)
+	assert.False(t, stopWithoutTTS.TtsStopName.Valid)
+}
+
+func setupMigrationTestDB(t *testing.T, ctx context.Context, version int, extraDDL string) *sql.DB {
+	t.Helper()
+
+	db, err := sql.Open(DriverName, DSN(":memory:"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(ctx, fmt.Sprintf(`
+		%s
+		CREATE TABLE stop_times (
+			trip_id TEXT NOT NULL,
+			arrival_time INTEGER NOT NULL,
+			departure_time INTEGER NOT NULL,
+			stop_id TEXT NOT NULL,
+			stop_sequence INTEGER NOT NULL CHECK (stop_sequence >= 0),
+			stop_headsign TEXT,
+			pickup_type INTEGER DEFAULT 0 CHECK (
+				pickup_type IS NULL
+				OR pickup_type BETWEEN 0 AND 3
+			),
+			drop_off_type INTEGER DEFAULT 0 CHECK (
+				drop_off_type IS NULL
+				OR drop_off_type BETWEEN 0 AND 3
+			),
+			shape_dist_traveled REAL,
+			timepoint INTEGER DEFAULT 1 CHECK (timepoint IN (0, 1)),
+			CHECK (arrival_time <= departure_time),
+			PRIMARY KEY (trip_id, stop_sequence)
+		);
+		CREATE TABLE import_metadata (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			file_hash TEXT NOT NULL,
+			import_time INTEGER NOT NULL,
+			file_source TEXT NOT NULL,
+			feed_expires_at INTEGER
+		);
+		INSERT INTO import_metadata (id, file_hash, import_time, file_source) VALUES (1, 'old-hash', 0, 'old-source');
+		PRAGMA user_version = %d;
+	`, extraDDL, version))
+	require.NoError(t, err)
+
+	return db
+}
+
+func TestMigrationClearsImportMetadataFromV1(t *testing.T) {
+	ctx := t.Context()
+	db := setupMigrationTestDB(t, ctx, 1, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT);`)
+
+	err := performDatabaseMigration(ctx, db)
+	require.NoError(t, err)
+
+	var fileHash, fileSource string
+	err = db.QueryRowContext(ctx, `SELECT file_hash, file_source FROM import_metadata`).Scan(&fileHash, &fileSource)
+	require.NoError(t, err)
+	assert.Empty(t, fileHash)
+	assert.Empty(t, fileSource)
+}
+
+func TestMigrationClearsImportMetadataFromV2ThroughV4(t *testing.T) {
+	for _, version := range []int{2, 3, 4} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			ctx := t.Context()
+			db := setupMigrationTestDB(t, ctx, version, `CREATE TABLE stops (id TEXT PRIMARY KEY, code TEXT, tts_stop_name TEXT);`)
+			require.NoError(t, performDatabaseMigration(ctx, db))
+
+			var fileHash string
+			err := db.QueryRowContext(ctx, `SELECT file_hash FROM import_metadata`).Scan(&fileHash)
+			require.NoError(t, err)
+			assert.Empty(t, fileHash)
+		})
+	}
 }

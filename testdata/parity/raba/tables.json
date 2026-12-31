@@ -61,7 +61,11 @@
   },
   "stops": {
     "rows": 375,
-    "sha256": "66f63ec1df18d9e8fe5419579cdac6c2ca4d42b8d366d4ebef7715b7322d7617"
+    "sha256": "b0e7b27a2d3a7705abecf19b571129d3c6012f7ab4afb643b2989e81208d33dc"
+  },
+  "translations": {
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "trips": {
     "rows": 282,

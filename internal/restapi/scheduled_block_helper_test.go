@@ -610,6 +610,52 @@ func TestBlockTripIDsForServiceDate_FallsBackForBlocklessTrip(t *testing.T) {
 	assert.Equal(t, []string{"blockless"}, ids, "a trip with no block is its own one-trip block")
 }
 
+func TestBlockTripIDsForServiceDate_BlocklessTripSharesID(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	ctx := context.Background()
+	queries := api.GtfsManager.GtfsDB.Queries
+
+	// Retrieve an existing active service on rabaServiceDate.
+	serviceIDs, err := queries.GetActiveServiceIDsForDate(ctx, rabaServiceDate.Format("20060102"))
+	require.NoError(t, err)
+	require.NotEmpty(t, serviceIDs)
+	serviceID := serviceIDs[0]
+
+	// Use a dedicated route for this test to avoid polluting existing routes.
+	agencies := mustGetAgencies(t, api)
+	require.NotEmpty(t, agencies)
+	const testRouteID = "blockless-test-route"
+	_, err = queries.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+		ID:       testRouteID,
+		AgencyID: agencies[0].ID,
+		Type:     3,
+	})
+	require.NoError(t, err)
+
+	// Blockless trip 'X'
+	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID:        "X",
+		RouteID:   testRouteID,
+		ServiceID: serviceID,
+		BlockID:   nulls.String(""),
+	})
+	require.NoError(t, err)
+
+	// Trip 'Y' with block_id = "X"
+	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID:        "Y",
+		RouteID:   testRouteID,
+		ServiceID: serviceID,
+		BlockID:   nulls.String("X"),
+	})
+	require.NoError(t, err)
+
+	ids := api.blockTripIDsForServiceDate(ctx, "X", rabaServiceDate)
+	assert.ElementsMatch(t, []string{"Y", "X"}, ids,
+		"blockTripIDsForServiceDate for blockless trip X should return both trips sharing the block")
+}
+
 func TestLoadBlockTripData_PopulatesStopTimesAndShape(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -1943,6 +1989,49 @@ func TestProjectionOrdersShuttleStops(t *testing.T) {
 
 }
 
+// A loop trip that ends by revisiting its first stops took over 20 seconds to
+// project, because the solver started from a bound that forced every stop to
+// the end of the shape.
+func TestProjectionBoundsLoopRevisitingFirstStops(t *testing.T) {
+	const stopCount, revisits = 180, 4
+	shape, ids, stops := loopProjectionFixture(stopCount, revisits)
+	cumulative := preCalculateCumulativeDistances(shape)
+	done := make(chan []float64, 1)
+	go func() { done <- projectStopsInSequence(ids, stops, shape, cumulative) }()
+	var positions []float64
+	select {
+	case positions = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("projecting a loop trip did not finish within 2 seconds")
+	}
+	require.True(t, slices.IsSorted(positions))
+	for i, position := range positions[:stopCount] {
+		// The first time round, each stop projects onto its own vertex.
+		require.InDelta(t, cumulative[loopShapePointsPerStop*i], position, 5, "stop visit %d", i)
+	}
+}
+
+const loopShapePointsPerStop = 8
+
+// loopProjectionFixture is a closed loop with each stop just inside one of its
+// vertices. The trip goes once around and then revisits its first stops.
+func loopProjectionFixture(stopCount, revisits int) ([]gtfs.ShapePoint, []string, map[string]gtfsdb.Stop) {
+	const lat, lon, radius, inset = 28.6, 77.2, .15, .0002
+	shape := make([]gtfs.ShapePoint, loopShapePointsPerStop*stopCount+1)
+	for i := range shape {
+		angle := 2 * math.Pi * float64(i) / float64(len(shape)-1)
+		shape[i] = gtfs.ShapePoint{Latitude: lat + radius*math.Sin(angle), Longitude: lon + radius*math.Cos(angle)}
+	}
+	stops := make(map[string]gtfsdb.Stop, stopCount)
+	ids := make([]string, stopCount, stopCount+revisits)
+	for i := range ids {
+		angle := 2 * math.Pi * float64(i) / float64(stopCount)
+		ids[i] = fmt.Sprint(i)
+		stops[ids[i]] = gtfsdb.Stop{Lat: lat + (radius-inset)*math.Sin(angle), Lon: lon + (radius-inset)*math.Cos(angle)}
+	}
+	return shape, append(ids, ids[:revisits]...), stops
+}
+
 func shuttleProjectionFixture(shapePoints, stopCount int) ([]gtfs.ShapePoint, []string, map[string]gtfsdb.Stop) {
 	const terminalLongitude = .002
 	shape := make([]gtfs.ShapePoint, shapePoints)
@@ -2006,6 +2095,45 @@ func BenchmarkStopProjectionLarge(b *testing.B) {
 				ids[50], ids[51] = ids[51], ids[50]
 			}
 			benchmarkStopProjection(b, ids, stops, shape, preCalculateCumulativeDistances(shape))
+		})
+	}
+}
+
+func TestClosestProjectionAfter(t *testing.T) {
+	// A straight eastward shape on the equator with a repeated vertex, so
+	// positions along each segment are linear in longitude.
+	shape := []gtfs.ShapePoint{
+		{Latitude: 0, Longitude: 0},
+		{Latitude: 0, Longitude: 0.001},
+		{Latitude: 0, Longitude: 0.001},
+		{Latitude: 0, Longitude: 0.002},
+		{Latitude: 0, Longitude: 0.003},
+	}
+	cumulative := preCalculateCumulativeDistances(shape)
+	matcher := stopProjectionMatcher{shape: shape, cumulative: cumulative}
+	end := cumulative[len(cumulative)-1]
+	stopAt := func(lon float64) stopProjectionGeometry {
+		return stopProjectionGeometry{lat: 0, lon: lon, lonMetres: metresPerDegree}
+	}
+
+	tests := []struct {
+		name        string
+		stopLon     float64
+		minPosition float64
+		want        float64
+	}{
+		{"closest point is ahead", 0.0005, 0, cumulative[1] / 2},
+		{"inside a segment past its closest point", 0.0005, 0.75 * cumulative[1], 0.75 * cumulative[1]},
+		{"at a vertex followed by a repeated point", 0.0005, cumulative[1], cumulative[1]},
+		{"closest point on a later segment", 0.0025, cumulative[1], (cumulative[3] + cumulative[4]) / 2},
+		{"at the shape end", 0.0005, end, end},
+		{"past the shape end", 0.0005, end + 10, end + 10},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := matcher.closestProjectionAfter(stopAt(tt.stopLon), tt.minPosition)
+			require.InDelta(t, tt.want, got, 1e-6)
+			require.GreaterOrEqual(t, got, tt.minPosition)
 		})
 	}
 }
@@ -2168,4 +2296,41 @@ func TestRepeatedVisitsUseEarlierEquivalentPass(t *testing.T) {
 	cumulative := preCalculateCumulativeDistances(shape)
 	distances := projectStopsInSequence([]string{"A", "A"}, map[string]gtfsdb.Stop{"A": {}}, shape, cumulative)
 	require.Equal(t, []float64{0, cumulative[2]}, distances)
+}
+
+func TestPositionAndOrientationAtDistance_DuplicatePoints(t *testing.T) {
+	tests := []struct {
+		name     string
+		dis      float64
+		shape    []gtfsdb.GetShapePointsByTripIDRow
+		expected float64
+	}{
+		{
+			name: "Duplicates and non duplicates",
+			dis:  0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 41.0, Lon: -122.0},
+			},
+			expected: 90.0,
+		},
+		{
+			name: "Duplicates only",
+			dis:  0,
+			shape: []gtfsdb.GetShapePointsByTripIDRow{
+				{Lat: 40.0, Lon: -122.0},
+				{Lat: 40.0, Lon: -122.0},
+			},
+			expected: -1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			shape := shapeRowsToPoints(tc.shape)
+			_, got := positionAndOrientationAtDistance(shape, preCalculateCumulativeDistances(shape), tc.dis)
+			assert.InDelta(t, tc.expected, got, 1e-6)
+		})
+	}
 }

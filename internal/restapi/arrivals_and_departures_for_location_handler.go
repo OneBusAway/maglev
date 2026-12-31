@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,10 +31,6 @@ type arrivalsForLocationParams struct {
 	EmptyReturnsNotFound bool
 	IncludeReferences    bool
 }
-
-// maxRouteTypeValues bounds how many routeType values one request may send, so
-// a pathological query string cannot expand the per-route filter unboundedly.
-const maxRouteTypeValues = 100
 
 func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWriter, r *http.Request) {
 	params, fieldErrors := api.parseArrivalsForLocationParams(r)
@@ -112,7 +107,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		stops:    stops,
 		stopIDs:  combinedStopIDs(stops, agencies),
 		arrivals: arrivals,
-		nearby:   nearby,
+		nearby:   *nearby,
 	}, params.MaxCount)
 
 	// Entry situations are the ones Java puts on the entry: stop alerts for
@@ -139,9 +134,9 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 
 	// References cover only the retained entry results, not the stops and
 	// arrivals maxCount trimmed away.
-	refAcc := retainedAccumulator(lists.arrivals, lists.stopIDs, lists.nearby, acc, entrySituations, agencies)
+	refAcc := retainedAccumulator(lists.arrivals, lists.stopIDs, lists.nearby.stops, acc, entrySituations, agencies)
 
-	references, err := api.locationReferences(ctx, params.IncludeReferences, agencies, refAcc)
+	references, err := api.locationReferences(ctx, params, lists.nearby, agencies, refAcc)
 	if err != nil {
 		api.canceledOrServerErrorResponse(w, r, ctx, err)
 		return
@@ -151,7 +146,7 @@ func (api *RestAPI) arrivalsAndDeparturesForLocationHandler(w http.ResponseWrite
 		lists.arrivals,
 		*references,
 		lists.stopIDs,
-		lists.nearby,
+		lists.nearby.stops,
 		situationIDsFromRefs(entrySituations.refs),
 		lists.limitExceeded,
 		api.Clock,
@@ -183,7 +178,7 @@ type locationLists struct {
 	stops         []gtfsdb.Stop
 	stopIDs       []string
 	arrivals      []models.ArrivalAndDeparture
-	nearby        []models.StopWithDistance
+	nearby        nearbyLocationStops
 	limitExceeded bool
 }
 
@@ -193,7 +188,7 @@ func truncateLocationLists(lists locationLists, maxCount int) locationLists {
 	lists.stops, lists.limitExceeded = truncateSlice(lists.stops, maxCount, lists.limitExceeded)
 	lists.stopIDs, lists.limitExceeded = truncateSlice(lists.stopIDs, maxCount, lists.limitExceeded)
 	lists.arrivals, lists.limitExceeded = truncateSlice(lists.arrivals, maxCount, lists.limitExceeded)
-	lists.nearby, lists.limitExceeded = truncateSlice(lists.nearby, maxCount, lists.limitExceeded)
+	lists.nearby.stops, lists.limitExceeded = truncateSlice(lists.nearby.stops, maxCount, lists.limitExceeded)
 	return lists
 }
 
@@ -409,17 +404,24 @@ func buildCombinedRouteIndex(acc *arrivalsAccumulator, agencies *stopAgencyIndex
 // caller opted out with includeReferences=false.
 func (api *RestAPI) locationReferences(
 	ctx context.Context,
-	includeReferences bool,
+	params arrivalsForLocationParams,
+	nearby nearbyLocationStops,
 	agencies *stopAgencyIndex,
 	acc *arrivalsAccumulator,
 ) (*models.ReferencesModel, error) {
-	if !includeReferences {
+	if !params.IncludeReferences {
 		return models.NewEmptyReferences(), nil
+	}
+
+	routeIDsByStop, err := api.locationReferenceRouteIDs(ctx, nearby, agencies, params.QueryTime, acc.stopIDs)
+	if err != nil {
+		return nil, err
 	}
 
 	references, err := api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
 		fallbackAgencyID: agencies.fallbackAgencyID,
 		stopAgencies:     agencies.byStopID,
+		stopRouteIDs:     routeIDsByStop,
 	}, acc)
 	if err != nil {
 		return nil, err
@@ -427,6 +429,41 @@ func (api *RestAPI) locationReferences(
 
 	references.Situations = append(references.Situations, api.situationReferences(ctx, acc.situations.refs)...)
 	return references, nil
+}
+
+// locationReferenceRouteIDs filters routeIds for the searched and nearby stops
+// only. It applies the nearby route-type filter only to stops still listed as
+// nearby; a stop in both lists has one shared reference. Stops named only by a
+// trip status live in acc.statusStops, never in listedStopIDs, so their
+// references keep every route, as Java builds them without a service date.
+func (api *RestAPI) locationReferenceRouteIDs(ctx context.Context, nearby nearbyLocationStops, agencies *stopAgencyIndex, queryTime time.Time, listedStopIDs map[string]bool) (stopRouteSets, error) {
+	var uncheckedStops []string
+	for stopID := range listedStopIDs {
+		if _, checked := nearby.intervalRoutes[stopID]; !checked {
+			uncheckedStops = append(uncheckedStops, stopID)
+		}
+	}
+	intervalRoutes, err := api.activeRoutesForLocationStops(ctx, uncheckedStops, agencies, queryTime)
+	if err != nil {
+		return nil, err
+	}
+
+	nearbyIDs := make(map[string]bool, len(nearby.stops))
+	for _, stop := range nearby.stops {
+		nearbyIDs[stop.StopID] = true
+	}
+	routeIDsByStop := make(stopRouteSets, len(listedStopIDs))
+	for stopID := range listedStopIDs {
+		combinedID := utils.FormCombinedID(agencies.agencyIDFor(stopID), stopID)
+		if nearbyIDs[combinedID] {
+			routeIDsByStop[combinedID] = nearby.eligibleRoutes[stopID]
+		} else if routes, checked := nearby.intervalRoutes[stopID]; checked {
+			routeIDsByStop[combinedID] = routes
+		} else {
+			routeIDsByStop[combinedID] = intervalRoutes[stopID]
+		}
+	}
+	return routeIDsByStop, nil
 }
 
 // sendEmptyArrivalsForLocation answers a query that matched nothing. Unlike the
@@ -450,6 +487,12 @@ const nearbyBoxHalfSizeMeters = 100.0
 // interval (00:00-24:00). A trip reaching a stop only at 25:00 falls outside it.
 const defaultServiceIntervalEnd = 24 * time.Hour
 
+type nearbyLocationStops struct {
+	stops          []models.StopWithDistance
+	intervalRoutes stopRouteSets // includes every checked stop, even those with no active routes
+	eligibleRoutes stopRouteSets // interval routes that also match the requested route types
+}
+
 // nearbyStopsForLocation mirrors the Java nearby-stops rule: the union of the
 // stops within a 100 m square box around each matched stop (each excluding
 // itself), limited to stops served by a route running in the service interval,
@@ -464,14 +507,14 @@ func (api *RestAPI) nearbyStopsForLocation(
 	stops []gtfsdb.Stop,
 	agencies *stopAgencyIndex,
 	params arrivalsForLocationParams,
-) ([]models.StopWithDistance, error) {
+) (*nearbyLocationStops, error) {
 	// Candidate stops can lie beyond the primary search bounds.
 	nearIDs, err := api.nearbyStopCandidateIDs(ctx, stops)
 	if err != nil {
 		return nil, err
 	}
 	if len(nearIDs) == 0 {
-		return nil, nil
+		return &nearbyLocationStops{}, nil
 	}
 
 	bareIDs := make([]string, 0, len(nearIDs))
@@ -489,22 +532,21 @@ func (api *RestAPI) nearbyStopsForLocation(
 		return nil, err
 	}
 
-	// Java drops nearby stops served only by routes not running on the query
-	// date or interval (e.g. a seasonal shuttle outside its season). The active-date
-	// result is kept per route so the route-type filter below can require
-	// the same route to satisfy both conditions.
-	activeRoutesByStop, err := api.nearbyStopsActiveOnDate(ctx, bareIDs, agencies, params.QueryTime)
-	if err != nil {
-		return nil, err
-	}
-	activeOnDate := activeStopsFromRoutes(activeRoutesByStop)
-
-	servesRouteType, err := api.stopsServingRouteTypes(ctx, bareIDs, params.RouteTypes, activeRoutesByStop)
+	intervalRoutes, err := api.activeRoutesForLocationStops(ctx, bareIDs, agencies, params.QueryTime)
 	if err != nil {
 		return nil, err
 	}
 
-	return buildNearbyResults(nearbyStops, servesRouteType, activeOnDate, combinedByBare, params.Location), nil
+	eligibleRoutes, err := api.filterLocationRoutesByType(ctx, bareIDs, params.RouteTypes, intervalRoutes)
+	if err != nil {
+		return nil, err
+	}
+
+	return &nearbyLocationStops{
+		stops:          buildNearbyResults(nearbyStops, eligibleRoutes, combinedByBare, params.Location),
+		intervalRoutes: intervalRoutes,
+		eligibleRoutes: eligibleRoutes,
+	}, nil
 }
 
 // nearbyStopCandidateIDs queries the union of the per-stop boxes before
@@ -593,17 +635,12 @@ func (api *RestAPI) combinedIDsForNearbyStops(ctx context.Context, bareIDs []str
 	return combinedByBare, nil
 }
 
-// buildNearbyResults keeps the nearby stops passing the route-type and
-// service-interval filters, measuring each against the centre of the search
-// area and ordering nearest first. A nil servesRouteType means no route-type
-// filter is active, so every stop is kept rather than none.
-func buildNearbyResults(nearbyStops []gtfsdb.Stop, servesRouteType, activeOnDate map[string]bool, combinedByBare map[string]string, loc *internalgtfs.LocationParams) []models.StopWithDistance {
+// buildNearbyResults keeps stops with at least one eligible route and orders
+// them by distance from the centre of the search area.
+func buildNearbyResults(nearbyStops []gtfsdb.Stop, eligibleRoutes stopRouteSets, combinedByBare map[string]string, loc *internalgtfs.LocationParams) []models.StopWithDistance {
 	results := make([]models.StopWithDistance, 0, len(nearbyStops))
 	for _, stop := range nearbyStops {
-		if servesRouteType != nil && !servesRouteType[stop.ID] {
-			continue
-		}
-		if !activeOnDate[stop.ID] {
+		if len(eligibleRoutes[stop.ID]) == 0 {
 			continue
 		}
 		results = append(results, models.StopWithDistance{
@@ -621,14 +658,12 @@ func buildNearbyResults(nearbyStops []gtfsdb.Stop, servesRouteType, activeOnDate
 	return results
 }
 
-// nearbyStopsActiveOnDate reports which routes serve each stop on the query
-// date's service interval in that stop's own agency timezone. Stops sharing a
-// timezone are queried together so one request still costs one service-date
-// lookup per timezone rather than one per stop.
-func (api *RestAPI) nearbyStopsActiveOnDate(ctx context.Context, stopIDs []string, agencies *stopAgencyIndex, queryTime time.Time) (map[string]map[string]bool, error) {
-	active := make(map[string]map[string]bool, len(stopIDs))
+// activeRoutesForLocationStops reports which routes visit each requested stop
+// during the service interval in that stop's own agency timezone. An empty set
+// marks a checked stop with no visits.
+func (api *RestAPI) activeRoutesForLocationStops(ctx context.Context, stopIDs []string, agencies *stopAgencyIndex, queryTime time.Time) (stopRouteSets, error) {
 	if len(stopIDs) == 0 {
-		return active, nil
+		return nil, nil
 	}
 
 	groups, err := groupStopsByLocation(ctx, stopIDs, agencies)
@@ -636,6 +671,10 @@ func (api *RestAPI) nearbyStopsActiveOnDate(ctx context.Context, stopIDs []strin
 		return nil, err
 	}
 
+	active := make(stopRouteSets, len(stopIDs))
+	for _, stopID := range stopIDs {
+		active[stopID] = nil
+	}
 	for loc, ids := range groups {
 		if err := api.collectActiveRoutesForGroup(ctx, loc, ids, queryTime, active); err != nil {
 			return nil, err
@@ -660,7 +699,7 @@ func groupStopsByLocation(ctx context.Context, stopIDs []string, agencies *stopA
 
 // collectActiveRoutesForGroup records the routes serving one timezone
 // bucket on its local service date.
-func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.Location, ids []string, queryTime time.Time, active map[string]map[string]bool) error {
+func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.Location, ids []string, queryTime time.Time, active stopRouteSets) error {
 	serviceIDs, err := api.activeServiceIDsForLocation(ctx, loc, queryTime)
 	if err != nil {
 		return err
@@ -683,7 +722,7 @@ func (api *RestAPI) collectActiveRoutesForGroup(ctx context.Context, loc *time.L
 		return err
 	}
 	for _, row := range rows {
-		recordActiveRoute(active, row.StopID, row.AgencyID, row.RouteID)
+		recordStopRoute(active, row.StopID, utils.FormCombinedID(row.AgencyID, row.RouteID))
 	}
 	return nil
 }
@@ -695,37 +734,18 @@ func (api *RestAPI) activeServiceIDsForLocation(ctx context.Context, loc *time.L
 	return api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetActiveServiceIDsForDate(ctx, dateStr)
 }
 
-// recordActiveRoute keeps one agency-prefixed route ID for a stop.
-func recordActiveRoute(active map[string]map[string]bool, stopID, agencyID, routeID string) {
-	combinedID := utils.FormCombinedID(agencyID, routeID)
-	routes, ok := active[stopID]
-	if !ok {
-		routes = make(map[string]bool)
-		active[stopID] = routes
+func recordStopRoute(routesByStop stopRouteSets, stopID, routeID string) {
+	if routesByStop[stopID] == nil {
+		routesByStop[stopID] = make(map[string]bool)
 	}
-	routes[combinedID] = true
+	routesByStop[stopID][routeID] = true
 }
 
-// activeStopsFromRoutes reduces per-route activity to the per-stop boolean
-// buildNearbyResults expects.
-func activeStopsFromRoutes(activeRoutesByStop map[string]map[string]bool) map[string]bool {
-	active := make(map[string]bool, len(activeRoutesByStop))
-	for stopID := range activeRoutesByStop {
-		active[stopID] = true
-	}
-	return active
-}
-
-// stopsServingRouteTypes reports which of the given stops are served by at
-// least one active route of an allowed type. The active set holds the
-// agency-prefixed route IDs running in the service interval, so a stop served by
-// one route of the right type and another route in the interval is not
-// kept unless a single route satisfies both. It returns nil when no filter
-// is active, which callers read as "keep everything" rather than
-// "keep nothing".
-func (api *RestAPI) stopsServingRouteTypes(ctx context.Context, stopIDs []string, routeTypes []int, activeRoutesByStop map[string]map[string]bool) (map[string]bool, error) {
+// filterLocationRoutesByType keeps only routes satisfying both the interval and
+// route-type filters. The interval sets are also used for primary stops.
+func (api *RestAPI) filterLocationRoutesByType(ctx context.Context, stopIDs []string, routeTypes []int, intervalRoutes stopRouteSets) (stopRouteSets, error) {
 	if len(routeTypes) == 0 {
-		return nil, nil
+		return intervalRoutes, nil
 	}
 
 	rows, err := utils.QueryInBatches(ctx, stopIDs, api.GtfsManager.GtfsDB.Queries.GetRoutesForStops)
@@ -733,15 +753,15 @@ func (api *RestAPI) stopsServingRouteTypes(ctx context.Context, stopIDs []string
 		return nil, err
 	}
 
-	matching := make(map[string]bool, len(stopIDs))
+	matching := make(stopRouteSets, len(stopIDs))
 	for _, row := range rows {
 		if !isRouteTypeAllowed(row.Type, routeTypes) {
 			continue
 		}
-		if !activeRoutesByStop[row.StopID][utils.FormCombinedID(row.AgencyID, row.ID)] {
-			continue
+		routeID := utils.FormCombinedID(row.AgencyID, row.ID)
+		if intervalRoutes[row.StopID][routeID] {
+			recordStopRoute(matching, row.StopID, routeID)
 		}
-		matching[row.StopID] = true
 	}
 	return matching, nil
 }
@@ -908,17 +928,19 @@ func (api *RestAPI) parseArrivalsForLocationParams(r *http.Request) (arrivalsFor
 		}
 	}
 
-	params.Before = parseMinutesValue(queryParams, "minutesBefore", params.Before, maxArrivalWindow, addError)
-	params.After = parseMinutesValue(queryParams, "minutesAfter", params.After, maxArrivalWindow, addError)
-	params.FrequencyBefore = parseMinutesValue(queryParams, "frequencyMinutesBefore", params.FrequencyBefore, maxArrivalWindow, addError)
-	params.FrequencyAfter = parseMinutesValue(queryParams, "frequencyMinutesAfter", params.FrequencyAfter, maxArrivalWindow, addError)
+	params.Before = parseMinutesValue(queryParams, "minutesBefore", params.Before, addError)
+	params.After = parseMinutesValue(queryParams, "minutesAfter", params.After, addError)
+	params.FrequencyBefore = parseMinutesValue(queryParams, "frequencyMinutesBefore", params.FrequencyBefore, addError)
+	params.FrequencyAfter = parseMinutesValue(queryParams, "frequencyMinutesAfter", params.FrequencyAfter, addError)
 	// Only epoch millis and yyyy-MM-dd_HH-mm-ss are accepted. In particular
 	// signed values and date-only values fail here, at parse time, so a bad
 	// time reports 400 even when the stop search finds nothing. The datetime
 	// itself resolves after agencies are known; see the handler.
 	params.TimeParam, fieldErrors = utils.ParseArrivalTimeParam(queryParams.Get("time"), fieldErrors)
 	params.MaxCount = parseArrivalsForLocationMaxCount(queryParams, addError)
-	params.RouteTypes = parseRouteTypesParam(queryParams, addError)
+	// routeType filters arrivals and nearby stops only — matching Java, the stop
+	// search itself is unfiltered, so stopIds is unaffected by routeType.
+	params.RouteTypes, fieldErrors = utils.ParseRouteTypesParam(queryParams, fieldErrors)
 	params.EmptyReturnsNotFound, fieldErrors = utils.ParseBoolParam(queryParams, "emptyReturnsNotFound", false, fieldErrors)
 	params.IncludeReferences, fieldErrors = ShouldIncludeReferences(r, fieldErrors)
 
@@ -934,35 +956,4 @@ func parseArrivalsForLocationMaxCount(queryParams map[string][]string, addError 
 		}
 	}
 	return maxCount
-}
-
-// parseRouteTypesParam reads the comma-delimited routeType filter. Note this
-// filters arrivals and nearby stops only — matching Java, the stop search
-// itself is unfiltered, so stopIds is unaffected by routeType.
-func parseRouteTypesParam(queryParams map[string][]string, addError func(string, string)) []int {
-	values, ok := queryParams["routeType"]
-	if !ok || len(values) == 0 || values[0] == "" {
-		return nil
-	}
-
-	tokens := strings.Split(values[0], ",")
-	if len(tokens) > maxRouteTypeValues {
-		addError("routeType", "too many values")
-		return nil
-	}
-
-	routeTypes := make([]int, 0, len(tokens))
-	for _, token := range tokens {
-		token = strings.TrimSpace(token)
-		if token == "" {
-			continue
-		}
-		routeType, err := strconv.ParseInt(token, 10, 32)
-		if err != nil {
-			addError("routeType", "must be a comma-delimited list of integers")
-			return nil
-		}
-		routeTypes = append(routeTypes, int(routeType))
-	}
-	return routeTypes
 }

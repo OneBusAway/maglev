@@ -229,24 +229,27 @@ func TestRouteSearchHandlerSorting(t *testing.T) {
 // a route that belongs on the first sorted page get dropped in favor of one that
 // doesn't.
 func TestRouteSearchHandlerPaginationBoundary(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
-
-	_, fullModel := callAPIHandler[RoutesResponse](t, api, routeSearchURL(url.Values{"input": {"1"}, "maxCount": {"250"}}))
-	require.GreaterOrEqual(t, len(fullModel.Data.List), 3, "need multiple matches to exercise the pagination boundary")
-
 	tests := []struct {
 		name     string
+		input    string
 		maxCount int
 	}{
-		{"first page of four", 4},
-		{"first page of five", 5},
+		{"first page of four", "1", 4},
+		{"first page of five", "1", 5},
+		// FTS5 ranks route 9 last of the ten "r" matches, though it sorts fifth by name.
+		{"low-relevance match on the first page", "r", 5},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+
+			_, fullModel := callAPIHandler[RoutesResponse](t, api, routeSearchURL(url.Values{"input": {tt.input}, "maxCount": {"250"}}))
+			require.Greater(t, len(fullModel.Data.List), tt.maxCount, "need more matches than maxCount to exercise the pagination boundary")
+
 			resp, model := callAPIHandler[RoutesResponse](t, api,
-				routeSearchURL(url.Values{"input": {"1"}, "maxCount": {strconv.Itoa(tt.maxCount)}}))
+				routeSearchURL(url.Values{"input": {tt.input}, "maxCount": {strconv.Itoa(tt.maxCount)}}))
 
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			require.Len(t, model.Data.List, tt.maxCount)
@@ -278,6 +281,37 @@ func TestRouteSearchHandlerContextCancellation(t *testing.T) {
 	mux.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusGatewayTimeout, w.Code)
+}
+
+// TestRouteSearchHandlerMultiWordInput verifies that multi-word input matches
+// routes whose name starts with the phrase, like Java's whole-name prefix keys,
+// instead of any route that contains one of the words.
+func TestRouteSearchHandlerMultiWordInput(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		wantRoutes []models.Route
+	}{
+		{"single word is unchanged", "Shasta", []models.Route{testdata.Route17}},
+		{"phrase is a name prefix", "Shasta View", []models.Route{testdata.Route17}},
+		{"phrase prefix ends mid-word", "Shasta View/Shasta Coll", []models.Route{testdata.Route17}},
+		{"separator in input is ignored", "Shasta - View", []models.Route{testdata.Route17}},
+		{"only one word matches", "Shasta Airport", []models.Route{}},
+		{"words match but not at the name start", "Shasta College", []models.Route{}},
+		{"words match in reverse order", "View Shasta", []models.Route{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+
+			resp, model := callAPIHandler[RoutesResponse](t, api, routeSearchURL(url.Values{"input": {tt.input}}))
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tt.wantRoutes, model.Data.List)
+		})
+	}
 }
 
 // TestRouteSearchHandlerOmitsAmbientSituations verifies that matching route alerts

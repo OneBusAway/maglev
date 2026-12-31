@@ -10,7 +10,7 @@ cleanup() { rm -f "$TMP"; }
 trap cleanup EXIT
 
 echo "Checking upstream OpenAPI spec for changes..."
-curl -sSfL "$UPSTREAM_URL" -o "$TMP"
+curl -sSfL --retry 5 "$UPSTREAM_URL" -o "$TMP"
 
 # Skip the 2-line header when comparing
 if tail -n +3 "$LOCAL" | cmp -s "$TMP" -; then

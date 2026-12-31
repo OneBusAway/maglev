@@ -720,7 +720,7 @@ func TestVehiclesBlockTripSequenceAtSkippedMidnightStartInstant(t *testing.T) {
 	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 
 	const vehicleID = "v-sat-block"
-	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "sat-trip-2", "R", internalgtfs.MockVehicleOptions{})
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, "sat-trip-2", "R", internalgtfs.MockVehicleOptions{Timestamp: &startInstant})
 
 	params := url.Values{"time": {strconv.FormatInt(startInstant.UnixMilli(), 10)}}
 	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("A", params))
