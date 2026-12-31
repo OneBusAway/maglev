@@ -777,7 +777,7 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 		}
 		// Validate rejects a half-set legacy pair, so it is complete or empty.
 		if feed.RealTimeAuthHeaderName != "" && feed.RealTimeAuthHeaderValue != "" {
-			if _, exists := headers[feed.RealTimeAuthHeaderName]; !exists {
+			if !hasHeader(headers, feed.RealTimeAuthHeaderName) {
 				headers[feed.RealTimeAuthHeaderName] = feed.RealTimeAuthHeaderValue
 			} else {
 				slog.Warn("Legacy auth header key conflicts with headers map; legacy value discarded",
@@ -812,6 +812,17 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 	}
 
 	return cfg, nil
+}
+
+// hasHeader reports whether headers sets name. Header names are
+// case-insensitive, so "authorization" and "Authorization" are the same one.
+func hasHeader(headers map[string]string, name string) bool {
+	for key := range headers {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // warnIgnoredStaticFeeds logs the static feeds after the first, which the
