@@ -15,13 +15,18 @@ if [ -f "$ZIP_PATH" ]; then
 fi
 
 mkdir -p "$OUT_DIR"
+# Only a complete download may become trimet.zip, because later runs skip the
+# download when that file exists.
+TMP_PATH="$ZIP_PATH.part"
+trap 'rm -f "$TMP_PATH"' EXIT
 echo "Downloading TriMet GTFS to $ZIP_PATH ..."
 if command -v curl &>/dev/null; then
-  curl -sSL -o "$ZIP_PATH" "$URL"
+  curl -sSfL -o "$TMP_PATH" "$URL"
 elif command -v wget &>/dev/null; then
-  wget -q -O "$ZIP_PATH" "$URL"
+  wget -q -O "$TMP_PATH" "$URL"
 else
   echo "Error: need curl or wget"
   exit 1
 fi
+mv "$TMP_PATH" "$ZIP_PATH"
 echo "Done: $ZIP_PATH"
