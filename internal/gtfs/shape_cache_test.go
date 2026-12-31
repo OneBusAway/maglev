@@ -149,7 +149,7 @@ func TestRecentShapesDeduplicatesOnce(t *testing.T) {
 		{Lat: 0, Lon: 1, ShapePtSequence: 2},
 	}
 	res := dedupShapePointsWithDistance(clean, false)
-	assert.Equal(t, &clean[0], &res.points[0])
+	assert.Same(t, &clean[0], &res.points[0])
 	assert.Nil(t, res.repeatedSeqs)
 }
 
