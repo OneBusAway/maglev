@@ -4035,30 +4035,28 @@ func (q *Queries) GetStop(ctx context.Context, id string) (Stop, error) {
 
 const getStopBoundsPerAgency = `-- name: GetStopBoundsPerAgency :many
 SELECT
-    r.agency_id,
-    COUNT(*) AS cnt,
+    sa.agency_id,
     CAST(MIN(s.lat) AS REAL) AS min_lat,
     CAST(MAX(s.lat) AS REAL) AS max_lat,
     CAST(MIN(s.lon) AS REAL) AS min_lon,
     CAST(MAX(s.lon) AS REAL) AS max_lon
 FROM
-    routes r
-    JOIN trips t ON t.route_id = r.id
-    JOIN stop_times st ON st.trip_id = t.id
-    JOIN stops s ON s.id = st.stop_id
+    stop_agencies sa
+    JOIN stops s ON s.id = sa.stop_id
 GROUP BY
-    r.agency_id
+    sa.agency_id
 `
 
 type GetStopBoundsPerAgencyRow struct {
 	AgencyID string
-	Cnt      int64
 	MinLat   float64
 	MaxLat   float64
 	MinLon   float64
 	MaxLon   float64
 }
 
+// Reads stop_agencies, so build that first; it already holds each served stop once per
+// agency, which saves another walk over stop_times.
 func (q *Queries) GetStopBoundsPerAgency(ctx context.Context) ([]GetStopBoundsPerAgencyRow, error) {
 	rows, err := q.query(ctx, q.getStopBoundsPerAgencyStmt, getStopBoundsPerAgency)
 	if err != nil {
@@ -4070,7 +4068,6 @@ func (q *Queries) GetStopBoundsPerAgency(ctx context.Context) ([]GetStopBoundsPe
 		var i GetStopBoundsPerAgencyRow
 		if err := rows.Scan(
 			&i.AgencyID,
-			&i.Cnt,
 			&i.MinLat,
 			&i.MaxLat,
 			&i.MinLon,

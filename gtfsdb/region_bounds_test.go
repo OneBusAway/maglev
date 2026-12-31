@@ -72,6 +72,46 @@ func TestStoreGtfsData_StoresAgencyRegionBounds(t *testing.T) {
 	assert.Equal(t, regionBoundsFeedRows, listRegionBounds(t, client))
 }
 
+// TestStoreGtfsData_SharedStopWidensEveryServingAgency has agency_2 also stop at
+// agency_1's stop_2, twice. The stop must count for both agencies.
+func TestStoreGtfsData_SharedStopWidensEveryServingAgency(t *testing.T) {
+	feed := regionBoundsFeed()
+	feed["stop_times.txt"] += "trip_2,07:20:00,07:20:00,stop_2,3\ntrip_2,07:30:00,07:30:00,stop_2,4\n"
+	client := newRegionBoundsClient(t)
+	require.NoError(t, storeFeed(t, client, feed, "feed-a"))
+
+	assert.Equal(t, []AgencyRegionBound{
+		regionBoundsFeedRows[0],
+		{AgencyID: "agency_2", Lat: 29, Lon: -49.5, LatSpan: 38, LonSpan: 143},
+	}, listRegionBounds(t, client))
+}
+
+// TestRegionBoundsUpgradeReimportsAnUnchangedFeed upgrades a version 6 database,
+// which has no bounds table, and loads the same feed again. Skipping that import
+// would leave the table empty, which looks like a feed with no coverage.
+func TestRegionBoundsUpgradeReimportsAnUnchangedFeed(t *testing.T) {
+	ctx := t.Context()
+	client := newRegionBoundsClient(t)
+	feed := writeGTFSZip(t, regionBoundsFeed())
+	store := func() bool {
+		parsed, err := ParseGtfsData(feed, "feed-a")
+		require.NoError(t, err)
+		changed, err := client.StoreGtfsData(ctx, parsed)
+		require.NoError(t, err)
+		return changed
+	}
+	require.True(t, store())
+	require.False(t, store(), "without an upgrade the same feed is skipped")
+
+	_, err := client.DB.ExecContext(ctx, "DROP TABLE agency_region_bounds; PRAGMA user_version = 6")
+	require.NoError(t, err)
+	require.NoError(t, performDatabaseMigration(ctx, client.DB))
+	require.Empty(t, listRegionBounds(t, client))
+
+	require.True(t, store())
+	assert.Equal(t, regionBoundsFeedRows, listRegionBounds(t, client))
+}
+
 func TestStoreGtfsData_ReplacesAgencyRegionBoundsOnChangedFeed(t *testing.T) {
 	client := newRegionBoundsClient(t)
 	require.NoError(t, storeFeed(t, client, regionBoundsFeed(), "feed-a"))
@@ -92,6 +132,7 @@ func TestBuildAgencyRegionBounds_ClearsRowsWhenNoStopIsServed(t *testing.T) {
 
 	_, err := client.DB.ExecContext(ctx, "DELETE FROM stop_times")
 	require.NoError(t, err)
+	require.NoError(t, buildStopIndexes(ctx, client.Queries))
 	require.NoError(t, buildAgencyRegionBounds(ctx, client.Queries))
 
 	assert.Empty(t, listRegionBounds(t, client))

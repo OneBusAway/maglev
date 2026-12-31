@@ -13,7 +13,7 @@ func roundTo7(v float64) float64 {
 }
 
 // buildAgencyRegionBounds repopulates agency_region_bounds from the stops each agency's
-// routes serve. The table is rebuilt rather than updated in place because an import
+// routes serve, read from stop_agencies, which must already be built. The table is rebuilt rather than updated in place because an import
 // replaces the whole feed, and an agency can lose all its stops between feed versions.
 // It runs in the import transaction, so a failure here rolls back the whole import and
 // never leaves new stops with old bounds.
