@@ -45,7 +45,7 @@ func (f *feedFile) importHash(config Config) string {
 
 // identity names an import of this feed in import_metadata.
 func (f *feedFile) identity(config Config) gtfsdb.FeedIdentity {
-	return gtfsdb.FeedIdentity{Hash: f.importHash(config), Source: config.GtfsURL}
+	return gtfsdb.FeedIdentity{Hash: f.importHash(config), Source: config.GtfsURL, FeedID: config.staticFeedID()}
 }
 
 // close closes and removes the private copy, if there is one.
