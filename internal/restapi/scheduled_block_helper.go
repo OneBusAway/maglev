@@ -879,6 +879,8 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 
 	rows, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetBlockStopTimesWithDistanceForTripIDs)
 	if err != nil {
+		warnIfRealDBError(err, "loadBlockTripData: stop time lookup failed, omitting block metrics",
+			slog.Int("trip_count", len(tripIDs)))
 		return nil
 	}
 	stopTimesByTrip := make(map[string][]gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow, len(tripIDs))
