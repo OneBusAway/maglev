@@ -695,15 +695,41 @@ func selectFrequency(freqs []gtfsdb.Frequency, serviceDate, effectiveTime time.T
 }
 
 // selectFrequencyFromStart is selectFrequency with the windows measured from serviceStart.
-func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time) *gtfsdb.Frequency {
+// When window bounds (before, after) are supplied, it falls back to interval overlap
+// before choosing the closest entry.
+func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time, window ...time.Duration) *gtfsdb.Frequency {
+	if len(freqs) == 0 {
+		return nil
+	}
+	q := effectiveTime.Sub(serviceStart).Nanoseconds()
 	for i := range freqs {
-		start := serviceStart.Add(time.Duration(freqs[i].StartTime))
-		end := serviceStart.Add(time.Duration(freqs[i].EndTime))
-		if !effectiveTime.Before(start) && effectiveTime.Before(end) {
+		if q >= freqs[i].StartTime && q < freqs[i].EndTime {
 			return &freqs[i]
 		}
 	}
+	if len(window) >= 2 && (window[0] > 0 || window[1] > 0) {
+		return frequencyNearWindow(freqs, q, window[0], window[1])
+	}
 	return &freqs[0]
+}
+
+// frequencyNearWindow returns the first row overlapping [q-before, q+after],
+// or the row with the endpoint closest to q when none overlaps. q is in
+// nanoseconds from the service start, and freqs must not be empty.
+func frequencyNearWindow(freqs []gtfsdb.Frequency, q int64, before, after time.Duration) *gtfsdb.Frequency {
+	wStart, wEnd := q-before.Nanoseconds(), q+after.Nanoseconds()
+	for i := range freqs {
+		if freqs[i].EndTime >= wStart && freqs[i].StartTime <= wEnd {
+			return &freqs[i]
+		}
+	}
+	best, minDist := &freqs[0], min(absInt64(q-freqs[0].StartTime), absInt64(q-freqs[0].EndTime))
+	for i := 1; i < len(freqs); i++ {
+		if d := min(absInt64(q-freqs[i].StartTime), absInt64(q-freqs[i].EndTime)); d < minDist {
+			best, minDist = &freqs[i], d
+		}
+	}
+	return best
 }
 
 // fetchFrequenciesForTrips batch-fetches frequency rows for tripIDs, batching

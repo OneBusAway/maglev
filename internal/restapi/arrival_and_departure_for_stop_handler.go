@@ -347,7 +347,16 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		api.serverErrorResponse(w, r, freqErr)
 		return
 	}
+	frequencyRow := frequencyStop{
+		arrival:        matchedStopTime.ArrivalTime,
+		departure:      matchedStopTime.DepartureTime,
+		firstDeparture: orderedStopTimes[0].DepartureTime,
+	}
+	frequency := singleArrivalFrequency(frequencyRow, freqRows, serviceStart, currentTime, defaultFrequencyBefore, defaultFrequencyAfter)
 	freqMap := map[string][]gtfsdb.Frequency{tripID: freqRows}
+	if frequency != nil {
+		freqMap[tripID] = []gtfsdb.Frequency{*frequency}
+	}
 
 	// Use serviceMidnight (not the raw user-supplied serviceDate, which may
 	// carry a wall-clock time portion) for all schedule math — matches Java's
@@ -442,11 +451,8 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	)
 	applyVehicleRecordUpdateTime(arrival, status, statusExtras)
 
-	// The arrival's frequency uses the window-matched row fetched above.
-	if len(freqRows) > 0 {
-		converted := models.NewFrequencyFromServiceStart(*selectFrequencyFromStart(freqRows, serviceStart, currentTime), serviceStart)
-		arrival.Frequency = &converted
-	}
+	// The arrival and its trip status report the same frequency.
+	applyFrequency(arrival, frequencyRow, frequency, serviceStart, currentTime, defaultFrequencyBefore)
 
 	references := models.NewEmptyReferences()
 
