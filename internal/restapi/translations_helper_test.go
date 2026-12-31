@@ -17,6 +17,7 @@ const (
 	translationTripID   = "tr-trip"
 	translationStop1ID  = "tr-stop-1"
 	translationStop2ID  = "tr-stop-2"
+	translationParentID = "tr-parent"
 )
 
 func basicTranslationsFiles() map[string]string {
@@ -27,15 +28,17 @@ func basicTranslationsFiles() map[string]string {
 			translationRouteID + "," + translationAgencyID + ",TR,Test Route,3\n",
 		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
 			"tr-svc,1,1,1,1,1,1,1,20240101,20991231\n",
-		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
-			translationStop1ID + ",Central Station,37.7749,-122.4194\n" +
-			translationStop2ID + ",West Station,37.7849,-122.4094\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+			translationParentID + ",Central Station Hub,37.7749,-122.4194,1,\n" +
+			translationStop1ID + ",Central Station,37.7749,-122.4194,0," + translationParentID + "\n" +
+			translationStop2ID + ",West Station,37.7849,-122.4094,0,\n",
 		"trips.txt": "route_id,service_id,trip_id,trip_headsign\n" +
 			translationRouteID + ",tr-svc," + translationTripID + ",Downtown\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
 			translationTripID + ",10:00:00,10:00:00," + translationStop1ID + ",1\n" +
 			translationTripID + ",10:10:00,10:10:00," + translationStop2ID + ",2\n",
 		"translations.txt": "table_name,field_name,record_id,record_sub_id,field_value,language,translation\n" +
+			"stops,stop_name," + translationParentID + ",,,nl,Centraal Station Hub\n" +
 			"stops,stop_name," + translationStop1ID + ",,,fr,Gare Centrale\n" +
 			"stops,stop_name," + translationStop1ID + ",,,fr-CA,Gare Centrale CA\n" +
 			"stops,stop_name," + translationStop1ID + ",,,nl,Centraal Station\n" +

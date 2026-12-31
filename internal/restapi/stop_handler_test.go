@@ -909,6 +909,7 @@ func TestStopHandlerTranslatesStop(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.RealClock{},
 		"stop-translations.zip", basicTranslationsFiles())
 	combinedStopID := utils.FormCombinedID(translationAgencyID, translationStop1ID)
+	combinedParentID := utils.FormCombinedID(translationAgencyID, translationParentID)
 
 	resp, model := callAPIHandler[StopEntryResponse](t, api,
 		"/api/where/stop/"+combinedStopID+".json?key=TEST&lang=nl")
@@ -916,4 +917,13 @@ func TestStopHandlerTranslatesStop(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Contains(t, resp.Header.Values("Vary"), "Accept-Language")
 	assert.Equal(t, "Centraal Station", model.Data.Entry.Name)
+
+	var parentName string
+	for _, s := range model.Data.References.Stops {
+		if s.ID == combinedParentID {
+			parentName = s.Name
+			break
+		}
+	}
+	assert.Equal(t, "Centraal Station Hub", parentName)
 }

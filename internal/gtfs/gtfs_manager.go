@@ -450,11 +450,15 @@ func (manager *Manager) clearTranslations() {
 	manager.translationsCache.Store(newTranslationCache())
 }
 
-func (manager *Manager) setTranslations(translations []gtfsdb.Translation) {
+func (manager *Manager) setTranslations(translations []gtfsdb.Translation, agencyLangs []string) {
 	manager.translationsMutex.Lock()
 	defer manager.translationsMutex.Unlock()
 
 	newCache := newTranslationCache()
+
+	for _, agencyLang := range agencyLangs {
+		newCache.Languages[utils.NormalizeLang(agencyLang)] = struct{}{}
+	}
 
 	for _, trans := range translations {
 		if trans.Translation == "" {
