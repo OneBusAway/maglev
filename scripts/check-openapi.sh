@@ -12,7 +12,7 @@ trap cleanup EXIT
 echo "Checking upstream OpenAPI spec for changes..."
 # Some curl versions exit 0 when Retry-After is longer than --retry-max-time, so
 # also check that the file has content.
-if ! curl -sSfL --retry 5 --retry-max-time 60 "$UPSTREAM_URL" -o "$TMP" || [ ! -s "$TMP" ]; then
+if ! curl --proto '=https' -sSfL --retry 5 --retry-max-time 60 "$UPSTREAM_URL" -o "$TMP" || [ ! -s "$TMP" ]; then
     echo "ERROR: could not download the upstream openapi.yml" >&2
     exit 1
 fi

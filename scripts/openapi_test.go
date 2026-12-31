@@ -115,7 +115,11 @@ func setUpOpenAPIScript(t *testing.T, name, localSpec, serverURL string) string 
 	source, err := os.ReadFile(name)
 	require.NoError(t, err)
 	require.Contains(t, string(source), upstreamURL)
-	script := strings.ReplaceAll(string(source), upstreamURL, serverURL+"/openapi.yml")
+	// The test server uses plain HTTP.
+	script := strings.NewReplacer(
+		upstreamURL, serverURL+"/openapi.yml",
+		"--proto '=https'", "--proto '=http'",
+	).Replace(string(source))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "scripts"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "scripts", name), []byte(script), 0o755))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "testdata"), 0o755))
