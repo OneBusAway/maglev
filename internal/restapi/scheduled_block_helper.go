@@ -487,6 +487,7 @@ func populateSnapshotCache(
 // active trip by comparing DistanceAlongBlock to those offsets — Java's
 // ScheduledBlockLocationServiceImpl.getScheduledBlockLocationBetweenStop
 // Times:337-352 picks by distance-along-block, not clock time.
+// Sets totalDist on each shapeless trip, whose length comes from its stops.
 //
 // Stop coords for every block-trip are batched into a single GetStopsByIDs
 // call. Block routes almost always revisit shared terminal / transfer stops,
@@ -527,6 +528,7 @@ func (api *RestAPI) emitBlockStops(ctx context.Context, trips []blockTripData) (
 			// trip collapses to zero and every later trip in the block is
 			// short by this trip's length.
 			tripStopDistances, tripLength = haversineStopDistances(stopIDsByTrip[i], stopByID)
+			trips[i].totalDist = tripLength
 		}
 		for k, st := range t.stopTimes {
 			var location *models.Location
