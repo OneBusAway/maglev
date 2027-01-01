@@ -648,6 +648,10 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		routeIDs := make(map[string]struct{})
 		collectAlertRouteIDs(routeIDs, alertData.Alerts)
 		routeAgencyMap, err := manager.buildRouteAgencyMap(ctx, routeIDs)
+		var tripRoutes map[string]staticTripRoute
+		if err == nil {
+			tripRoutes, err = manager.staticTripRoutes(ctx, unroutedAlertTripIDs(alertData.Alerts, routeAgencyMap))
+		}
 		if err != nil {
 			if !isContextCanceled(ctx, err) {
 				logging.LogError(logger, "Error resolving route agencies for realtime filter", err,
@@ -655,7 +659,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 			}
 			alertErr = err
 		} else {
-			alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap)
+			alertData.Alerts = filterAlertsByAgency(alertData.Alerts, agencyFilter, routeAgencyMap, tripRoutes)
 		}
 	}
 
@@ -1067,6 +1071,23 @@ func collectAlertRouteIDs(routeIDSet map[string]struct{}, alerts []gtfs.Alert) {
 			}
 		}
 	}
+}
+
+// unroutedAlertTripIDs returns the trip IDs of the alert selectors whose
+// route_id is missing or unknown.
+func unroutedAlertTripIDs(alerts []gtfs.Alert, routeAgencyMap map[string]string) []string {
+	var tripIDs []string
+	for _, alert := range alerts {
+		for _, entity := range alert.InformedEntities {
+			if entity.TripID == nil || entity.TripID.ID == "" {
+				continue
+			}
+			if _, ok := routeAgencyMap[entity.TripID.RouteID]; !ok {
+				tripIDs = append(tripIDs, entity.TripID.ID)
+			}
+		}
+	}
+	return tripIDs
 }
 
 // buildRouteAgencyMap resolves route ID to agency ID with batched GetRoutesByIDs
@@ -1481,36 +1502,41 @@ func withoutDeletedAlerts(alerts []gtfs.Alert) []gtfs.Alert {
 }
 
 // filterAlertsByAgency returns only alerts referencing an allowed agency.
-func filterAlertsByAgency(alerts []gtfs.Alert, allowed map[string]bool, routeAgencyMap map[string]string) []gtfs.Alert {
+func filterAlertsByAgency(alerts []gtfs.Alert, allowed map[string]bool, routeAgencyMap map[string]string, tripRoutes map[string]staticTripRoute) []gtfs.Alert {
 	filtered := make([]gtfs.Alert, 0, len(alerts))
 	for _, alert := range alerts {
-		if alertMatchesAgency(alert, allowed, routeAgencyMap) {
+		if alertMatchesAgency(alert, allowed, routeAgencyMap, tripRoutes) {
 			filtered = append(filtered, alert)
 		}
 	}
 	return filtered
 }
 
-func alertMatchesAgency(alert gtfs.Alert, allowed map[string]bool, routeAgencyMap map[string]string) bool {
+func alertMatchesAgency(alert gtfs.Alert, allowed map[string]bool, routeAgencyMap map[string]string, tripRoutes map[string]staticTripRoute) bool {
 	// Stop-only InformedEntities are not resolved to agencies, so an alert
 	// that names only stop IDs is dropped while agency filtering is active.
 	for _, entity := range alert.InformedEntities {
-		if informedEntityMatchesAgency(entity, allowed, routeAgencyMap) {
+		if informedEntityMatchesAgency(entity, allowed, routeAgencyMap, tripRoutes) {
 			return true
 		}
 	}
 	return false
 }
 
-func informedEntityMatchesAgency(entity gtfs.AlertInformedEntity, allowed map[string]bool, routeAgencyMap map[string]string) bool {
+func informedEntityMatchesAgency(entity gtfs.AlertInformedEntity, allowed map[string]bool, routeAgencyMap map[string]string, tripRoutes map[string]staticTripRoute) bool {
 	if entity.AgencyID != nil && allowed[*entity.AgencyID] {
 		return true
 	}
 	if entity.RouteID != nil && routeBelongsToAllowedAgency(*entity.RouteID, allowed, routeAgencyMap) {
 		return true
 	}
-	if entity.TripID != nil && routeBelongsToAllowedAgency(entity.TripID.RouteID, allowed, routeAgencyMap) {
-		return true
+	if entity.TripID != nil {
+		// As for trip updates, a known route_id wins over the static trip.
+		if agencyID, ok := routeAgencyMap[entity.TripID.RouteID]; ok {
+			return allowed[agencyID]
+		}
+		route, ok := tripRoutes[entity.TripID.ID]
+		return ok && allowed[route.agencyID]
 	}
 	return false
 }

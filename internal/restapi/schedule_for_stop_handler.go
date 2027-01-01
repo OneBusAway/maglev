@@ -658,13 +658,13 @@ func expandExactTimesStopTimes(row gtfsdb.GetScheduleForStopOnDateRow, freq gtfs
 func buildScheduleFrequency(row gtfsdb.GetScheduleForStopOnDateRow, freq gtfsdb.Frequency, rowCtx scheduleRowContext) models.ScheduleFrequency {
 	isFirstInBlock, isLastInBlock := blockBoundaries(row, rowCtx.activeServiceBlockTripsMap)
 
-	// Java OBA leaves frequency stopHeadsign null.
+	// Deviates from Java OBA, which never sets stopHeadsign on frequency entries.
 	return models.NewScheduleFrequencyFromDB(
 		freq,
 		rowCtx.startOfDay,
 		utils.FormCombinedID(rowCtx.agencyID, row.ServiceID),
 		utils.FormCombinedID(rowCtx.agencyID, row.TripID),
-		"",
+		nulls.StringOrEmpty(row.StopHeadsign),
 		!isFirstInBlock,
 		!isLastInBlock,
 	)

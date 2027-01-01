@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -70,7 +71,7 @@ func (rl *RateLimitMiddleware) Handler() func(http.Handler) http.Handler {
 
 func (rl *RateLimitMiddleware) rateLimitHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiKey := r.URL.Query().Get("key")
+		apiKey := app.APIKeyFromRequest(r)
 
 		if rl.exemptKeys[apiKey] {
 			next.ServeHTTP(w, r)
