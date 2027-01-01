@@ -65,6 +65,22 @@ func TestRouteSearchHandlerEndToEnd(t *testing.T) {
 	assert.ElementsMatch(t, []models.AgencyReference{testdata.Raba}, model.Data.References.Agencies)
 }
 
+func TestRouteSearchHandlerNullCharacterInput(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	for _, input := range []string{"shasta\x00", "route\x0019"} {
+		_, want := callAPIHandler[RoutesResponse](t, api,
+			routeSearchURL(url.Values{"input": {strings.ReplaceAll(input, "\x00", " ")}}))
+
+		resp, model := callAPIHandler[RoutesResponse](t, api, routeSearchURL(url.Values{"input": {input}}))
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "input %q", input)
+		require.NotEmpty(t, want.Data.List, "input %q", input)
+		assert.Equal(t, want.Data.List, model.Data.List, "input %q", input)
+	}
+}
+
 func TestRouteSearchHandlerRequiresInput(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()

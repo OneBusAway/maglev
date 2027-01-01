@@ -38,6 +38,7 @@ type Config struct {
 	Env                   appconf.Environment
 	EnableGTFSTidy        bool
 	StaticRefreshInterval time.Duration
+	StaticRefreshTimeout  time.Duration
 	StartupRetries        []time.Duration
 	Metrics               *metrics.Metrics
 	Clock                 clock.Clock

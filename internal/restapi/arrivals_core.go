@@ -1029,13 +1029,18 @@ func earliestServiceDayOffset(queryDate servicedate.Date, location *time.Locatio
 // running more than a day past their service date, or whose bound is
 // unknown, pay for that query.
 func (api *RestAPI) firstServiceDayOffset(ctx context.Context, queryDate servicedate.Date, location *time.Location, windowStart time.Time, stopIDs []string) int {
-	feedLatest, feedLatestKnown := api.GtfsManager.LatestTripDeparture()
-	feedEndsByYesterday := feedLatestKnown &&
-		earliestServiceDayOffset(queryDate, location, windowStart, feedLatest) == yesterdayOffset
-	if feedEndsByYesterday {
+	if api.feedEndsByYesterday(queryDate, location, windowStart) {
 		return yesterdayOffset
 	}
 	return earliestServiceDayOffset(queryDate, location, windowStart, api.latestDepartureForStops(ctx, stopIDs))
+}
+
+// feedEndsByYesterday reports whether even the feed's longest trip, cached at
+// load, cannot reach windowStart from before yesterday. An unknown longest
+// trip reports false.
+func (api *RestAPI) feedEndsByYesterday(queryDate servicedate.Date, location *time.Location, windowStart time.Time) bool {
+	feedLatest, feedLatestKnown := api.GtfsManager.LatestTripDeparture()
+	return feedLatestKnown && earliestServiceDayOffset(queryDate, location, windowStart, feedLatest) == yesterdayOffset
 }
 
 // latestDepartureForStops returns the latest departure offset served at the
@@ -1885,12 +1890,13 @@ func (api *RestAPI) appendTripReferences(ctx context.Context, references *models
 			utils.FormCombinedID(routeAgencyID, trip.RouteID),   // Use route agency for route ID
 			utils.FormCombinedID(routeAgencyID, trip.ServiceID), // Use route agency for service ID
 			nulls.StringOrEmpty(trip.TripHeadsign),
-			"",
+			nulls.StringOrEmpty(trip.TripShortName),
 			nulls.DirectionIDString(trip.DirectionID),
 			utils.FormBlockID(routeAgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID), // Use route agency for block ID
 			utils.FormCombinedID(routeAgencyID, nulls.StringOrEmpty(trip.ShapeID)),       // Use route agency for shape ID
 		)
 		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+		tripRef.BikesAllowed = utils.MapTripBikesAllowed(trip.BikesAllowed)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 }

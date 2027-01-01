@@ -1181,6 +1181,35 @@ func TestRedactURLError_RedactsRedirectLocation(t *testing.T) {
 	}
 }
 
+func TestLoadStaticRefreshTimeout(t *testing.T) {
+	const wantErr = "gtfs-static-refresh-timeout must be a duration of 0 or more"
+	for _, tc := range []struct {
+		name, input string
+		want        time.Duration
+		wantErr     string
+	}{
+		{"default", `{}`, 0, ""},
+		{"configured", `{"gtfs-static-refresh-timeout":"30m"}`, 30 * time.Minute, ""},
+		{"zero", `{"gtfs-static-refresh-timeout":"0s"}`, 0, ""},
+		{"negative", `{"gtfs-static-refresh-timeout":"-1m"}`, 0, wantErr},
+		{"invalid duration", `{"gtfs-static-refresh-timeout":"never"}`, 0, wantErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			require.NoError(t, os.WriteFile(path, []byte(tc.input), 0o600))
+			cfg, err := LoadFromFile(path)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			data, err := cfg.ToGtfsConfigData()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, data.StaticRefreshTimeout)
+		})
+	}
+}
+
 func TestLoadStaticRefreshInterval(t *testing.T) {
 	for _, tc := range []struct {
 		name, input string
