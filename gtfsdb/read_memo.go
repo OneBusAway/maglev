@@ -136,6 +136,20 @@ func (r MemoReader) GetFrequenciesForTrip(ctx context.Context, tripID string) ([
 		func() ([]Frequency, error) { return clipped(r.queries.GetFrequenciesForTrip(ctx, tripID)) })
 }
 
+// RememberFrequencies stores rows a bulk GetFrequenciesForTrips read returned,
+// grouped by trip ID, so GetFrequenciesForTrip serves those trips from the
+// memo. A trip mapped to no rows is remembered as having none. Both queries
+// order a trip's rows by start time. With no memo on the context it does
+// nothing.
+func (r MemoReader) RememberFrequencies(rowsByTrip map[string][]Frequency) {
+	if r.memo == nil {
+		return
+	}
+	for tripID, rows := range rowsByTrip {
+		r.memo.frequenciesByTrip[tripID] = slices.Clip(rows)
+	}
+}
+
 // GetBlockTripSequence is Queries.GetBlockTripSequence, memoized by trip ID,
 // block ID, and canonicalized active service ID set.
 func (r MemoReader) GetBlockTripSequence(ctx context.Context, arg GetBlockTripSequenceParams) (int64, error) {

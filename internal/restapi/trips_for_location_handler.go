@@ -918,6 +918,9 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			api.serverErrorResponse(w, r, freqErr)
 			return nil, nil
 		}
+		// Dating an entry by its realtime data reads the trip's frequencies
+		// through the memo, even without includeStatus.
+		api.GtfsManager.GtfsDB.Queries.Memo(ctx).RememberFrequencies(freqMap)
 	}
 
 	var result []models.TripsForLocationListEntry

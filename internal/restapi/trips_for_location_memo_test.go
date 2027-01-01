@@ -3,6 +3,7 @@ package restapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -55,6 +57,34 @@ func TestTripsForLocationQueryBudget(t *testing.T) {
 	}
 }
 
+// TestTripsForLocationQueryBudget_FreshVehicles fails when trips with fresh,
+// undated vehicle positions cost a query each without includeStatus. Dating
+// their entries by that data must reuse the frequencies the endpoint reads for
+// every trip in one batch.
+func TestTripsForLocationQueryBudget_FreshVehicles(t *testing.T) {
+	api := createTestApiWithFeedAndClock(t, filepath.Join("../../testdata", "raba.zip"), clock.NewMockClock(arrivalsTestClock))
+	url := "/api/where/trips-for-location.json?key=TEST&lat=40.58&lon=-122.38&latSpan=0.3&lonSpan=0.3"
+	_, listed := callAPIHandler[TripsForLocationResponse](t, api, url)
+	require.Len(t, listed.Data.List, 12)
+	now := arrivalsTestClock
+	for i, entry := range listed.Data.List {
+		tripID, err := utils.ExtractCodeID(entry.TripId)
+		require.NoError(t, err)
+		trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripID)
+		require.NoError(t, err)
+		api.GtfsManager.MockAddVehicleWithOptions(fmt.Sprintf("fresh-%d", i), trip.ID, trip.RouteID, gtfs.MockVehicleOptions{Timestamp: &now})
+	}
+	counter := swapInQueryCounter(t, api)
+	mux := http.NewServeMux()
+	api.SetRoutes(mux)
+
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, url, nil))
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.LessOrEqual(t, counter.count.Load(), int64(98))
+}
+
 // TestTripsForLocationLeavesMemoizedRowsUnchanged runs a request with a memo
 // it can inspect afterwards, then checks the rows memoized for every trip in
 // the response still match a fresh query. Like the budget test, it loads its
@@ -81,7 +111,7 @@ func TestTripsForLocationLeavesMemoizedRowsUnchanged(t *testing.T) {
 		serviceDate := time.UnixMilli(entry.ServiceDate).In(agencyLocation).Format("20060102")
 		trips = append(trips, memoTrip{tripID: tripID, serviceDate: serviceDate})
 	}
-	// Trip status reads each trip's rows through the memo, but frequencies for
-	// every trip come from one batch query.
-	assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{frequenciesBatched: true})
+	// Trip status reads each trip's rows through the memo, and the endpoint
+	// stores there the frequencies it reads for every trip in one batch.
+	assertMemoMatchesFresh(t, ctx, counter, direct, trips, memoCheckOptions{})
 }
