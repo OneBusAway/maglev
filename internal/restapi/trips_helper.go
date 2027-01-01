@@ -332,11 +332,16 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 		}
 	}
 
-	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
+	// Java predicts only from a vehicle record, and it builds records from trip
+	// updates alone (GtfsRealtimeTripLibrary.groupTripUpdatesAndVehiclePositionsInternal).
+	// A fresh position with no trip update on its block has no record, so it
+	// does not make the status predicted (#1915). updates holds the vehicle's
+	// unexpired trip updates. They form a record even when none carries a delay,
+	// and for an ADDED or DUPLICATED trip, where record.present is false.
 	if discarded {
 		status.SetPredicted(false)
 	} else {
-		status.SetPredicted(extras.record.present || hasVehicleRealtimeData || hasRealtimeTripUpdate)
+		status.SetPredicted(extras.record.present || len(updates) > 0)
 	}
 }
 
@@ -575,7 +580,8 @@ func applySnapshotDistanceAlongTrip(status *models.TripStatus, extras *tripStatu
 // liveVehicleDistanceOnSnapshot projects the vehicle's GPS onto the active trip's
 // shape. A stale vehicle's GPS position is stale by definition; treating it as live
 // would mint a distanceAlongTrip from a position the vehicle occupied minutes/hours
-// ago. Gating the projection on freshness matches the gate on status.Predicted.
+// ago. Gating the projection on freshness matches BuildVehicleStatus, which
+// leaves out a stale vehicle's coordinates.
 func liveVehicleDistanceOnSnapshot(input tripStatusInput, snap *scheduledBlockSnapshot) (float64, bool) {
 	vehicle := input.vehicle
 	isLiveOnActiveTrip := vehicleHasCoordinates(vehicle) &&
