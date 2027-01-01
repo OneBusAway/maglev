@@ -79,7 +79,7 @@ func TestTripsForRoute_BlocklessTripWithVehicleStaysListedWhileRunningLate(t *te
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(at), "blockless-window.zip", blocklessWindowFiles())
 	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
 	api.GtfsManager.SetRealTimeVehiclesForTest([]gtfs.Vehicle{
-		{ID: &gtfs.VehicleID{ID: "bus"}, Trip: &gtfs.Trip{ID: gtfs.TripID{ID: "blockless"}}},
+		{ID: &gtfs.VehicleID{ID: "bus"}, Timestamp: &at, Trip: &gtfs.Trip{ID: gtfs.TripID{ID: "blockless"}}},
 	})
 
 	resp, model := serveApiAndRetrieveEndpoint(t, api, "/api/where/trips-for-route/agency_route.json?key=TEST")

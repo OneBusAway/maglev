@@ -8,6 +8,10 @@ const (
 	Accessible = "ACCESSIBLE"
 	// NotAccessible indicates wheelchair boarding is not possible (GTFS wheelchair_boarding = 2)
 	NotAccessible = "NOT_ACCESSIBLE"
+	// Allowed indicates bikes are allowed (GTFS bikes_allowed = 1)
+	Allowed = "ALLOWED"
+	// NotAllowed indicates bikes are not allowed (GTFS bikes_allowed = 2)
+	NotAllowed = "NOT_ALLOWED"
 )
 
 const (

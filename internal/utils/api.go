@@ -125,6 +125,18 @@ func MapWheelchairBoarding(wheelchairBoarding gtfs.WheelchairBoarding) string {
 	}
 }
 
+// MapBikesAllowed converts GTFS bikes allowed values to our API format
+func MapBikesAllowed(bikesAllowed gtfs.BikesAllowed) string {
+	switch bikesAllowed {
+	case gtfs.BikesAllowed_Allowed:
+		return models.Allowed
+	case gtfs.BikesAllowed_NotAllowed:
+		return models.NotAllowed
+	default:
+		return models.UnknownValue
+	}
+}
+
 // MapTripWheelchairAccessible converts a nullable DB wheelchair_accessible value
 // to its API string, returning "" when unknown/unset so omitempty omits it.
 func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
@@ -132,6 +144,15 @@ func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
 		return ""
 	}
 	return MapWheelchairBoarding(gtfs.WheelchairBoarding(wheelchairAccessible.Int64))
+}
+
+// MapTripBikesAllowed converts a nullable DB bikes_allowed value
+// to its API string, returning "" when unknown/unset so omitempty omits it.
+func MapTripBikesAllowed(bikesAllowed sql.NullInt64) string {
+	if !bikesAllowed.Valid || bikesAllowed.Int64 == 0 {
+		return ""
+	}
+	return MapBikesAllowed(gtfs.BikesAllowed(bikesAllowed.Int64))
 }
 
 // ParseFloatParam retrieves a float64 value from the provided URL query parameters.

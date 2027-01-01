@@ -2,6 +2,7 @@
 package scripts
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,33 +50,80 @@ func TestOpenAPIScriptsRetryAfter503(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			// bash may be missing, or be WSL's, which can't reach this server.
-			if err := exec.Command("bash", "-c", "curl -sSf "+server.URL+"/ready").Run(); err != nil {
-				t.Skipf("bash and curl can't reach the test server: %v", err)
-			}
-
-			// The scripts find the repo root from their own path, so a copy in
-			// a temporary directory never touches the real spec.
-			root := t.TempDir()
-			source, err := os.ReadFile(tt.script)
-			require.NoError(t, err)
-			require.Contains(t, string(source), upstreamURL)
-			script := strings.ReplaceAll(string(source), upstreamURL, server.URL+"/openapi.yml")
-			require.NoError(t, os.Mkdir(filepath.Join(root, "scripts"), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(root, "scripts", tt.script), []byte(script), 0o755))
-			localPath := filepath.Join(root, "testdata", "openapi.yml")
-			require.NoError(t, os.Mkdir(filepath.Dir(localPath), 0o755))
-			require.NoError(t, os.WriteFile(localPath, []byte(specHeader+tt.localSpec), 0o644))
-
+			root := setUpOpenAPIScript(t, tt.script, tt.localSpec, server.URL)
 			cmd := exec.Command("bash", "scripts/"+tt.script)
 			cmd.Dir = root
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, err, "%s", output)
 
 			assert.EqualValues(t, 2, requests.Load())
-			local, err := os.ReadFile(localPath)
+			local, err := os.ReadFile(filepath.Join(root, "testdata", "openapi.yml"))
 			require.NoError(t, err)
 			assert.True(t, strings.HasSuffix(string(local), "\n"+spec), "local spec: %s", local)
 		})
 	}
+}
+
+// TestOpenAPIScriptsStopOnLongRetryAfter checks that the scripts fail at once
+// when the server asks for a longer wait than they allow. Some curl versions
+// exit 0 in that case, so the local spec must also stay as it was.
+func TestOpenAPIScriptsStopOnLongRetryAfter(t *testing.T) {
+	for _, name := range []string{"check-openapi.sh", "update-openapi.sh"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/ready" {
+					return
+				}
+				w.Header().Set("Retry-After", "120")
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(server.Close)
+			root := setUpOpenAPIScript(t, name, spec, server.URL)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "scripts/"+name)
+			cmd.Dir = root
+			// curl can outlive bash and hold the output open.
+			cmd.WaitDelay = time.Second
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, ctx.Err(), "the script was still waiting to retry")
+			require.Error(t, err, "%s", output)
+
+			assert.Contains(t, string(output), "could not download")
+			local, err := os.ReadFile(filepath.Join(root, "testdata", "openapi.yml"))
+			require.NoError(t, err)
+			assert.Equal(t, specHeader+spec, string(local))
+		})
+	}
+}
+
+// setUpOpenAPIScript copies a script and a local spec into a temporary repo
+// root and points the script at the test server. The scripts find the repo root
+// from their own path, so the copy never touches the real spec.
+func setUpOpenAPIScript(t *testing.T, name, localSpec, serverURL string) string {
+	t.Helper()
+
+	// bash may be missing, or be WSL's, which can't reach this server.
+	if err := exec.Command("bash", "-c", "curl -sSf "+serverURL+"/ready").Run(); err != nil {
+		t.Skipf("bash and curl can't reach the test server: %v", err)
+	}
+
+	root := t.TempDir()
+	source, err := os.ReadFile(name)
+	require.NoError(t, err)
+	require.Contains(t, string(source), upstreamURL)
+	// The test server uses plain HTTP.
+	script := strings.NewReplacer(
+		upstreamURL, serverURL+"/openapi.yml",
+		"--proto '=https'", "--proto '=http'",
+	).Replace(string(source))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "scripts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "scripts", name), []byte(script), 0o755))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "testdata"), 0o755))
+	localPath := filepath.Join(root, "testdata", "openapi.yml")
+	require.NoError(t, os.WriteFile(localPath, []byte(specHeader+localSpec), 0o644))
+	return root
 }
