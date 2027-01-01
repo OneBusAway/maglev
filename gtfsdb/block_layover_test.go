@@ -345,7 +345,7 @@ func TestBuildBlockLayoverIndex_OrdersTripsByFirstArrival(t *testing.T) {
 	// X arrives at TERMINAL at 10:20 and departs at 10:40. Y starts at
 	// NORTH at 10:30. By first arrival X comes before Y, so A's layover at
 	// TERMINAL leads into X. By first departure Y would come between A and
-	// X, and the block would have no layover.
+	// X, and the layover would lead into Y.
 	trips := []gtfs.ScheduledTrip{
 		{
 			ID: "trip-A", Route: route, Service: svc, BlockID: "BLOCK-ARRIVAL",
@@ -382,6 +382,40 @@ func TestBuildBlockLayoverIndex_OrdersTripsByFirstArrival(t *testing.T) {
 		end:        int64(10*time.Hour + 20*time.Minute),
 	}}
 	assert.Equal(t, want, queryBlockLayovers(t, client, "BLOCK-ARRIVAL"))
+}
+
+// TestBuildBlockLayoverIndex_TripsWithoutSharedStop covers a bus that starts
+// its next trip at another stop, as Java's createLayoverIndices does.
+func TestBuildBlockLayoverIndex_TripsWithoutSharedStop(t *testing.T) {
+	client, err := NewClient(Config{DBPath: ":memory:", Env: appconf.Test})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	svc := &gtfs.Service{Id: "SVC-WEEKDAY"}
+	trip := func(id, routeID, firstStop, lastStop string, start, end time.Duration) gtfs.ScheduledTrip {
+		return gtfs.ScheduledTrip{
+			ID: id, Route: &gtfs.Route{Id: routeID}, Service: svc, BlockID: "BLOCK-MOVE",
+			StopTimes: []gtfs.ScheduledStopTime{
+				{Stop: &gtfs.Stop{Id: firstStop}, StopSequence: 1, ArrivalTime: start, DepartureTime: start},
+				{Stop: &gtfs.Stop{Id: lastStop}, StopSequence: 2, ArrivalTime: end, DepartureTime: end},
+			},
+		}
+	}
+	trips := []gtfs.ScheduledTrip{
+		trip("trip-A", "R-A", "NORTH", "EAST", 9*time.Hour, 10*time.Hour),
+		trip("trip-B", "R-B", "WEST", "SOUTH", 10*time.Hour+30*time.Minute, 11*time.Hour),
+	}
+	seedBlockTrips(t, client, "BLOCK-MOVE", "trip-A", "trip-B")
+
+	require.NoError(t, client.buildBlockLayoverIndex(t.Context(), tripEndsOf(trips), nil))
+
+	assert.Equal(t, []blockLayoverRow{{
+		nextTripID: "trip-B",
+		routeID:    "R-B",
+		stopID:     "WEST",
+		start:      int64(10 * time.Hour),
+		end:        int64(10*time.Hour + 30*time.Minute),
+	}}, queryBlockLayovers(t, client, "BLOCK-MOVE"))
 }
 
 // blockLayoverRow holds the block_layover columns the ordering tests compare.
@@ -450,10 +484,10 @@ func TestTripEndsOf(t *testing.T) {
 	assert.Equal(t, []tripEnds{
 		{tripID: "one-stop", routeID: "R1", serviceID: "S1", blockID: "B1",
 			firstStopID: "A", firstArrival: time.Hour, firstDeparture: time.Hour + time.Minute,
-			lastStopID: "A", lastDeparture: time.Hour + time.Minute},
+			lastDeparture: time.Hour + time.Minute},
 		{tripID: "three-stops", routeID: "R1", serviceID: "S1",
 			firstStopID: "A", firstArrival: 2 * time.Hour, firstDeparture: 2*time.Hour + time.Minute,
-			lastStopID: "C", lastDeparture: 4*time.Hour + 5*time.Minute},
+			lastDeparture: 4*time.Hour + 5*time.Minute},
 	}, tripEndsOf(trips))
 }
 

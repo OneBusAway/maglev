@@ -1769,21 +1769,23 @@ func TestTripsForRouteHandler_InterlinedBlock(t *testing.T) {
 	assert.Equal(t, 11*time.Hour+50*time.Minute, entry.Schedule.StopTimes[1].ArrivalTime.Duration)
 }
 
-// A block is listed for a route only while one of its trips on that route is
-// inside the 30 minute late and 10 minute early window, as in Java, even when
-// its trip on another route is running.
+// A block is listed for a route only while one of its trips on that route, or
+// the layover before one, is inside the 30 minute late and 10 minute early
+// window, as in Java, even when its trip on another route is running.
 func TestTripsForRouteHandler_InterlinedBlockNeedsRouteTripInWindow(t *testing.T) {
 	tests := []struct {
 		name       string
 		start, end string
+		otherEnd   string
 		wantListed bool
 	}{
-		{"ended 30 minutes ago", "11:00:00", "11:30:00", true},
-		{"ended 31 minutes ago", "11:00:00", "11:29:00", false},
-		{"ended hours ago", "06:00:00", "06:30:00", false},
-		{"starts in 10 minutes", "12:10:00", "12:30:00", true},
-		{"starts in 11 minutes", "12:11:00", "12:30:00", false},
-		{"starts in hours", "17:00:00", "17:30:00", false},
+		{"ended 30 minutes ago", "11:00:00", "11:30:00", "12:05:00", true},
+		{"ended 31 minutes ago", "11:00:00", "11:29:00", "12:05:00", false},
+		{"ended hours ago", "06:00:00", "06:30:00", "12:05:00", false},
+		{"starts in 10 minutes", "12:10:00", "12:30:00", "12:05:00", true},
+		{"starts in 11 minutes", "12:11:00", "12:30:00", "12:11:00", false},
+		{"layover starts in 9 minutes", "17:00:00", "17:30:00", "12:09:00", true},
+		{"layover starts in 11 minutes", "17:00:00", "17:30:00", "12:11:00", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1792,7 +1794,7 @@ func TestTripsForRouteHandler_InterlinedBlockNeedsRouteTripInWindow(t *testing.T
 				"tfr-trip-a," + tt.start + "," + tt.start + "," + tripsForRouteStop1ID + ",1\n" +
 				"tfr-trip-a," + tt.end + "," + tt.end + "," + tripsForRouteStop2ID + ",2\n" +
 				"tfr-trip-b,11:55:00,11:55:00," + tripsForRouteStop1ID + ",1\n" +
-				"tfr-trip-b,12:05:00,12:05:00," + tripsForRouteStop2ID + ",2\n"
+				"tfr-trip-b," + tt.otherEnd + "," + tt.otherEnd + "," + tripsForRouteStop2ID + ",2\n"
 			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tripsForRouteTestClock),
 				"trips-for-route-interline-window.zip", files)
 
@@ -1963,8 +1965,8 @@ func TestTripsForRouteHandler_GapCase(t *testing.T) {
 
 // TestTripsForRouteHandler_ReturnsBlocksDuringLayover verifies that a block
 // does not disappear merely because the query time falls between its trips.
-// The different-terminal case is important: it has no block_layover index row
-// and must be resolved from the block's complete scheduled span.
+// The different-terminal case is important: its next trip starts at another
+// stop, and it still has a block_layover index row.
 func TestTripsForRouteHandler_ReturnsBlocksDuringLayover(t *testing.T) {
 	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(layoverClock),
 		"trips-for-route-layover.zip", layoverFiles())
@@ -1974,7 +1976,7 @@ func TestTripsForRouteHandler_ReturnsBlocksDuringLayover(t *testing.T) {
 	require.NoError(t, api.GtfsManager.GtfsDB.DB.QueryRow(
 		"SELECT COUNT(*) FROM block_layover WHERE block_id = ?", "tfr-diff-block").Scan(&differentTerminalLayovers))
 	require.Equal(t, 1, sameTerminalLayovers)
-	require.Zero(t, differentTerminalLayovers)
+	require.Equal(t, 1, differentTerminalLayovers)
 
 	combinedRouteID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteRouteID)
 	url := fmt.Sprintf("/api/where/trips-for-route/%s.json?key=TEST&includeStatus=true&time=%d",

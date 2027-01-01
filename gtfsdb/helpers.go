@@ -176,7 +176,8 @@ func createDB(config Config) (*sql.DB, error) {
 // next startup re-imports the feed and fills the table.
 // Version 8 adds the derived trip geometry tables, which the same re-import
 // fills.
-const schemaVersion = 8
+// Version 9 reimports cached feeds to add layovers between different stops.
+const schemaVersion = 9
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -1484,7 +1485,6 @@ type tripEnds struct {
 	tripID, routeID, serviceID, blockID string
 	firstStopID                         string
 	firstArrival, firstDeparture        time.Duration
-	lastStopID                          string
 	lastDeparture                       time.Duration
 }
 
@@ -1497,7 +1497,6 @@ func newTripEnds(trip *gtfs.ScheduledTrip, first, last gtfs.ScheduledStopTime) t
 		firstStopID:    first.Stop.Id,
 		firstArrival:   first.ArrivalTime,
 		firstDeparture: first.DepartureTime,
-		lastStopID:     last.Stop.Id,
 		lastDeparture:  last.DepartureTime,
 	}
 }
@@ -1596,9 +1595,9 @@ func (c *Client) buildBlockTripIndex(ctx context.Context, trips []tripEnds, tx *
 }
 
 // buildBlockLayoverIndex populates the block_layover table: one row per layover
-// (the gap between two consecutive trips in the same block that share a terminal
-// stop). Layover bounds are stored as nanoseconds since service-day midnight so
-// handlers can match against the same units used by stop_times.
+// (the gap between two consecutive trips in the same block, which don't have to
+// share a stop). Layover bounds are stored as nanoseconds since service-day
+// midnight so handlers can match against the same units used by stop_times.
 func (c *Client) buildBlockLayoverIndex(ctx context.Context, trips []tripEnds, tx *sql.Tx) error {
 	logger := slog.Default().With(slog.String("component", "block_layover_builder"))
 
@@ -1642,10 +1641,6 @@ func (c *Client) buildBlockLayoverIndex(ctx context.Context, trips []tripEnds, t
 				currentTrip := trips[i]
 				nextTrip := trips[i+1]
 
-				if currentTrip.lastStopID != nextTrip.firstStopID {
-					continue
-				}
-
 				// Java's BlockTripLayoverTimeComparator defines the layover
 				// window as [prev-trip last-stop DEPARTURE, next-trip first-stop
 				// ARRIVAL] — i.e. the interval during which the vehicle is idle
@@ -1653,10 +1648,10 @@ func (c *Client) buildBlockLayoverIndex(ctx context.Context, trips []tripEnds, t
 				// window across in-service dwell times at both ends.
 				layoverStart := int64(currentTrip.lastDeparture)
 				layoverEnd := int64(nextTrip.firstArrival)
-				// Skips schedule anomalies where trips overlap at the shared
-				// stop (next arrives before prev departs). Also protects the
-				// CHECK (layover_start <= layover_end) constraint from
-				// aborting the whole import transaction on one bad pair.
+				// Skips schedule anomalies where trips overlap (next arrives
+				// before prev departs). Also protects the
+				// CHECK (layover_start <= layover_end) constraint from aborting
+				// the whole import transaction on one bad pair.
 				if layoverStart > layoverEnd {
 					continue
 				}
@@ -1665,7 +1660,7 @@ func (c *Client) buildBlockLayoverIndex(ctx context.Context, trips []tripEnds, t
 					BlockID:       key.blockID,
 					ServiceID:     key.serviceID,
 					RouteID:       nextTrip.routeID,
-					LayoverStopID: currentTrip.lastStopID,
+					LayoverStopID: nextTrip.firstStopID,
 					LayoverStart:  layoverStart,
 					LayoverEnd:    layoverEnd,
 					NextTripID:    nextTrip.tripID,

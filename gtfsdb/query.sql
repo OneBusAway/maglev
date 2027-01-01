@@ -1065,8 +1065,8 @@ SELECT COUNT(*) FROM trips;
 -- among the given active service IDs. A block is active from its first trip's
 -- start to its last trip's end, so every gap between consecutive trips counts
 -- as a layover. This matches upstream's
--- BlockIndexFactoryServiceImpl#createLayoverIndices, which (unlike the
--- block_layover table) doesn't require consecutive trips to share a stop.
+-- BlockIndexFactoryServiceImpl#createLayoverIndices, which doesn't require
+-- consecutive trips to share a stop.
 -- block_id is optional in GTFS, so trips.id is substituted for trips with no
 -- block_id, matching them 1:1 to their own "block" rather than dropping them.
 -- The importer stores NULL for missing block_id, but NULLIF handles legacy '' rows.
