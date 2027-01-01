@@ -215,6 +215,19 @@ func TestSearchStopsHandlerSpecialCharactersOnly(t *testing.T) {
 	assert.Empty(t, stopsResp.Data.List)
 }
 
+func TestSearchStopsHandlerNullCharacterInput(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	_, want := callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"montg lib"}}))
+	require.NotEmpty(t, want.Data.List)
+
+	resp, stopsResp := callAPIHandler[StopsResponse](t, api, searchStopsURL(url.Values{"input": {"montg\x00lib"}}))
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, want.Data.List, stopsResp.Data.List)
+}
+
 func TestSearchStopsHandlerMaxCountBoundaries(t *testing.T) {
 	tests := []struct {
 		name                 string

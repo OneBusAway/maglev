@@ -31,6 +31,7 @@ func TestSanitizeSearchInput(t *testing.T) {
 		{"angle brackets", "test<foo>bar", "test foo bar"},
 		{"tilde character", "test~2", "test 2"},
 		{"pipe character", "test|foo", "test foo"},
+		{"null character", "test\x00foo", "test foo"},
 		{"operator word NEAR preserved", "test NEAR foo", "test NEAR foo"},
 		{"operator word near preserved", "test near foo", "test near foo"},
 	}
@@ -237,6 +238,11 @@ func TestTokenizeRouteQuery(t *testing.T) {
 		{
 			name:     "ExtraWhitespace",
 			input:    "  route   one  ",
+			expected: []string{"route", "one"},
+		},
+		{
+			name:     "NullCharacterIsWhitespace",
+			input:    "route\x00one",
 			expected: []string{"route", "one"},
 		},
 		{
