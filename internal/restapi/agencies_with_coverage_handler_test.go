@@ -197,10 +197,7 @@ func TestAgenciesWithCoverageHandlerZeroStopTimes(t *testing.T) {
 	assert.Equal(t, 0.0, mockAgency.LonSpan)
 }
 
-// TestAgenciesWithCoverageHandlerRejectsInvalidMaxCount verifies that maxCount is
-// validated the way the other paginated endpoints validate it. Before, a value that
-// was not a positive integer was ignored and the response carried every agency, so a
-// caller asking for none got all of them.
+// TestAgenciesWithCoverageHandlerRejectsInvalidMaxCount checks the shared maxCount rules.
 func TestAgenciesWithCoverageHandlerRejectsInvalidMaxCount(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -223,8 +220,7 @@ func TestAgenciesWithCoverageHandlerRejectsInvalidMaxCount(t *testing.T) {
 	}
 }
 
-// TestAgenciesWithCoverageHandlerHonorsMaxCount verifies that a valid maxCount still
-// caps the list, so validating the parameter does not stop it working.
+// TestAgenciesWithCoverageHandlerHonorsMaxCount checks that a valid maxCount still caps.
 func TestAgenciesWithCoverageHandlerHonorsMaxCount(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()

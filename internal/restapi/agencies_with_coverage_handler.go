@@ -15,11 +15,8 @@ func (api *RestAPI) agenciesWithCoverageHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// maxCount is the documented cap for this endpoint, so it is validated the way
-	// the other paginated endpoints validate it. ParsePaginationParams ignores a
-	// value that is not a positive integer and leaves the list unlimited, which
-	// answers a different request from the one asked for; a field error tells the
-	// caller instead.
+	// ParsePaginationParams would drop an invalid maxCount and leave the list
+	// unlimited, so validate it the way the other paginated endpoints do.
 	maxCount, maxCountErrors := utils.ParseMaxCountClamped(r.URL.Query(), -1, nil)
 	if len(maxCountErrors) > 0 {
 		api.validationErrorResponse(w, r, maxCountErrors)
