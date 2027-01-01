@@ -151,7 +151,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if params.TripID == "" {
 		fieldErrors["tripId"] = []string{"missingRequiredField"}
 	} else {
-		tripAgencyID, tripID, err = utils.ExtractAgencyIDAndCodeID(params.TripID)
+		tripAgencyID, tripID, err = parseAgencyCodeID(params.TripID)
 		if err != nil {
 			fieldErrors["tripId"] = []string{err.Error()}
 		}
@@ -476,12 +476,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormCombinedID(route.AgencyID, trip.RouteID),
 		utils.FormCombinedID(route.AgencyID, trip.ServiceID),
 		nulls.StringOrEmpty(trip.TripHeadsign),
-		"", // trip short name
+		nulls.StringOrEmpty(trip.TripShortName),
 		nulls.DirectionIDString(trip.DirectionID),
 		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
 	tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+	tripRef.BikesAllowed = utils.MapTripBikesAllowed(trip.BikesAllowed)
 	references.Trips = append(references.Trips, *tripRef)
 
 	// Include active trip if it's different from the parameter trip and trip status is not null
@@ -499,12 +500,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.RouteID),
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.ServiceID),
 						nulls.StringOrEmpty(activeTrip.TripHeadsign),
-						"", // trip short name
+						nulls.StringOrEmpty(activeTrip.TripShortName),
 						nulls.DirectionIDString(activeTrip.DirectionID),
 						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
 					activeTripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(activeTrip.WheelchairAccessible)
+					activeTripRef.BikesAllowed = utils.MapTripBikesAllowed(activeTrip.BikesAllowed)
 					references.Trips = append(references.Trips, *activeTripRef)
 				}
 			}
@@ -811,7 +813,7 @@ func (api *RestAPI) getPredictedTimes(
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
 		return time.Time{}, time.Time{}, false, false
 	}
-	if !tripUpdateOnServiceDate(*realTimeTrip, clock.serviceDate) {
+	if !api.realtimeOnServiceDate(ctx, *realTimeTrip, realTimeTrip.Timestamp, clock.serviceDate) {
 		return time.Time{}, time.Time{}, false, false
 	}
 	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, clock.serviceDate)) {

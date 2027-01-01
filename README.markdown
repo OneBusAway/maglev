@@ -572,13 +572,22 @@ curl http://localhost:4000/healthz
 * The container runs as a non-root user (maglev:1000).
 * Ensure mounted volumes are accessible.
 
+## Sending the API Key
+
+Send the API key in the `key` query parameter or in the `X-API-Key` header. If both are sent, `key` is used.
+
+```bash
+curl "http://localhost:4000/api/where/current-time.json?key=test"
+curl -H "X-API-Key: test" http://localhost:4000/api/where/current-time.json
+```
+
 ## Deploying Behind a CDN
 
 A CDN or caching proxy in front of Maglev may serve a cached response without contacting Maglev. On a cache hit, neither API-key validation nor rate limiting runs for that request.
 
-**Configure your CDN to include the `key` query parameter in its cache key for every `/api/` path.** Otherwise, a response cached for a valid key could be returned to a request with an invalid key. This matters especially for protected endpoints such as `problem-reports-for-*`, where a cached response could otherwise expose reports to a non-protected key.
+**Configure your CDN to include the `key` query parameter and the `X-API-Key` header in its cache key for every `/api/` path.** Otherwise, a response cached for a valid key could be returned to a request with an invalid key. This matters especially for protected endpoints such as `problem-reports-for-*`, where a cached response could otherwise expose reports to a non-protected key. API responses send `Vary: X-API-Key`, but some CDNs ignore `Vary`.
 
-Including `key` in the cache key creates separate cache entries for different API keys, which can reduce your cache hit rate. Consider this tradeoff when configuring your CDN.
+Including the API key in the cache key creates separate cache entries for different API keys, which can reduce your cache hit rate. Consider this tradeoff when configuring your CDN.
 
 Routes wrapped in `CacheControlMiddleware` with a positive duration send `Cache-Control: public, max-age=N` on successful responses and `304 Not Modified`. Routes that use `CacheDurationNone` send `no-cache, no-store, must-revalidate` instead. See `internal/restapi/routes.go` for the current routes and durations.
 

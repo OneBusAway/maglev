@@ -478,6 +478,38 @@ func tripSpanCovers(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, offset time.Dura
 	return false
 }
 
+// frequencyWindowsOverlapRange reports whether any of the trip's frequency
+// windows, each plus one run as in tripSpanCovers, overlaps [start, end]. A
+// trip with no windows runs at its own stop times, so it is always true.
+func frequencyWindowsOverlapRange(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, start, end time.Duration) bool {
+	runDuration := trip.MaxDepartureTime.Int64 - trip.MinArrivalTime.Int64
+	return len(freqs) == 0 || slices.ContainsFunc(freqs, func(freq gtfsdb.Frequency) bool {
+		return freq.StartTime <= end.Nanoseconds() && freq.EndTime+runDuration >= start.Nanoseconds()
+	})
+}
+
+// tripScheduledSpan returns the offsets (since the service-day start) of the
+// first and last moment of the trip's scheduled span, as tripSpanCovers
+// defines it; across a frequency trip's windows it runs from the first
+// window's start to the last window's end plus one run. ok is false for a
+// trip with no stop times.
+func tripScheduledSpan(trip gtfsdb.Trip, freqs []gtfsdb.Frequency) (start, end time.Duration, ok bool) {
+	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
+		return 0, 0, false
+	}
+	start, end = time.Duration(trip.MinArrivalTime.Int64), time.Duration(trip.MaxDepartureTime.Int64)
+	if len(freqs) == 0 {
+		return start, end, true
+	}
+	runDuration := end - start
+	start, end = time.Duration(freqs[0].StartTime), time.Duration(freqs[0].EndTime)
+	for _, freq := range freqs[1:] {
+		start = min(start, time.Duration(freq.StartTime))
+		end = max(end, time.Duration(freq.EndTime))
+	}
+	return start, end + runDuration, true
+}
+
 // referencedTripEntry pairs a trip reference's response ID with the bare trip
 // ID used to look it up.
 type referencedTripEntry struct {
@@ -580,6 +612,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, tripsToInclude []s
 			TimeZone:             "",
 			PeakOffPeak:          0,
 			WheelchairAccessible: utils.MapTripWheelchairAccessible(refTrip.WheelchairAccessible),
+			BikesAllowed:         utils.MapTripBikesAllowed(refTrip.BikesAllowed),
 		}
 
 		referencedTrips = append(referencedTrips, refTripModel)
