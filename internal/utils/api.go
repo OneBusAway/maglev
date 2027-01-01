@@ -125,6 +125,18 @@ func MapWheelchairBoarding(wheelchairBoarding gtfs.WheelchairBoarding) string {
 	}
 }
 
+// MapBikesAllowed converts GTFS bikes allowed values to our API format
+func MapBikesAllowed(bikesAllowed gtfs.BikesAllowed) string {
+	switch bikesAllowed {
+	case gtfs.BikesAllowed_Allowed:
+		return models.Allowed
+	case gtfs.BikesAllowed_NotAllowed:
+		return models.NotAllowed
+	default:
+		return models.UnknownValue
+	}
+}
+
 // MapTripWheelchairAccessible converts a nullable DB wheelchair_accessible value
 // to its API string, returning "" when unknown/unset so omitempty omits it.
 func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
@@ -132,6 +144,15 @@ func MapTripWheelchairAccessible(wheelchairAccessible sql.NullInt64) string {
 		return ""
 	}
 	return MapWheelchairBoarding(gtfs.WheelchairBoarding(wheelchairAccessible.Int64))
+}
+
+// MapTripBikesAllowed converts a nullable DB bikes_allowed value
+// to its API string, returning "" when unknown/unset so omitempty omits it.
+func MapTripBikesAllowed(bikesAllowed sql.NullInt64) string {
+	if !bikesAllowed.Valid || bikesAllowed.Int64 == 0 {
+		return ""
+	}
+	return MapBikesAllowed(gtfs.BikesAllowed(bikesAllowed.Int64))
 }
 
 // ParseFloatParam retrieves a float64 value from the provided URL query parameters.
@@ -185,6 +206,42 @@ func ParseRequiredFloatParam(params url.Values, key string, fieldErrors map[stri
 // lat < -90 || lat > 90 because every comparison with NaN is false.
 func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+// parseIntParam parses an optional signed integer of bitSize (e.g. 32 or 64) from URL query parameters.
+// If the key is omitted or empty, it returns nil and preserves fieldErrors.
+// If the key cannot be parsed as a signed integer of the specified bitSize, it records an invalid field error.
+func parseIntParam(params url.Values, key string, bitSize int, fieldErrors map[string][]string) (*int64, map[string][]string) {
+	if fieldErrors == nil {
+		fieldErrors = make(map[string][]string)
+	}
+
+	val := params.Get(key)
+	if val == "" {
+		return nil, fieldErrors
+	}
+
+	parsed, err := strconv.ParseInt(val, 10, bitSize)
+	if err != nil {
+		fieldErrors[key] = append(fieldErrors[key], fmt.Sprintf("Invalid field value for field %q.", key))
+		return nil, fieldErrors
+	}
+
+	return &parsed, fieldErrors
+}
+
+// ParseInt64Param retrieves an optional signed 64-bit integer from the provided URL query parameters.
+// If the key is not present or empty, it returns nil and the unmodified fieldErrors map.
+// If the key is present but cannot be parsed as a signed 64-bit integer, it returns nil and updates
+// the fieldErrors map with a validation error matching Java Struts type conversion.
+// - params: URL query parameters.
+// - key: The key to look for in the query parameters.
+// - fieldErrors: A map to collect validation errors for fields.
+// Returns:
+// - A pointer to the parsed int64 value (or nil if omitted/invalid).
+// - The updated fieldErrors map containing any validation errors.
+func ParseInt64Param(params url.Values, key string, fieldErrors map[string][]string) (*int64, map[string][]string) {
+	return parseIntParam(params, key, 64, fieldErrors)
 }
 
 // ParseTimeParameter parses an epoch millisecond timestamp or legacy date-time

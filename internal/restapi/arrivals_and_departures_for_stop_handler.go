@@ -107,7 +107,6 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 	params.Time = utils.ResolveArrivalTime(params.TimeParam, loc, api.Clock.Now())
 
 	acc := newArrivalsAccumulator()
-	references := models.NewEmptyReferences()
 
 	result, err := api.arrivalsForStop(ctx, stopArrivalsInput{
 		StopCode:        stopCode,
@@ -143,13 +142,10 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 		return
 	}
 
-	// With nothing scheduled in the window, the requested stop is still a
-	// reference, along with its routes (Java builds these regardless of arrivals).
-	if !result.Matched {
-		acc.stopIDs[stopCode] = true
-	}
-
+	var references *models.ReferencesModel
 	if params.IncludeReferences {
+		// Always reference the requested stop and its routes, even with no arrivals.
+		acc.stopIDs[stopCode] = true
 		addNearbyStopRefs(acc, bareNearbyStopIDs)
 
 		references, err = api.buildArrivalsReferences(ctx, arrivalsReferencesInput{
@@ -161,6 +157,8 @@ func (api *RestAPI) arrivalsAndDeparturesForStopHandler(w http.ResponseWriter, r
 			api.canceledOrServerErrorResponse(w, r, ctx, err)
 			return
 		}
+	} else {
+		references = models.NewEmptyReferences()
 	}
 
 	topLevelSituationIDs := api.addStopSituations(ctx, references, acc, entrySituations, stopCode, stopAgencyID, params.IncludeReferences)

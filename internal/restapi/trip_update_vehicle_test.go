@@ -1067,6 +1067,7 @@ func TestTripForVehicleHandler_TripUpdateVehicleAfterMidnight(t *testing.T) {
 			lateTripID := baseTripID + "-late"
 			_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
 				ID: lateTripID, RouteID: baseTrip.RouteID, ServiceID: baseTrip.ServiceID, BlockID: nulls.String(lateTripID),
+				MinArrivalTime: nulls.Int64(int64(25 * time.Hour)), MaxDepartureTime: nulls.Int64(int64(26 * time.Hour)),
 			})
 			require.NoError(t, err)
 			for i, startAt := range []time.Duration{25 * time.Hour, 26 * time.Hour} {
@@ -1307,6 +1308,7 @@ func TestTripDetailsHandler_ReportedVehicleAfterMidnight(t *testing.T) {
 	lateTripID := baseTripID + "-late"
 	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
 		ID: lateTripID, RouteID: baseTrip.RouteID, ServiceID: baseTrip.ServiceID, BlockID: nulls.String(lateTripID),
+		MinArrivalTime: nulls.Int64(int64(25 * time.Hour)), MaxDepartureTime: nulls.Int64(int64(26 * time.Hour)),
 	})
 	require.NoError(t, err)
 	for i, startAt := range []time.Duration{25 * time.Hour, 26 * time.Hour} {
@@ -2100,8 +2102,8 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVehicle, extras.record.present)
 			assert.Equal(t, tt.wantVehicle, status.Predicted)
-			_, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, serviceDate, stopID, 5,
-				serviceDate.Add(9*time.Hour), serviceDate.Add(9*time.Hour+5*time.Minute))
+			_, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, stopID, 5,
+				scheduledTimes{arrival: serviceDate.Add(9 * time.Hour), departure: serviceDate.Add(9*time.Hour + 5*time.Minute)}, predictionClock{serviceDate: serviceDate})
 			assert.Equal(t, tt.wantVehicle, predicted, "arrival predictions must use the same record expiry")
 			if tt.wantVehicle {
 				assert.Equal(t, 60, status.ScheduleDeviation)

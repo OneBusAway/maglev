@@ -14,7 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	gogtfs "github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
@@ -447,4 +449,11 @@ func TestCompressionConfig(t *testing.T) {
 		assert.Equal(t, http.StatusOK, recorder.Code)
 		assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
 	})
+}
+
+// runTripID returns a trip descriptor naming the trip's run on serviceDate
+// with start_date, so test realtime data reaches that run whatever the API
+// clock reads.
+func runTripID(tripID string, serviceDate time.Time) gogtfs.TripID {
+	return gogtfs.TripID{ID: tripID, HasStartDate: true, StartDate: serviceDate}
 }

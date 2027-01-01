@@ -6,8 +6,11 @@ import (
 	"database/sql"
 	"log/slog"
 	"os"
+  "net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,25 +265,63 @@ func TestLogFeedExpiryClassifiesFractionalDayExpiry(t *testing.T) {
 	}
 }
 
-// TestReloadStaticMarksLatestTripDepartureUnknownOnQueryError checks that when
-// the latest-trip-departure lookup fails during a reload, the bound becomes
-// unknown instead of keeping the previous feed's value, so arrivals fall back
-// to reading each stop's own latest departure.
-func TestReloadStaticMarksLatestTripDepartureUnknownOnQueryError(t *testing.T) {
+// TestReadLatestTripDepartureUnknownOnQueryError checks that when the lookup
+// fails, the bound is unknown, so arrivals fall back to reading each stop's own
+// latest departure.
+func TestReadLatestTripDepartureUnknownOnQueryError(t *testing.T) {
 	manager := initManagerWithFileDB(t)
-
-	latest, known := manager.LatestTripDeparture()
-	require.True(t, known)
-	require.Positive(t, latest)
+	require.True(t, manager.readLatestTripDeparture(t.Context(), slog.Default()).known)
 
 	_, err := manager.GtfsDB.DB.Exec(`ALTER TABLE trips RENAME COLUMN max_departure_time TO renamed_max_departure_time`)
 	require.NoError(t, err)
 
-	changed, err := manager.ReloadStatic(context.Background())
-	require.NoError(t, err)
-	assert.False(t, changed)
-	_, known = manager.LatestTripDeparture()
-	assert.False(t, known)
+	assert.False(t, manager.readLatestTripDeparture(t.Context(), slog.Default()).known)
+}
+
+// TestUpdateStaticGTFSConcurrentSetGtfsURL checks that the periodic updater
+// handles feed refresh failures while the configured GTFS URL changes concurrently.
+func TestUpdateStaticGTFSConcurrentSetGtfsURL(t *testing.T) {
+	var requests atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "simulated feed failure", http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	manager := initManagerWithFileDB(t)
+	manager.config.StaticRefreshInterval = 5 * time.Millisecond
+	manager.SetGtfsURL(server.URL)
+
+	manager.wg.Add(1)
+	go manager.updateStaticGTFS(context.Background())
+
+	stopURLUpdates := make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-stopURLUpdates:
+				return
+			case <-ticker.C:
+				manager.SetGtfsURL(server.URL)
+			}
+		}
+	}()
+
+	t.Cleanup(func() {
+		close(stopURLUpdates)
+		<-done
+	})
+	require.Eventually(t, func() bool {
+		return requests.Load() >= 5
+	}, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestReloadStatic_ReplacesTranslationsCache(t *testing.T) {
