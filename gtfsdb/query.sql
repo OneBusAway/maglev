@@ -656,6 +656,43 @@ DELETE FROM routes;
 -- name: ClearAgencies :exec
 DELETE FROM agencies;
 
+-- name: CreateFeedInfo :exec
+INSERT
+OR REPLACE INTO feed_info (
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ListFeedInfo :many
+SELECT
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+FROM
+    feed_info
+ORDER BY
+    feed_id ASC;
+
+-- name: ClearFeedInfo :exec
+DELETE FROM feed_info WHERE TRUE;
+
 
 -- Batch queries to solve N+1 problems
 
@@ -1159,6 +1196,40 @@ SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nan
 FROM stop_times
 WHERE stop_id IN (sqlc.slice('stop_ids'));
 
+-- name: GetLatestRunningEndForStops :one
+-- The latest end, as an offset from the service day, among the trips ending
+-- at or after min_end that serve one of the stops or share a block with a
+-- trip that does. trips-for-location offers a trip for as long as it or its
+-- block runs, not only until it leaves these stops, so this end rather than
+-- the departures here decides how many service days back to look.
+--
+-- The search starts from the few trips that end late enough and reads their
+-- own stop times, so its cost follows the number of multi-day trips and not
+-- the number of stop times in the area. The unary plus keeps SQLite off the
+-- (stop_id, trip_id) index, which it would probe once per listed stop for
+-- each of those trips.
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.max_departure_time >= sqlc.arg('min_end')
+  AND EXISTS (
+    SELECT 1
+    FROM trips mate
+        JOIN stop_times st ON st.trip_id = mate.id
+    WHERE (mate.id = t.id OR mate.block_id = t.block_id)
+      AND +st.stop_id IN (sqlc.slice('stop_ids'))
+  );
+
+-- name: GetLatestRunningEndForRoute :one
+-- The latest end, as an offset from the service day, among the route's trips
+-- and the trips that share a block with one. trips-for-route offers a block
+-- for as long as it runs, whichever route its current trip is on.
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.route_id = sqlc.arg('route_id')
+   OR t.block_id IN (
+    SELECT route_trip.block_id FROM trips route_trip WHERE route_trip.route_id = sqlc.arg('route_id')
+  );
+
 -- name: GetStopTimesForStopsInWindow :many
 SELECT
     st.trip_id,
@@ -1175,6 +1246,35 @@ FROM stop_times st
          JOIN trips t ON st.trip_id = t.id
 WHERE st.departure_time >= @window_start_nanos
   AND st.arrival_time <= @window_end_nanos
+  AND st.stop_id IN (sqlc.slice('stop_ids'))
+ORDER BY st.stop_id, st.arrival_time;
+
+-- name: GetFrequencyStopTimesForStopsInWindow :many
+-- Returns the visits of frequency trips whose stop time or any interval is
+-- inside the window. GTFS start_time and end_time are departures from the first
+-- stop, so they are moved by the time from that departure to the visit.
+SELECT DISTINCT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    t.route_id,
+    t.service_id,
+    t.trip_headsign,
+    t.block_id,
+    COALESCE((SELECT first.departure_time
+        FROM stop_times first
+        WHERE first.trip_id = st.trip_id
+        ORDER BY first.stop_sequence
+        LIMIT 1), st.departure_time) AS first_departure_time
+FROM frequencies f
+         JOIN stop_times st ON st.trip_id = f.trip_id
+         JOIN trips t ON t.id = f.trip_id
+WHERE ((f.end_time + (st.departure_time - first_departure_time) >= @window_start_nanos
+        AND f.start_time + (st.arrival_time - first_departure_time) <= @window_end_nanos)
+    OR (st.departure_time >= @window_start_nanos AND st.arrival_time <= @window_end_nanos))
   AND st.stop_id IN (sqlc.slice('stop_ids'))
 ORDER BY st.stop_id, st.arrival_time;
 

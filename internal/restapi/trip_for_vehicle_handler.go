@@ -233,13 +233,14 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 			utils.FormCombinedID(agencyID, nulls.StringOrEmpty(trip.ShapeID)),
 		)
 		tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+		tripRef.BikesAllowed = utils.MapTripBikesAllowed(trip.BikesAllowed)
 		references.Trips = append(references.Trips, *tripRef)
 	}
 
 	{
 		linkedTripIDs := scheduleLinkedTripIDs(schedule)
 		if len(linkedTripIDs) > 0 {
-			linkedTrips, err := api.buildReferencedTrips(ctx, agencyID, linkedTripIDs)
+			linkedTrips, err := api.buildReferencedTrips(ctx, linkedTripIDs)
 			if err != nil {
 				return nil, err
 			}

@@ -96,7 +96,7 @@ func (api *RestAPI) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.T
 		return servicedate.Date{}, err
 	}
 	freqs := freqsByTrip[trip.ID]
-	spanEnd, ok := tripSpanEnd(trip, freqs)
+	_, spanEnd, ok := tripScheduledSpan(trip, freqs)
 	// The previous day's instance can only be running if the trip's span
 	// reaches this far past that day's start (the same bound the loop applies),
 	// so other trips resolve to the query day without reading the calendar.
@@ -392,7 +392,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if len(tripsToInclude) > 0 {
-			referencedTrips, err := api.buildReferencedTrips(ctx, agencyID, tripsToInclude)
+			referencedTrips, err := api.buildReferencedTrips(ctx, tripsToInclude)
 			if err != nil {
 				api.serverErrorResponse(w, r, err)
 				return
@@ -478,32 +478,40 @@ func tripSpanOverlaps(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, start, end tim
 	if len(freqs) == 0 {
 		return tripWindowOverlapsRange(trip, start, end)
 	}
-	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
-		return false
-	}
-	runDuration := trip.MaxDepartureTime.Int64 - trip.MinArrivalTime.Int64
-	for _, freq := range freqs {
-		if freq.StartTime <= end.Nanoseconds() && start.Nanoseconds() <= freq.EndTime+runDuration {
-			return true
-		}
-	}
-	return false
+	return trip.MinArrivalTime.Valid && trip.MaxDepartureTime.Valid &&
+		frequencyWindowsOverlapRange(trip, freqs, start, end)
 }
 
-// tripSpanEnd returns the end of the span tripSpanOverlaps tests. ok is false for a
-// trip with no stop times.
-func tripSpanEnd(trip gtfsdb.Trip, freqs []gtfsdb.Frequency) (end time.Duration, ok bool) {
-	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
-		return 0, false
-	}
-	if len(freqs) == 0 {
-		return time.Duration(trip.MaxDepartureTime.Int64), true
-	}
+// frequencyWindowsOverlapRange reports whether any of the trip's frequency
+// windows, each plus one run as in tripSpanCovers, overlaps [start, end]. A
+// trip with no windows runs at its own stop times, so it is always true.
+func frequencyWindowsOverlapRange(trip gtfsdb.Trip, freqs []gtfsdb.Frequency, start, end time.Duration) bool {
 	runDuration := trip.MaxDepartureTime.Int64 - trip.MinArrivalTime.Int64
-	for _, freq := range freqs {
-		end = max(end, time.Duration(freq.EndTime+runDuration))
+	return len(freqs) == 0 || slices.ContainsFunc(freqs, func(freq gtfsdb.Frequency) bool {
+		return freq.StartTime <= end.Nanoseconds() && freq.EndTime+runDuration >= start.Nanoseconds()
+	})
+}
+
+// tripScheduledSpan returns the offsets (since the service-day start) of the
+// first and last moment of the trip's scheduled span, as tripSpanCovers
+// defines it; across a frequency trip's windows it runs from the first
+// window's start to the last window's end plus one run. ok is false for a
+// trip with no stop times.
+func tripScheduledSpan(trip gtfsdb.Trip, freqs []gtfsdb.Frequency) (start, end time.Duration, ok bool) {
+	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
+		return 0, 0, false
 	}
-	return end, true
+	start, end = time.Duration(trip.MinArrivalTime.Int64), time.Duration(trip.MaxDepartureTime.Int64)
+	if len(freqs) == 0 {
+		return start, end, true
+	}
+	runDuration := end - start
+	start, end = time.Duration(freqs[0].StartTime), time.Duration(freqs[0].EndTime)
+	for _, freq := range freqs[1:] {
+		start = min(start, time.Duration(freq.StartTime))
+		end = max(end, time.Duration(freq.EndTime))
+	}
+	return start, end + runDuration, true
 }
 
 // referencedTripEntry pairs a trip reference's response ID with the bare trip
@@ -539,7 +547,7 @@ func uniqueReferencedTrips(tripsToInclude []string) ([]referencedTripEntry, []st
 	return orderedEntries, uniqueTripIDs
 }
 
-func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, tripsToInclude []string) ([]*models.Trip, error) {
+func (api *RestAPI) buildReferencedTrips(ctx context.Context, tripsToInclude []string) ([]*models.Trip, error) {
 	referencedTrips := []*models.Trip{}
 	orderedEntries, uniqueTripIDs := uniqueReferencedTrips(tripsToInclude)
 
@@ -587,13 +595,19 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			continue
 		}
 
-		blockID := utils.FormBlockID(agencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
+		// Every ID but the trip's own is filed under its route's agency, which
+		// differs from the request's in a two-agency block. For blockId this
+		// matches Java. Java gives serviceId and shapeId the feed's default agency
+		// instead, but maglev uses the route's agency because shape/{id} only
+		// resolves a shape under the agency of a route that uses it.
+		tripAgencyID := refRoute.AgencyID
+		blockID := utils.FormBlockID(tripAgencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
 
 		refTripModel := &models.Trip{
 			ID:                   entry.combinedID,
-			RouteID:              utils.FormCombinedID(refRoute.AgencyID, refTrip.RouteID),
-			ServiceID:            utils.FormCombinedID(agencyID, refTrip.ServiceID),
-			ShapeID:              utils.FormCombinedID(agencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
+			RouteID:              utils.FormCombinedID(tripAgencyID, refTrip.RouteID),
+			ServiceID:            utils.FormCombinedID(tripAgencyID, refTrip.ServiceID),
+			ShapeID:              utils.FormCombinedID(tripAgencyID, nulls.StringOrEmpty(refTrip.ShapeID)),
 			TripHeadsign:         nulls.StringOrEmpty(refTrip.TripHeadsign),
 			TripShortName:        nulls.StringOrEmpty(refTrip.TripShortName),
 			DirectionID:          nulls.DirectionIDString(refTrip.DirectionID),
@@ -602,6 +616,7 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, agencyID string, t
 			TimeZone:             "",
 			PeakOffPeak:          0,
 			WheelchairAccessible: utils.MapTripWheelchairAccessible(refTrip.WheelchairAccessible),
+			BikesAllowed:         utils.MapTripBikesAllowed(refTrip.BikesAllowed),
 		}
 
 		referencedTrips = append(referencedTrips, refTripModel)
