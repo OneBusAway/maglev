@@ -83,6 +83,11 @@
       "description": "Interval between remote static GTFS refreshes as a Go duration of at least one minute, such as 6h. Empty uses the default.",
       "default": "24h"
     },
+    "gtfs-static-refresh-timeout": {
+      "type": "string",
+      "description": "Time limit for one scheduled static GTFS refresh as a Go duration, such as 30m. Empty or 0s means no timeout.",
+      "default": "0s"
+    },
     "gtfs-static-feed": {
       "allOf": [{ "$ref": "#/definitions/staticFeed" }],
       "description": "Configuration for a single static GTFS feed. Cannot be combined with gtfs-static-feeds.",
