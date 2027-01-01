@@ -109,6 +109,60 @@ func (manager *Manager) readFirstAgencyID(ctx context.Context) (string, error) {
 	return agencyIDs[0], nil
 }
 
+// publishStoredSchedule publishes the schedule already stored in the database when startup
+// cannot use the configured feed. Every input is required: a schedule published without its
+// region bounds silently loses coverage and out-of-bounds detection, one published without
+// its first agency drops the agency prefix from alert IDs, and one published with an unknown
+// departure bound sends every arrivals request to a per-stop lookup, and a later refused
+// reload cannot repair any of them. So a read that fails stops startup instead of publishing.
+func (manager *Manager) publishStoredSchedule(ctx context.Context, logger *slog.Logger) error {
+	regionBounds, err := computeRegionBounds(ctx, manager.GtfsDB)
+	if err != nil {
+		return fmt.Errorf("reading the stored region bounds: %w", err)
+	}
+	if len(regionBounds) == 0 {
+		return errors.New("the stored schedule has no region bounds")
+	}
+	firstAgencyID, err := manager.readFirstAgencyID(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the stored first agency ID: %w", err)
+	}
+	if firstAgencyID == "" {
+		return errors.New("the stored schedule has no agency")
+	}
+	latestTripDeparture, err := manager.readLatestTripDepartureRequired(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the stored latest trip departure: %w", err)
+	}
+	manager.publishStaticSnapshot(false, regionBounds, firstAgencyID, latestTripDeparture)
+	return nil
+}
+
+// storedFeed returns the metadata of the feed a previous run imported. It reports
+// false when the database holds no usable import of the configured feed.
+func (manager *Manager) storedFeed(ctx context.Context, logger *slog.Logger) (gtfsdb.ImportMetadatum, bool) {
+	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			logging.LogError(logger, "failed to check for a stored GTFS feed", err)
+		}
+		return gtfsdb.ImportMetadatum{}, false
+	}
+	// A schema migration clears the hash to force a reimport, and another
+	// source may be another agency's feed.
+	if metadata.FileHash == "" || metadata.FileSource != manager.config.GtfsURL {
+		return gtfsdb.ImportMetadatum{}, false
+	}
+	return metadata, true
+}
+
+// hasStoredFeed reports whether startup can serve the stored feed when the
+// configured one is refused.
+func (manager *Manager) hasStoredFeed(ctx context.Context, logger *slog.Logger) bool {
+	_, ok := manager.storedFeed(ctx, logger)
+	return ok
+}
+
 // publishStaticSnapshot swaps in the region bounds, first agency and latest
 // trip departure of a reload.
 // The static lock covers only the swap and the cache replacement, so readers are
@@ -158,7 +212,8 @@ func (manager *Manager) LatestTripDeparture() (latest time.Duration, ok bool) {
 
 // readLatestTripDeparture reads the latest trip departure of the stored feed.
 // A failed query gives an unknown bound rather than the previous feed's value,
-// which could be shorter than a trip in the feed now stored.
+// which could be shorter than a trip in the feed now stored. A reload publishes
+// with that unknown bound and arrivals read each stop's departure instead.
 func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slog.Logger) tripDepartureBound {
 	latest, err := manager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
 	if err != nil {
@@ -166,6 +221,17 @@ func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slo
 		return tripDepartureBound{}
 	}
 	return tripDepartureBound{latest: time.Duration(latest), known: true}
+}
+
+// readLatestTripDepartureRequired reads the latest trip departure for the startup
+// publish of a stored schedule. Startup publishes once and has no later reload to
+// correct the bound, so a failed read is reported instead of published as unknown.
+func (manager *Manager) readLatestTripDepartureRequired(ctx context.Context) (tripDepartureBound, error) {
+	latest, err := manager.GtfsDB.Queries.GetLatestTripDeparture(ctx)
+	if err != nil {
+		return tripDepartureBound{}, err
+	}
+	return tripDepartureBound{latest: time.Duration(latest), known: true}, nil
 }
 
 // currentRegionBounds returns the previously published region bounds map so a
@@ -243,16 +309,8 @@ func (manager *Manager) startFromStoredFeed(ctx context.Context, logger *slog.Lo
 	if manager.config.isLocalFile() {
 		return false
 	}
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			logging.LogError(logger, "failed to check for a stored GTFS feed", err)
-		}
-		return false
-	}
-	// A schema migration clears the hash to force a reimport, and another
-	// source may be another agency's feed.
-	if metadata.FileHash == "" || metadata.FileSource != manager.config.GtfsURL {
+	metadata, ok := manager.storedFeed(ctx, logger)
+	if !ok {
 		return false
 	}
 
