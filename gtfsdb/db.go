@@ -57,6 +57,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearCalendarDatesStmt, err = db.PrepareContext(ctx, clearCalendarDates); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearCalendarDates: %w", err)
 	}
+	if q.clearFareAttributesStmt, err = db.PrepareContext(ctx, clearFareAttributes); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearFareAttributes: %w", err)
+	}
+	if q.clearFareRulesStmt, err = db.PrepareContext(ctx, clearFareRules); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearFareRules: %w", err)
+	}
 	if q.clearFeedInfoStmt, err = db.PrepareContext(ctx, clearFeedInfo); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearFeedInfo: %w", err)
 	}
@@ -116,6 +122,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createCalendarDateStmt, err = db.PrepareContext(ctx, createCalendarDate); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateCalendarDate: %w", err)
+	}
+	if q.createFareAttributeStmt, err = db.PrepareContext(ctx, createFareAttribute); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateFareAttribute: %w", err)
+	}
+	if q.createFareRuleStmt, err = db.PrepareContext(ctx, createFareRule); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateFareRule: %w", err)
 	}
 	if q.createFeedInfoStmt, err = db.PrepareContext(ctx, createFeedInfo); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateFeedInfo: %w", err)
@@ -507,6 +519,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing clearCalendarDatesStmt: %w", cerr)
 		}
 	}
+	if q.clearFareAttributesStmt != nil {
+		if cerr := q.clearFareAttributesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearFareAttributesStmt: %w", cerr)
+		}
+	}
+	if q.clearFareRulesStmt != nil {
+		if cerr := q.clearFareRulesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearFareRulesStmt: %w", cerr)
+		}
+	}
 	if q.clearFeedInfoStmt != nil {
 		if cerr := q.clearFeedInfoStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearFeedInfoStmt: %w", cerr)
@@ -605,6 +627,16 @@ func (q *Queries) Close() error {
 	if q.createCalendarDateStmt != nil {
 		if cerr := q.createCalendarDateStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createCalendarDateStmt: %w", cerr)
+		}
+	}
+	if q.createFareAttributeStmt != nil {
+		if cerr := q.createFareAttributeStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createFareAttributeStmt: %w", cerr)
+		}
+	}
+	if q.createFareRuleStmt != nil {
+		if cerr := q.createFareRuleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createFareRuleStmt: %w", cerr)
 		}
 	}
 	if q.createFeedInfoStmt != nil {
@@ -1207,6 +1239,8 @@ type Queries struct {
 	clearBlockTripIndicesStmt                 *sql.Stmt
 	clearCalendarStmt                         *sql.Stmt
 	clearCalendarDatesStmt                    *sql.Stmt
+	clearFareAttributesStmt                   *sql.Stmt
+	clearFareRulesStmt                        *sql.Stmt
 	clearFeedInfoStmt                         *sql.Stmt
 	clearFrequenciesStmt                      *sql.Stmt
 	clearRoutesStmt                           *sql.Stmt
@@ -1227,6 +1261,8 @@ type Queries struct {
 	createBlockTripIndexStmt                  *sql.Stmt
 	createCalendarStmt                        *sql.Stmt
 	createCalendarDateStmt                    *sql.Stmt
+	createFareAttributeStmt                   *sql.Stmt
+	createFareRuleStmt                        *sql.Stmt
 	createFeedInfoStmt                        *sql.Stmt
 	createFrequencyStmt                       *sql.Stmt
 	createProblemReportStopStmt               *sql.Stmt
@@ -1354,6 +1390,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		clearBlockTripIndicesStmt:                 q.clearBlockTripIndicesStmt,
 		clearCalendarStmt:                         q.clearCalendarStmt,
 		clearCalendarDatesStmt:                    q.clearCalendarDatesStmt,
+		clearFareAttributesStmt:                   q.clearFareAttributesStmt,
+		clearFareRulesStmt:                        q.clearFareRulesStmt,
 		clearFeedInfoStmt:                         q.clearFeedInfoStmt,
 		clearFrequenciesStmt:                      q.clearFrequenciesStmt,
 		clearRoutesStmt:                           q.clearRoutesStmt,
@@ -1374,6 +1412,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createBlockTripIndexStmt:                  q.createBlockTripIndexStmt,
 		createCalendarStmt:                        q.createCalendarStmt,
 		createCalendarDateStmt:                    q.createCalendarDateStmt,
+		createFareAttributeStmt:                   q.createFareAttributeStmt,
+		createFareRuleStmt:                        q.createFareRuleStmt,
 		createFeedInfoStmt:                        q.createFeedInfoStmt,
 		createFrequencyStmt:                       q.createFrequencyStmt,
 		createProblemReportStopStmt:               q.createProblemReportStopStmt,

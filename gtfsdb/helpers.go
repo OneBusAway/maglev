@@ -174,7 +174,8 @@ func createDB(config Config) (*sql.DB, error) {
 // Version 6 reimports cached feeds to restore explicit agency IDs.
 // Version 7 adds the feed_info table. The upgrade clears file_hash, so the
 // next startup re-imports the feed and fills the table.
-const schemaVersion = 7
+// Version 8 adds the fare_attributes and fare_rules tables.
+const schemaVersion = 8
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -524,6 +525,52 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 		if err != nil {
 			return false, fmt.Errorf("unable to create route: %w", err)
+		}
+	}
+
+	var allFareAttributeParams []CreateFareAttributeParams
+	for _, f := range data.Static.FareAttributes {
+		var agencyID sql.NullString
+		if f.Agency != nil {
+			agencyID = nulls.NonEmptyString(f.Agency.Id)
+		}
+		allFareAttributeParams = append(allFareAttributeParams, CreateFareAttributeParams{
+			FareID:           f.Id,
+			AgencyID:         agencyID,
+			PriceUnits:       f.Price.Units,
+			PriceScale:       int64(f.Price.Scale),
+			CurrencyType:     f.Price.Currency,
+			PaymentMethod:    int64(f.PaymentMethod),
+			Transfers:        int32PtrToNullInt64(f.Transfers),
+			TransferDuration: int32PtrToNullInt64(f.TransferDuration),
+		})
+	}
+	if len(allFareAttributeParams) > 0 {
+		if err := c.bulkInsertFareAttributes(ctx, slices.Values(allFareAttributeParams), tx); err != nil {
+			return false, fmt.Errorf("unable to create fare attributes: %w", err)
+		}
+	}
+
+	var allFareRuleParams []CreateFareRuleParams
+	for _, r := range data.Static.FareRules {
+		if r.Fare == nil {
+			continue
+		}
+		var routeID sql.NullString
+		if r.Route != nil {
+			routeID = nulls.NonEmptyString(r.Route.Id)
+		}
+		allFareRuleParams = append(allFareRuleParams, CreateFareRuleParams{
+			FareID:        r.Fare.Id,
+			RouteID:       routeID,
+			OriginID:      nulls.NonEmptyString(r.OriginZoneId),
+			DestinationID: nulls.NonEmptyString(r.DestinationZoneId),
+			ContainsID:    nulls.NonEmptyString(r.ContainsZoneId),
+		})
+	}
+	if len(allFareRuleParams) > 0 {
+		if err := c.bulkInsertFareRules(ctx, slices.Values(allFareRuleParams), tx); err != nil {
+			return false, fmt.Errorf("unable to create fare rules: %w", err)
 		}
 	}
 
@@ -1047,6 +1094,8 @@ func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) er
 		name  string
 		clear func(context.Context) error
 	}{
+		{"fare_rules", q.ClearFareRules},
+		{"fare_attributes", q.ClearFareAttributes},
 		{"feed_info", q.ClearFeedInfo},
 		{"stop_agencies", q.ClearStopAgencies},
 		{"stop_routes", q.ClearStopRoutes},
@@ -1143,6 +1192,16 @@ func toNullInt64(i int64) sql.NullInt64 {
 		}
 	}
 	return sql.NullInt64{}
+}
+
+func int32PtrToNullInt64(i *int32) sql.NullInt64 {
+	if i == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{
+		Int64: int64(*i),
+		Valid: true,
+	}
 }
 
 // gtfsDirectionIDToDB converts a go-gtfs DirectionID enum back to the raw
@@ -1384,6 +1443,44 @@ func unstorableFrequencyReason(p CreateFrequencyParams) string {
 // commit; if nil it starts its own and commits.
 func (c *Client) bulkInsertFrequencies(ctx context.Context, frequencies iter.Seq[CreateFrequencyParams], tx *sql.Tx) error {
 	return bulkInsertRows(ctx, c, tx, frequencyInsert, frequencies)
+}
+
+// fareAttributeInsert inserts fare_attributes rows for insertInBatches.
+var fareAttributeInsert = batchInsert[CreateFareAttributeParams]{
+	table: "fare_attributes",
+	columns: []string{"fare_id", "agency_id", "price_units", "price_scale",
+		"currency_type", "payment_method", "transfers", "transfer_duration"},
+	appendArgs: func(args []any, f CreateFareAttributeParams) []any {
+		return append(args, f.FareID, f.AgencyID, f.PriceUnits, f.PriceScale,
+			f.CurrencyType, f.PaymentMethod, f.Transfers, f.TransferDuration)
+	},
+	progressInterval: 1_000,
+	insertPrefix:     "INSERT OR REPLACE INTO",
+}
+
+// bulkInsertFareAttributes inserts fare attributes in the order they arrive,
+// holding one batch at a time. If tx is non-nil it uses that transaction and
+// does not commit; if nil it starts its own and commits.
+func (c *Client) bulkInsertFareAttributes(ctx context.Context, fares iter.Seq[CreateFareAttributeParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, fareAttributeInsert, fares)
+}
+
+// fareRuleInsert inserts fare_rules rows for insertInBatches.
+var fareRuleInsert = batchInsert[CreateFareRuleParams]{
+	table:   "fare_rules",
+	columns: []string{"fare_id", "route_id", "origin_id", "destination_id", "contains_id"},
+	appendArgs: func(args []any, r CreateFareRuleParams) []any {
+		return append(args, r.FareID, r.RouteID, r.OriginID, r.DestinationID, r.ContainsID)
+	},
+	progressInterval: 10_000,
+	insertPrefix:     "INSERT INTO",
+}
+
+// bulkInsertFareRules inserts fare rules in the order they arrive, holding
+// one batch at a time. If tx is non-nil it uses that transaction and does not
+// commit; if nil it starts its own and commits.
+func (c *Client) bulkInsertFareRules(ctx context.Context, rules iter.Seq[CreateFareRuleParams], tx *sql.Tx) error {
+	return bulkInsertRows(ctx, c, tx, fareRuleInsert, rules)
 }
 
 // calendarDateInsert inserts calendar_dates rows for insertInBatches.

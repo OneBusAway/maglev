@@ -47,6 +47,48 @@ CREATE TABLE
     ) STRICT;
 
 -- migrate
+CREATE TABLE
+    IF NOT EXISTS fare_attributes (
+        fare_id TEXT PRIMARY KEY,
+        agency_id TEXT,
+        price_units INTEGER NOT NULL,
+        price_scale INTEGER NOT NULL CHECK (price_scale >= 0),
+        currency_type TEXT NOT NULL,
+        payment_method INTEGER NOT NULL CHECK (payment_method IN (0, 1)),
+        transfers INTEGER CHECK (
+            transfers IS NULL
+            OR transfers BETWEEN 0 AND 2
+        ),
+        transfer_duration INTEGER CHECK (
+            transfer_duration IS NULL
+            OR transfer_duration >= 0
+        ),
+        FOREIGN KEY (agency_id) REFERENCES agencies (id)
+    ) STRICT;
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_fare_attributes_agency ON fare_attributes (agency_id);
+
+-- migrate
+CREATE TABLE
+    IF NOT EXISTS fare_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fare_id TEXT NOT NULL,
+        route_id TEXT,
+        origin_id TEXT,
+        destination_id TEXT,
+        contains_id TEXT,
+        FOREIGN KEY (fare_id) REFERENCES fare_attributes (fare_id),
+        FOREIGN KEY (route_id) REFERENCES routes (id)
+    ) STRICT;
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_fare_rules_fare ON fare_rules (fare_id);
+
+-- migrate
+CREATE INDEX IF NOT EXISTS idx_fare_rules_route ON fare_rules (route_id);
+
+-- migrate
 -- FTS5 external content table for full-text route search.
 -- Data lives in 'routes' table; only the search index is stored here.
 -- The triggers below keep the index synchronized with the content table.
