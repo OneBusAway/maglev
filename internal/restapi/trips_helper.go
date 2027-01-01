@@ -364,13 +364,19 @@ func (api *RestAPI) statusRecordUpdates(ctx context.Context, input tripStatusInp
 	} else {
 		updates = api.vehicleRecordUpdates(ctx, api.blockTripUpdates(blockTripIDs), input.vehicle, input.serviceDate)
 	}
-	updates = slices.DeleteFunc(updates, func(update tripUpdateForTrip) bool {
-		return !api.realtimeOnServiceDate(ctx, update.tu, update.tu.Timestamp, input.serviceDate)
-	})
+	updates = api.updatesOnServiceDate(ctx, updates, input.serviceDate)
 	if api.vehicleRecordExpired(updates) {
 		return nil
 	}
 	return updates
+}
+
+// updatesOnServiceDate removes the updates that describe another day's run.
+// It reuses updates' storage.
+func (api *RestAPI) updatesOnServiceDate(ctx context.Context, updates []tripUpdateForTrip, serviceDate time.Time) []tripUpdateForTrip {
+	return slices.DeleteFunc(updates, func(update tripUpdateForTrip) bool {
+		return !api.realtimeOnServiceDate(ctx, update.tu, update.tu.Timestamp, serviceDate)
+	})
 }
 
 // statusStopTimes returns the trip's stop times. A failed query logs and returns

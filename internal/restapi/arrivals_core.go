@@ -1203,11 +1203,13 @@ func singleArrivalFrequency(st frequencyStop, freqs []gtfsdb.Frequency, serviceS
 // Frequency trips are left to frequencyTripInWindow.
 func (api *RestAPI) inheritedTimeInArrivalWindow(ctx context.Context, row arrivalInput, before, after time.Duration, samples deviationSampleCache) bool {
 	st := row.stopTime
-	if nulls.StringOrEmpty(st.BlockID) == "" || len(row.freqMap[st.TripID]) > 0 || len(api.GtfsManager.GetAllTripUpdates()) == 0 ||
-		len(api.GtfsManager.GetTripUpdatesForTrip(st.TripID)) > 0 {
+	if nulls.StringOrEmpty(st.BlockID) == "" || len(row.freqMap[st.TripID]) > 0 || len(api.GtfsManager.GetAllTripUpdates()) == 0 {
 		return false
 	}
 	serviceMidnight := row.serviceDate.Midnight(row.location)
+	if len(api.updatesOnServiceDate(ctx, api.blockTripUpdates([]string{st.TripID}), serviceMidnight)) > 0 {
+		return false
+	}
 	start, end := row.queryTime.Add(-before), row.queryTime.Add(after)
 	serviceStart := row.serviceDate.Start(row.location)
 	block := api.inheritedBlockDeviation(ctx, st.TripID, serviceMidnight, row.queryTime)
@@ -1256,7 +1258,7 @@ func (api *RestAPI) inheritedBlockDeviation(ctx context.Context, tripID string, 
 	}
 
 	var block inheritedDeviation
-	updates := api.blockTripUpdates(tripIDs)
+	updates := api.updatesOnServiceDate(ctx, api.blockTripUpdates(tripIDs), serviceMidnight)
 	if namesSeveralRecords(updates) {
 		block.severalRecords = true
 	} else if !api.vehicleRecordExpired(updates) {

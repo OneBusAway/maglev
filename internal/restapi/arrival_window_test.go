@@ -1220,7 +1220,7 @@ func TestArrivalWindowBlockDelaySlack(t *testing.T) {
 	assertBlockWindowArrival(t, api, query, "&minutesBefore=0&minutesAfter=10", "12:17")
 }
 
-// TestArrivalWindowBlockDelayLaterTrip covers blocks where a later trip also has
+// TestArrivalWindowBlockDelayLaterTrip covers blocks where another trip also has
 // an update, whose deviation is the block's but not the one that applies here.
 func TestArrivalWindowBlockDelayLaterTrip(t *testing.T) {
 	query := nearbyIntervalClock.Add(10 * time.Minute)
@@ -1235,6 +1235,10 @@ func TestArrivalWindowBlockDelayLaterTrip(t *testing.T) {
 	stopDelay := func(stopID string, delay *time.Duration) gtfs.StopTimeUpdate {
 		return gtfs.StopTimeUpdate{StopID: &stopID, Arrival: &gtfs.StopTimeEvent{Delay: delay}}
 	}
+	yesterday := func(trip gtfs.Trip) gtfs.Trip {
+		trip.ID.HasStartDate, trip.ID.StartDate = true, query.AddDate(0, 0, -1)
+		return trip
+	}
 	for _, tc := range []struct {
 		name    string
 		updates []gtfs.Trip
@@ -1246,6 +1250,8 @@ func TestArrivalWindowBlockDelayLaterTrip(t *testing.T) {
 			update("prior", "", nil, stopDelay("x", &late)),
 			update("next", "", nil, stopDelay("y", &onTime)),
 		}, "12:17"},
+		{"later trip updated for yesterday", []gtfs.Trip{update("prior", "bus1", &late), yesterday(update("next", "bus1", &onTime))}, "12:17"},
+		{"own trip updated for yesterday", []gtfs.Trip{update("prior", "bus1", &late), yesterday(update("A", "bus1", &onTime))}, "12:17"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := blockWindowFiles("12:00:00")
