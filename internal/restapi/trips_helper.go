@@ -443,7 +443,8 @@ func (api *RestAPI) findStatusStops(
 }
 
 // findStatusStopsForPosition picks the closest and next stops for a vehicle with a
-// position, from the stop or sequence it reports when it has one.
+// position, from the stop or sequence it reports when it has one. The sequence is
+// used when it names the reported stop, because a trip can visit a stop twice.
 func (api *RestAPI) findStatusStopsForPosition(
 	ctx context.Context,
 	input tripStatusInput,
@@ -451,7 +452,7 @@ func (api *RestAPI) findStatusStopsForPosition(
 	scheduleDeviation int,
 ) (closestStopID string, closestOffset int, nextStopID string, nextOffset int) {
 	vehicle, currentTime, serviceDate := input.vehicle, input.currentTime, input.serviceDate
-	if vehicle.StopID != nil && *vehicle.StopID != "" {
+	if vehicle.StopID != nil && *vehicle.StopID != "" && !sequenceNamesStop(vehicle, stopTimesPtrs) {
 		closestStopID = *vehicle.StopID
 		closestOffset = api.calculateOffsetForStop(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 		isStoppedAt := vehicle.CurrentStatus != nil && *vehicle.CurrentStatus == gtfs.CurrentStatus(1)
@@ -466,11 +467,19 @@ func (api *RestAPI) findStatusStopsForPosition(
 			stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation,
 		)
 		nextStopID, nextOffset = api.findNextStopBySequence(
-			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.tripID,
+			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.dbTripID,
 		)
 		return closestStopID, closestOffset, nextStopID, nextOffset
 	}
 	return api.findStopsByScheduleDeviation(stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
+}
+
+// sequenceNamesStop reports whether the vehicle's current_stop_sequence and
+// stop_id name the same stop time.
+func sequenceNamesStop(vehicle *gtfs.Vehicle, stopTimes []*gtfsdb.StopTime) bool {
+	return vehicle.CurrentStopSequence != nil && slices.ContainsFunc(stopTimes, func(st *gtfsdb.StopTime) bool {
+		return st.StopID == *vehicle.StopID && uint32(st.StopSequence) == *vehicle.CurrentStopSequence
+	})
 }
 
 // snapshotLocatesActiveTrip reports whether the snapshot places the block on a
