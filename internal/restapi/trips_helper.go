@@ -385,9 +385,8 @@ func (api *RestAPI) statusStopTimes(ctx context.Context, dbTripID string) []gtfs
 	return stopTimes
 }
 
-// statusShapeRows returns the trip's shape points with derived cumulative
-// distances. A failed query logs and returns none, so the status falls back to
-// what it can report without them.
+// statusShapeRows returns the trip's shape points. A failed query logs and
+// returns none, so the status falls back to what it can report without them.
 func (api *RestAPI) statusShapeRows(ctx context.Context, dbTripID string) []gtfsdb.GetShapePointsByTripIDRow {
 	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, dbTripID)
 	if err != nil {
@@ -622,7 +621,8 @@ func (api *RestAPI) applyShapeToStatus(
 		}
 		return
 	}
-	shapePoints, cumulativeDistances := shapeRowsToPointsAndDistances(shapeRows)
+	shapePoints := shapeRowsToPoints(shapeRows)
+	cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
 	// Snap's ActiveTripTotalDistance takes precedence; only fall back to target's
 	// shape total when snap didn't provide one.
 	if status.TotalDistanceAlongTrip == 0 {

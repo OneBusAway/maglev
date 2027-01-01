@@ -159,15 +159,6 @@ func (q *Queries) ClearRoutes(ctx context.Context) error {
 	return err
 }
 
-const clearShapeDerivedDistances = `-- name: ClearShapeDerivedDistances :exec
-DELETE FROM shape_derived_distances WHERE TRUE
-`
-
-func (q *Queries) ClearShapeDerivedDistances(ctx context.Context) error {
-	_, err := q.exec(ctx, q.clearShapeDerivedDistancesStmt, clearShapeDerivedDistances)
-	return err
-}
-
 const clearShapes = `-- name: ClearShapes :exec
 DELETE FROM shapes
 `
@@ -796,22 +787,6 @@ func (q *Queries) CreateShape(ctx context.Context, arg CreateShapeParams) (Shape
 		&i.ShapeDistTraveled,
 	)
 	return i, err
-}
-
-const createShapeDerivedDistance = `-- name: CreateShapeDerivedDistance :exec
-INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m)
-VALUES (?, ?, ?)
-`
-
-type CreateShapeDerivedDistanceParams struct {
-	ShapeID             string
-	ShapePtSequence     int64
-	CumulativeDistanceM float64
-}
-
-func (q *Queries) CreateShapeDerivedDistance(ctx context.Context, arg CreateShapeDerivedDistanceParams) error {
-	_, err := q.exec(ctx, q.createShapeDerivedDistanceStmt, createShapeDerivedDistance, arg.ShapeID, arg.ShapePtSequence, arg.CumulativeDistanceM)
-	return err
 }
 
 const createStop = `-- name: CreateStop :one
@@ -4182,13 +4157,10 @@ func (q *Queries) GetShapePointsByIDs(ctx context.Context, shapeIds []string) ([
 const getShapePointsByTripID = `-- name: GetShapePointsByTripID :many
 SELECT
     s.lat,
-    s.lon,
-    sdd.cumulative_distance_m
+    s.lon
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
-    JOIN shape_derived_distances sdd
-        ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
 WHERE
     t.id = ?
 ORDER BY
@@ -4196,9 +4168,8 @@ ORDER BY
 `
 
 type GetShapePointsByTripIDRow struct {
-	Lat                 float64
-	Lon                 float64
-	CumulativeDistanceM float64
+	Lat float64
+	Lon float64
 }
 
 func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]GetShapePointsByTripIDRow, error) {
@@ -4210,7 +4181,7 @@ func (q *Queries) GetShapePointsByTripID(ctx context.Context, id string) ([]GetS
 	var items []GetShapePointsByTripIDRow
 	for rows.Next() {
 		var i GetShapePointsByTripIDRow
-		if err := rows.Scan(&i.Lat, &i.Lon, &i.CumulativeDistanceM); err != nil {
+		if err := rows.Scan(&i.Lat, &i.Lon); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

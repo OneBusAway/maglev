@@ -20,17 +20,3 @@ func shapeRowsToPoints(rows []gtfsdb.GetShapePointsByTripIDRow) []gtfs.ShapePoin
 	}
 	return points
 }
-
-// shapeRowsToPointsAndDistances is shapeRowsToPoints with the cumulative
-// distance the import stored for each point.
-func shapeRowsToPointsAndDistances(rows []gtfsdb.GetShapePointsByTripIDRow) ([]gtfs.ShapePoint, []float64) {
-	points := make([]gtfs.ShapePoint, 0, len(rows))
-	distances := make([]float64, 0, len(rows))
-	for _, row := range rows {
-		points = geometry.AppendDistinctShapePoint(points, row.Lat, row.Lon)
-		if len(points) > len(distances) {
-			distances = append(distances, row.CumulativeDistanceM)
-		}
-	}
-	return points, distances
-}

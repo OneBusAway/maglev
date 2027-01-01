@@ -66,9 +66,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearRoutesStmt, err = db.PrepareContext(ctx, clearRoutes); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearRoutes: %w", err)
 	}
-	if q.clearShapeDerivedDistancesStmt, err = db.PrepareContext(ctx, clearShapeDerivedDistances); err != nil {
-		return nil, fmt.Errorf("error preparing query ClearShapeDerivedDistances: %w", err)
-	}
 	if q.clearShapesStmt, err = db.PrepareContext(ctx, clearShapes); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearShapes: %w", err)
 	}
@@ -143,9 +140,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createShapeStmt, err = db.PrepareContext(ctx, createShape); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateShape: %w", err)
-	}
-	if q.createShapeDerivedDistanceStmt, err = db.PrepareContext(ctx, createShapeDerivedDistance); err != nil {
-		return nil, fmt.Errorf("error preparing query CreateShapeDerivedDistance: %w", err)
 	}
 	if q.createStopStmt, err = db.PrepareContext(ctx, createStop); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateStop: %w", err)
@@ -558,11 +552,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing clearRoutesStmt: %w", cerr)
 		}
 	}
-	if q.clearShapeDerivedDistancesStmt != nil {
-		if cerr := q.clearShapeDerivedDistancesStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing clearShapeDerivedDistancesStmt: %w", cerr)
-		}
-	}
 	if q.clearShapesStmt != nil {
 		if cerr := q.clearShapesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearShapesStmt: %w", cerr)
@@ -686,11 +675,6 @@ func (q *Queries) Close() error {
 	if q.createShapeStmt != nil {
 		if cerr := q.createShapeStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createShapeStmt: %w", cerr)
-		}
-	}
-	if q.createShapeDerivedDistanceStmt != nil {
-		if cerr := q.createShapeDerivedDistanceStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing createShapeDerivedDistanceStmt: %w", cerr)
 		}
 	}
 	if q.createStopStmt != nil {
@@ -1306,7 +1290,6 @@ type Queries struct {
 	clearFeedInfoStmt                           *sql.Stmt
 	clearFrequenciesStmt                        *sql.Stmt
 	clearRoutesStmt                             *sql.Stmt
-	clearShapeDerivedDistancesStmt              *sql.Stmt
 	clearShapesStmt                             *sql.Stmt
 	clearStopAgenciesStmt                       *sql.Stmt
 	clearStopRoutesStmt                         *sql.Stmt
@@ -1332,7 +1315,6 @@ type Queries struct {
 	createProblemReportTripStmt                 *sql.Stmt
 	createRouteStmt                             *sql.Stmt
 	createShapeStmt                             *sql.Stmt
-	createShapeDerivedDistanceStmt              *sql.Stmt
 	createStopStmt                              *sql.Stmt
 	createStopTimeStmt                          *sql.Stmt
 	createTranslationStmt                       *sql.Stmt
@@ -1465,7 +1447,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		clearFeedInfoStmt:                           q.clearFeedInfoStmt,
 		clearFrequenciesStmt:                        q.clearFrequenciesStmt,
 		clearRoutesStmt:                             q.clearRoutesStmt,
-		clearShapeDerivedDistancesStmt:              q.clearShapeDerivedDistancesStmt,
 		clearShapesStmt:                             q.clearShapesStmt,
 		clearStopAgenciesStmt:                       q.clearStopAgenciesStmt,
 		clearStopRoutesStmt:                         q.clearStopRoutesStmt,
@@ -1491,7 +1472,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createProblemReportTripStmt:                 q.createProblemReportTripStmt,
 		createRouteStmt:                             q.createRouteStmt,
 		createShapeStmt:                             q.createShapeStmt,
-		createShapeDerivedDistanceStmt:              q.createShapeDerivedDistanceStmt,
 		createStopStmt:                              q.createStopStmt,
 		createStopTimeStmt:                          q.createStopTimeStmt,
 		createTranslationStmt:                       q.createTranslationStmt,

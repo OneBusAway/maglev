@@ -13,18 +13,15 @@ func TestGetShapePointsByTripID_ReturnsTripShapeInSequence(t *testing.T) {
 	ctx := context.Background()
 
 	rows, err := client.DB.QueryContext(ctx, `
-		SELECT s.lat, s.lon, sdd.cumulative_distance_m
-		FROM shapes s
-		JOIN shape_derived_distances sdd
-			ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
-		WHERE s.shape_id = (SELECT shape_id FROM trips WHERE id = ?)
-		ORDER BY s.shape_pt_sequence
+		SELECT lat, lon FROM shapes
+		WHERE shape_id = (SELECT shape_id FROM trips WHERE id = ?)
+		ORDER BY shape_pt_sequence
 	`, memoTestTripID)
 	require.NoError(t, err)
 	var want []GetShapePointsByTripIDRow
 	for rows.Next() {
 		var point GetShapePointsByTripIDRow
-		require.NoError(t, rows.Scan(&point.Lat, &point.Lon, &point.CumulativeDistanceM))
+		require.NoError(t, rows.Scan(&point.Lat, &point.Lon))
 		want = append(want, point)
 	}
 	require.NoError(t, rows.Err())

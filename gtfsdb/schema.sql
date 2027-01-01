@@ -656,17 +656,6 @@ CREATE TABLE
     ) STRICT;
 
 -- migrate
--- Derived cumulative shape distances in metres, computed from shape coordinates at import.
--- Kept separate from publisher-supplied shapes.shape_dist_traveled.
-CREATE TABLE
-    IF NOT EXISTS shape_derived_distances (
-        shape_id TEXT NOT NULL,
-        shape_pt_sequence INTEGER NOT NULL CHECK (shape_pt_sequence >= 0),
-        cumulative_distance_m REAL NOT NULL CHECK (cumulative_distance_m >= 0),
-        PRIMARY KEY (shape_id, shape_pt_sequence)
-    ) STRICT;
-
--- migrate
 -- Derived per-trip static geometry metadata, computed at import.
 -- has_shape = 1 when derived from a shape with >= 2 points; 0 when derived via shapeless haversine fallback.
 -- shape_start/end coordinates are populated when the trip's shape has >= 1 point, enabling

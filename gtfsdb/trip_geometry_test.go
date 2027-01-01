@@ -25,15 +25,12 @@ func TestBuildTripGeometry_PopulatesRABAEquivalently(t *testing.T) {
 	client := newTestClientWithRABA(t)
 	ctx := context.Background()
 
-	var shapeCount, derivedShapeCount, tripCount, tripGeomCount, stopTimeCount, stopDistCount int
-	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM shapes`).Scan(&shapeCount))
-	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM shape_derived_distances`).Scan(&derivedShapeCount))
+	var tripCount, tripGeomCount, stopTimeCount, stopDistCount int
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trips`).Scan(&tripCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_geometry`).Scan(&tripGeomCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM stop_times`).Scan(&stopTimeCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_stop_distances`).Scan(&stopDistCount))
 
-	assert.Equal(t, shapeCount, derivedShapeCount, "every shape point must have a derived cumulative distance")
 	assert.Equal(t, tripCount, tripGeomCount, "every trip must have a trip_geometry row")
 	assert.Equal(t, stopTimeCount, stopDistCount, "every stop_time must have a trip_stop_distances row")
 
@@ -47,9 +44,6 @@ func TestBuildTripGeometry_PopulatesRABAEquivalently(t *testing.T) {
 		pts[i] = gtfs.ShapePoint{Latitude: r.Lat, Longitude: r.Lon}
 	}
 	wantCum := geometry.PreCalculateCumulativeDistances(pts)
-	for i, r := range shapeRows {
-		assert.InDelta(t, wantCum[i], r.CumulativeDistanceM, 1e-9, "shape point %d", i)
-	}
 
 	stopTimes, err := client.Queries.GetStopTimesForTrip(ctx, memoTestTripID)
 	require.NoError(t, err)
@@ -188,14 +182,8 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 	assert.Greater(t, amDists[1].DistanceAlongTripM, amDists[0].DistanceAlongTripM)
 	assert.Less(t, amDists[1].DistanceAlongTripM-amDists[0].DistanceAlongTripM, 500.0)
 
-	// 6. A repeated point keeps a row with the distance of the point it repeats.
-	dupRows, err := client.Queries.GetShapePointsByTripID(ctx, "T_DUP")
-	require.NoError(t, err)
-	require.Len(t, dupRows, 4)
+	// 6. A repeated shape point adds no distance.
 	segment := geometry.Distance(0, 0, 0, 0.01)
-	for i, want := range []float64{0, segment, segment, 2 * segment} {
-		assert.InDelta(t, want, dupRows[i].CumulativeDistanceM, 1e-3, "shape point %d", i)
-	}
 	dupDists, err := client.Queries.GetTripStopDistancesForTrip(ctx, "T_DUP")
 	require.NoError(t, err)
 	require.Len(t, dupDists, 2)
@@ -229,12 +217,11 @@ func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {
 	})
 	storeZip(t, client, gtfsZip, "feed.zip")
 
-	// Simulate a database from schema version 6, before the geometry tables.
+	// Simulate a database from schema version 7, before the geometry tables.
 	_, err = client.DB.ExecContext(ctx, `
 		DROP TABLE trip_stop_distances;
 		DROP TABLE trip_geometry;
-		DROP TABLE shape_derived_distances;
-		PRAGMA user_version = 6;
+		PRAGMA user_version = 7;
 	`)
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
@@ -250,14 +237,12 @@ func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, changed, "the upgrade must force a re-import of the unchanged feed")
 
-	var userVersion, shapeCount, tripCount, stopDistCount int
+	var userVersion, tripCount, stopDistCount int
 	require.NoError(t, reopened.DB.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVersion))
-	require.NoError(t, reopened.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM shape_derived_distances`).Scan(&shapeCount))
 	require.NoError(t, reopened.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_geometry`).Scan(&tripCount))
 	require.NoError(t, reopened.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_stop_distances`).Scan(&stopDistCount))
 
 	assert.Equal(t, schemaVersion, userVersion)
-	assert.Equal(t, 2, shapeCount)
 	assert.Equal(t, 1, tripCount)
 	assert.Equal(t, 2, stopDistCount)
 }
@@ -292,12 +277,12 @@ func TestBuildTripGeometry_ReloadReplacesDerivedRowsWithoutOrphans(t *testing.T)
 	})
 	storeZip(t, client, feedV2, "feed.zip")
 
-	var oldShapeCount, oldTripCount, newTripCount int
-	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM shape_derived_distances WHERE shape_id = 'SH1'`).Scan(&oldShapeCount))
+	var oldStopDistCount, oldTripCount, newTripCount int
+	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_stop_distances WHERE trip_id = 'T_OLD'`).Scan(&oldStopDistCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_geometry WHERE trip_id = 'T_OLD'`).Scan(&oldTripCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_geometry WHERE trip_id = 'T_NEW'`).Scan(&newTripCount))
 
-	assert.Equal(t, 0, oldShapeCount, "old shape derived distances must be cleared on reload")
+	assert.Equal(t, 0, oldStopDistCount, "old stop distances must be cleared on reload")
 	assert.Equal(t, 0, oldTripCount, "old trip geometry must be cleared on reload")
 	assert.Equal(t, 1, newTripCount, "new trip geometry must be populated on reload")
 }
@@ -348,13 +333,11 @@ func TestBuildTripGeometry_RollbackPreservesPriorData(t *testing.T) {
 	_, err = client.DB.ExecContext(ctx, `DROP TRIGGER fail_trip_stop_distances_insert`)
 	require.NoError(t, err)
 
-	var shapeCount, tripCount, stopDistCount, baseTripCount int
+	var tripCount, stopDistCount, baseTripCount int
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trips WHERE id = 'T_KEEP'`).Scan(&baseTripCount))
-	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM shape_derived_distances WHERE shape_id = 'SH1'`).Scan(&shapeCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_geometry WHERE trip_id = 'T_KEEP'`).Scan(&tripCount))
 	require.NoError(t, client.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM trip_stop_distances WHERE trip_id = 'T_KEEP'`).Scan(&stopDistCount))
 	assert.Equal(t, 1, baseTripCount)
-	assert.Equal(t, 2, shapeCount)
 	assert.Equal(t, 1, tripCount)
 	assert.Equal(t, 2, stopDistCount)
 }

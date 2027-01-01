@@ -19,17 +19,6 @@ import (
 // in one query.
 const geometryTripReadBatchSize = 500
 
-// shapeDerivedDistanceInsert inserts shape_derived_distances rows for the
-// trip geometry builder.
-var shapeDerivedDistanceInsert = batchInsert[CreateShapeDerivedDistanceParams]{
-	table:   "shape_derived_distances",
-	columns: []string{"shape_id", "shape_pt_sequence", "cumulative_distance_m"},
-	appendArgs: func(args []any, r CreateShapeDerivedDistanceParams) []any {
-		return append(args, r.ShapeID, r.ShapePtSequence, r.CumulativeDistanceM)
-	},
-	progressInterval: 100_000,
-}
-
 // tripGeometryInsert inserts trip_geometry rows for the trip geometry builder.
 var tripGeometryInsert = batchInsert[CreateTripGeometryParams]{
 	table: "trip_geometry",
@@ -69,15 +58,13 @@ func endpointsOf(points []gtfs.ShapePoint) shapeEndpoints {
 	}
 }
 
-// tripGeometryBuilder derives shape_derived_distances, trip_geometry and
-// trip_stop_distances from the static tables in one transaction. It writes
+// tripGeometryBuilder derives trip_geometry and trip_stop_distances from the static tables in one transaction. It writes
 // each table through its own batchWriter, so it holds one batch per table plus
 // the shape and stop times it is working on.
 type tripGeometryBuilder struct {
 	q          *Queries
 	stopCoords map[string]geometry.StopCoord
 
-	shapeDistances *batchWriter[CreateShapeDerivedDistanceParams]
 	tripGeometries *batchWriter[CreateTripGeometryParams]
 	stopDistances  *batchWriter[CreateTripStopDistanceParams]
 
@@ -89,8 +76,8 @@ type tripGeometryBuilder struct {
 	shapelessEndpoints map[string]shapeEndpoints
 }
 
-// buildTripGeometry derives and persists shape_derived_distances, trip_geometry
-// and trip_stop_distances inside tx using the shared geometry algorithms. It
+// buildTripGeometry derives and persists trip_geometry and trip_stop_distances
+// inside tx using the shared geometry algorithms. It
 // processes one shape at a time and projects each distinct stop pattern on a
 // shape once, to bound import time and peak memory on large feeds.
 func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
@@ -136,9 +123,6 @@ func clearTripGeometryTables(ctx context.Context, q *Queries) error {
 	if err := q.ClearTripGeometry(ctx); err != nil {
 		return fmt.Errorf("error clearing trip_geometry: %w", err)
 	}
-	if err := q.ClearShapeDerivedDistances(ctx); err != nil {
-		return fmt.Errorf("error clearing shape_derived_distances: %w", err)
-	}
 	return nil
 }
 
@@ -157,9 +141,6 @@ func (c *Client) newTripGeometryBuilder(ctx context.Context, tx *sql.Tx, q *Quer
 	}
 	// newBatchWriter fails only for a batch size below 1, which SafeBatchSize
 	// never returns for these column counts.
-	if b.shapeDistances, err = newBatchWriter(tx, c.config.SafeBatchSize(len(shapeDerivedDistanceInsert.columns)), shapeDerivedDistanceInsert); err != nil {
-		return nil, err
-	}
 	if b.tripGeometries, err = newBatchWriter(tx, c.config.SafeBatchSize(len(tripGeometryInsert.columns)), tripGeometryInsert); err != nil {
 		return nil, err
 	}
@@ -187,8 +168,7 @@ func (b *tripGeometryBuilder) groupTripsByShape(ctx context.Context) (map[string
 	return tripsByShape, nil
 }
 
-// addShape writes the shape's cumulative distances and the geometry of the
-// trips that use it. Trips on a shape with one distinct point go to
+// addShape writes the geometry of the trips that use the shape. Trips on a shape with one distinct point go to
 // b.shapelessTrips, because a single point has no segments to project stops onto.
 func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, tripIDs []string) error {
 	rows, err := b.q.GetShapeByID(ctx, shapeID)
@@ -198,21 +178,10 @@ func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, trip
 	if len(rows) == 0 {
 		return nil
 	}
-	// Project onto the distinct points, as the request path does. A repeated
-	// point keeps its row, with the distance of the point it repeats.
+	// Project onto the distinct points, as the request path does.
 	points := make([]gtfs.ShapePoint, 0, len(rows))
-	pointOfRow := make([]int, len(rows))
-	for i, r := range rows {
+	for _, r := range rows {
 		points = geometry.AppendDistinctShapePoint(points, r.Lat, r.Lon)
-		pointOfRow[i] = len(points) - 1
-	}
-	cumulative := geometry.PreCalculateCumulativeDistances(points)
-	for i, r := range rows {
-		if err := b.shapeDistances.add(ctx, CreateShapeDerivedDistanceParams{
-			ShapeID: shapeID, ShapePtSequence: r.ShapePtSequence, CumulativeDistanceM: cumulative[pointOfRow[i]],
-		}); err != nil {
-			return err
-		}
 	}
 
 	if len(points) < 2 {
@@ -223,7 +192,7 @@ func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, trip
 		b.shapelessTrips = append(b.shapelessTrips, tripIDs...)
 		return nil
 	}
-	return b.addShapedTrips(ctx, tripIDs, points, cumulative)
+	return b.addShapedTrips(ctx, tripIDs, points, geometry.PreCalculateCumulativeDistances(points))
 }
 
 // addShapedTrips writes the geometry of trips on a shape with at least two
@@ -317,10 +286,6 @@ func (b *tripGeometryBuilder) addStopDistances(ctx context.Context, tripID strin
 
 // finish inserts the last partial batch of each table and logs the counts.
 func (b *tripGeometryBuilder) finish(ctx context.Context, shapes int) error {
-	shapePoints, err := b.shapeDistances.finish(ctx)
-	if err != nil {
-		return err
-	}
 	trips, err := b.tripGeometries.finish(ctx)
 	if err != nil {
 		return err
@@ -331,7 +296,6 @@ func (b *tripGeometryBuilder) finish(ctx context.Context, shapes int) error {
 	}
 	logging.LogOperation(slog.Default().With(slog.String("component", "trip_geometry_builder")), "trip_geometry_built",
 		slog.Int("shapes", shapes),
-		slog.Int("shape_points", shapePoints),
 		slog.Int("trips", trips),
 		slog.Int("shapeless_trips", len(b.shapelessTrips)),
 		slog.Int("stop_distances", stopDistances))
@@ -339,7 +303,6 @@ func (b *tripGeometryBuilder) finish(ctx context.Context, shapes int) error {
 }
 
 func (b *tripGeometryBuilder) close() {
-	b.shapeDistances.close()
 	b.tripGeometries.close()
 	b.stopDistances.close()
 }

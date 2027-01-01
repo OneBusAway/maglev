@@ -922,7 +922,8 @@ func (api *RestAPI) loadTripShape(ctx context.Context, tripID string) ([]gtfs.Sh
 		warnIfRealDBError(err, "loadTripShape: shape lookup failed", slog.String("trip_id", tripID))
 		return nil, nil
 	}
-	return shapeRowsToPointsAndDistances(rows)
+	shapePoints := shapeRowsToPoints(rows)
+	return shapePoints, preCalculateCumulativeDistances(shapePoints)
 }
 
 // fetchStopCoords fetches the unique stops in stopIDs, batching

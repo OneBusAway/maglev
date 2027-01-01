@@ -103,23 +103,6 @@ func TestShapeRowsToPoints(t *testing.T) {
 	}
 }
 
-func TestShapeRowsToPointsAndDistances_DropsRepeatedPoints(t *testing.T) {
-	points, distances := shapeRowsToPointsAndDistances([]gtfsdb.GetShapePointsByTripIDRow{
-		{Lat: 47.6, Lon: -122.3, CumulativeDistanceM: 0},
-		{Lat: 47.6, Lon: -122.3, CumulativeDistanceM: 0},
-		{Lat: 47.7, Lon: -122.3, CumulativeDistanceM: 100},
-		{Lat: 47.7, Lon: -122.3, CumulativeDistanceM: 100},
-		{Lat: 47.6, Lon: -122.3, CumulativeDistanceM: 200},
-	})
-
-	assert.Equal(t, []gtfs.ShapePoint{
-		{Latitude: 47.6, Longitude: -122.3},
-		{Latitude: 47.7, Longitude: -122.3},
-		{Latitude: 47.6, Longitude: -122.3},
-	}, points)
-	assert.Equal(t, []float64{0, 100, 200}, distances)
-}
-
 func BenchmarkInferOrientationFromLoadedShape(b *testing.B) {
 	rows := make([]gtfsdb.GetShapePointsByTripIDRow, 400)
 	for i := range rows {

@@ -43,9 +43,8 @@ var parityIgnoredColumns = map[string]bool{
 var parityColumnReplacements = map[string]string{
 	"block_trip_entry.block_trip_index_id": `(SELECT index_key FROM block_trip_index
 		WHERE block_trip_index.id = block_trip_entry.block_trip_index_id)`,
-	"shape_derived_distances.cumulative_distance_m": `ROUND(cumulative_distance_m, 6)`,
-	"trip_geometry.total_distance_m":                `ROUND(total_distance_m, 6)`,
-	"trip_stop_distances.distance_along_trip_m":     `ROUND(distance_along_trip_m, 6)`,
+	"trip_geometry.total_distance_m":            `ROUND(total_distance_m, 6)`,
+	"trip_stop_distances.distance_along_trip_m": `ROUND(distance_along_trip_m, 6)`,
 }
 
 type tableDigest struct {

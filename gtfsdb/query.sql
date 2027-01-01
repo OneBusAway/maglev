@@ -857,13 +857,10 @@ WHERE
 -- name: GetShapePointsByTripID :many
 SELECT
     s.lat,
-    s.lon,
-    sdd.cumulative_distance_m
+    s.lon
 FROM
     shapes s
     JOIN trips t ON t.shape_id = s.shape_id
-    JOIN shape_derived_distances sdd
-        ON sdd.shape_id = s.shape_id AND sdd.shape_pt_sequence = s.shape_pt_sequence
 WHERE
     t.id = ?
 ORDER BY
@@ -1517,18 +1514,11 @@ FROM trip_stop_distances
 WHERE trip_id = ?
 ORDER BY stop_sequence ASC;
 
--- name: ClearShapeDerivedDistances :exec
-DELETE FROM shape_derived_distances WHERE TRUE;
-
 -- name: ClearTripGeometry :exec
 DELETE FROM trip_geometry WHERE TRUE;
 
 -- name: ClearTripStopDistances :exec
 DELETE FROM trip_stop_distances WHERE TRUE;
-
--- name: CreateShapeDerivedDistance :exec
-INSERT INTO shape_derived_distances (shape_id, shape_pt_sequence, cumulative_distance_m)
-VALUES (?, ?, ?);
 
 -- name: CreateTripGeometry :exec
 INSERT INTO trip_geometry (

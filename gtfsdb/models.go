@@ -155,12 +155,6 @@ type Shape struct {
 	ShapeDistTraveled sql.NullFloat64
 }
 
-type ShapeDerivedDistance struct {
-	ShapeID             string
-	ShapePtSequence     int64
-	CumulativeDistanceM float64
-}
-
 type Stop struct {
 	ID                 string
 	Code               sql.NullString
