@@ -66,6 +66,26 @@ type CalendarDate struct {
 	ExceptionType int64
 }
 
+type FareAttribute struct {
+	FareID           string
+	AgencyID         sql.NullString
+	PriceUnits       int64
+	PriceScale       int64
+	CurrencyType     string
+	PaymentMethod    int64
+	Transfers        sql.NullInt64
+	TransferDuration sql.NullInt64
+}
+
+type FareRule struct {
+	ID            int64
+	FareID        string
+	RouteID       sql.NullString
+	OriginID      sql.NullString
+	DestinationID sql.NullString
+	ContainsID    sql.NullString
+}
+
 type FeedInfo struct {
 	FeedID        string
 	PublisherName string

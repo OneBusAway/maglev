@@ -132,6 +132,24 @@ func (q *Queries) ClearCalendarDates(ctx context.Context) error {
 	return err
 }
 
+const clearFareAttributes = `-- name: ClearFareAttributes :exec
+DELETE FROM fare_attributes WHERE TRUE
+`
+
+func (q *Queries) ClearFareAttributes(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearFareAttributesStmt, clearFareAttributes)
+	return err
+}
+
+const clearFareRules = `-- name: ClearFareRules :exec
+DELETE FROM fare_rules WHERE TRUE
+`
+
+func (q *Queries) ClearFareRules(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearFareRulesStmt, clearFareRules)
+	return err
+}
+
 const clearFeedInfo = `-- name: ClearFeedInfo :exec
 DELETE FROM feed_info WHERE TRUE
 `
@@ -500,6 +518,99 @@ func (q *Queries) CreateCalendarDate(ctx context.Context, arg CreateCalendarDate
 	row := q.queryRow(ctx, q.createCalendarDateStmt, createCalendarDate, arg.ServiceID, arg.Date, arg.ExceptionType)
 	var i CalendarDate
 	err := row.Scan(&i.ServiceID, &i.Date, &i.ExceptionType)
+	return i, err
+}
+
+const createFareAttribute = `-- name: CreateFareAttribute :one
+INSERT
+OR REPLACE INTO fare_attributes (
+    fare_id,
+    agency_id,
+    price_units,
+    price_scale,
+    currency_type,
+    payment_method,
+    transfers,
+    transfer_duration
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?) RETURNING fare_id, agency_id, price_units, price_scale, currency_type, payment_method, transfers, transfer_duration
+`
+
+type CreateFareAttributeParams struct {
+	FareID           string
+	AgencyID         sql.NullString
+	PriceUnits       int64
+	PriceScale       int64
+	CurrencyType     string
+	PaymentMethod    int64
+	Transfers        sql.NullInt64
+	TransferDuration sql.NullInt64
+}
+
+func (q *Queries) CreateFareAttribute(ctx context.Context, arg CreateFareAttributeParams) (FareAttribute, error) {
+	row := q.queryRow(ctx, q.createFareAttributeStmt, createFareAttribute,
+		arg.FareID,
+		arg.AgencyID,
+		arg.PriceUnits,
+		arg.PriceScale,
+		arg.CurrencyType,
+		arg.PaymentMethod,
+		arg.Transfers,
+		arg.TransferDuration,
+	)
+	var i FareAttribute
+	err := row.Scan(
+		&i.FareID,
+		&i.AgencyID,
+		&i.PriceUnits,
+		&i.PriceScale,
+		&i.CurrencyType,
+		&i.PaymentMethod,
+		&i.Transfers,
+		&i.TransferDuration,
+	)
+	return i, err
+}
+
+const createFareRule = `-- name: CreateFareRule :one
+INSERT INTO
+fare_rules (
+    fare_id,
+    route_id,
+    origin_id,
+    destination_id,
+    contains_id
+)
+VALUES
+    (?, ?, ?, ?, ?) RETURNING id, fare_id, route_id, origin_id, destination_id, contains_id
+`
+
+type CreateFareRuleParams struct {
+	FareID        string
+	RouteID       sql.NullString
+	OriginID      sql.NullString
+	DestinationID sql.NullString
+	ContainsID    sql.NullString
+}
+
+func (q *Queries) CreateFareRule(ctx context.Context, arg CreateFareRuleParams) (FareRule, error) {
+	row := q.queryRow(ctx, q.createFareRuleStmt, createFareRule,
+		arg.FareID,
+		arg.RouteID,
+		arg.OriginID,
+		arg.DestinationID,
+		arg.ContainsID,
+	)
+	var i FareRule
+	err := row.Scan(
+		&i.ID,
+		&i.FareID,
+		&i.RouteID,
+		&i.OriginID,
+		&i.DestinationID,
+		&i.ContainsID,
+	)
 	return i, err
 }
 

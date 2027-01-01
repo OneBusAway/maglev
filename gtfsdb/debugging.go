@@ -48,14 +48,16 @@ func (c *Client) staticDataCounts(staticData *gtfs.Static) map[string]int {
 		frequencyCount += len(t.Frequencies)
 	}
 	return map[string]int{
-		"routes":      len(staticData.Routes),
-		"services":    len(staticData.Services),
-		"stops":       len(staticData.Stops),
-		"agencies":    len(staticData.Agencies),
-		"transfers":   len(staticData.Transfers),
-		"trips":       len(staticData.Trips),
-		"calendar":    len(staticData.Services),
-		"frequencies": frequencyCount,
+		"routes":          len(staticData.Routes),
+		"services":        len(staticData.Services),
+		"stops":           len(staticData.Stops),
+		"agencies":        len(staticData.Agencies),
+		"transfers":       len(staticData.Transfers),
+		"trips":           len(staticData.Trips),
+		"calendar":        len(staticData.Services),
+		"frequencies":     frequencyCount,
+		"fare_attributes": len(staticData.FareAttributes),
+		"fare_rules":      len(staticData.FareRules),
 	}
 }
 
@@ -94,6 +96,8 @@ func (c *Client) TableCounts() (map[string]int, error) {
 		"block_trip_entry": "SELECT COUNT(*) FROM block_trip_entry",
 		"import_metadata":  "SELECT COUNT(*) FROM import_metadata",
 		"frequencies":      "SELECT COUNT(*) FROM frequencies",
+		"fare_attributes":  "SELECT COUNT(*) FROM fare_attributes",
+		"fare_rules":       "SELECT COUNT(*) FROM fare_rules",
 	}
 
 	for _, table := range tables {

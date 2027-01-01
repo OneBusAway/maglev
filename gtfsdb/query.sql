@@ -65,6 +65,33 @@ OR REPLACE INTO routes (
 VALUES
     (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
+-- name: CreateFareAttribute :one
+INSERT
+OR REPLACE INTO fare_attributes (
+    fare_id,
+    agency_id,
+    price_units,
+    price_scale,
+    currency_type,
+    payment_method,
+    transfers,
+    transfer_duration
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+
+-- name: CreateFareRule :one
+INSERT INTO
+fare_rules (
+    fare_id,
+    route_id,
+    origin_id,
+    destination_id,
+    contains_id
+)
+VALUES
+    (?, ?, ?, ?, ?) RETURNING *;
+
 -- name: CreateStop :one
 INSERT
 OR REPLACE INTO stops (
@@ -174,6 +201,12 @@ SET
     min_arrival_time   = (SELECT MIN(arrival_time)   FROM stop_times WHERE trip_id = trips.id),
     max_departure_time = (SELECT MAX(departure_time) FROM stop_times WHERE trip_id = trips.id)
 WHERE min_arrival_time IS NULL OR max_departure_time IS NULL;
+
+-- name: ClearFareRules :exec
+DELETE FROM fare_rules WHERE TRUE;
+
+-- name: ClearFareAttributes :exec
+DELETE FROM fare_attributes WHERE TRUE;
 
 -- name: ClearStopAgencies :exec
 -- WHERE TRUE is redundant to SQLite but keeps static analysis from reading this as an
