@@ -194,11 +194,12 @@ func (api *RestAPI) prepareTripStatus(ctx context.Context, input tripStatusInput
 	status.Frequency = frequency
 	api.applyVehicleRecord(ctx, status, &prepared.extras, input)
 
-	// Cancellation itself is real-time information.
+	// Cancellation itself is real-time information, but as on a running trip,
+	// only a record makes the status predicted. A vehicle position that names a
+	// canceled trip, with no trip update, has none (#1915).
 	if status.Status == "CANCELED" {
-		vehicleHasRealtime := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
-		status.Predicted = prepared.extras.record.present || vehicleHasRealtime
-		status.Scheduled = !status.Predicted
+		updates := api.statusRecordUpdates(ctx, input, prepared.extras.blockTripIDs)
+		status.SetPredicted(prepared.extras.record.present || len(updates) > 0)
 		return prepared
 	}
 

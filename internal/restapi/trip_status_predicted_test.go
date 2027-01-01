@@ -1,11 +1,13 @@
 package restapi
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -97,4 +99,32 @@ func listEntryField(tripID, field string) func(map[string]any) map[string]any {
 		}
 		return nil
 	}
+}
+
+// TestBuildTripStatus_CanceledPositionOnlyVehicleIsNotPredicted covers a vehicle
+// position whose own trip descriptor is CANCELED, with no trip update. Java has
+// no record for it, so its status is not predicted (#1915).
+func TestBuildTripStatus_CanceledPositionOnlyVehicleIsNotPredicted(t *testing.T) {
+	now := time.Date(2025, 6, 12, 10, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now),
+		"trip-status-canceled-position.zip", singleTripTripsForLocationFiles())
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	lat, lon := float32(37.78), float32(-122.41)
+	api.GtfsManager.MockAddVehicleWithOptions("v1", "tfl-trip", "tfl-route", internalgtfs.MockVehicleOptions{
+		Timestamp: &now, Position: &gtfs.Position{Latitude: &lat, Longitude: &lon},
+		ScheduleRelationship: gtfsrt.TripDescriptor_CANCELED,
+	})
+	vehicle, err := api.GtfsManager.GetVehicleForTrip(context.Background(), "tfl-trip")
+	require.NoError(t, err)
+	require.NotNil(t, vehicle)
+
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	status, _, err := api.BuildTripStatus(context.Background(), "tfl-agency", "tfl-trip", vehicle, serviceDate, now, nil)
+
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	assert.False(t, status.Predicted)
+	assert.True(t, status.Scheduled)
 }
