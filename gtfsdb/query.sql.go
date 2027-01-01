@@ -2689,6 +2689,8 @@ SELECT DISTINCT
     st.stop_id,
     st.stop_sequence,
     st.stop_headsign,
+    st.pickup_type,
+    st.drop_off_type,
     t.route_id,
     t.service_id,
     t.trip_headsign,
@@ -2721,6 +2723,8 @@ type GetFrequencyStopTimesForStopsInWindowRow struct {
 	StopID             string
 	StopSequence       int64
 	StopHeadsign       sql.NullString
+	PickupType         sql.NullInt64
+	DropOffType        sql.NullInt64
 	RouteID            string
 	ServiceID          string
 	TripHeadsign       sql.NullString
@@ -2759,6 +2763,8 @@ func (q *Queries) GetFrequencyStopTimesForStopsInWindow(ctx context.Context, arg
 			&i.StopID,
 			&i.StopSequence,
 			&i.StopHeadsign,
+			&i.PickupType,
+			&i.DropOffType,
 			&i.RouteID,
 			&i.ServiceID,
 			&i.TripHeadsign,
@@ -4494,6 +4500,8 @@ SELECT
     st.stop_id,
     st.stop_sequence,
     st.stop_headsign,
+    st.pickup_type,
+    st.drop_off_type,
     t.route_id,
     t.service_id,
     t.trip_headsign,
@@ -4519,6 +4527,8 @@ type GetStopTimesForStopInWindowRow struct {
 	StopID        string
 	StopSequence  int64
 	StopHeadsign  sql.NullString
+	PickupType    sql.NullInt64
+	DropOffType   sql.NullInt64
 	RouteID       string
 	ServiceID     string
 	TripHeadsign  sql.NullString
@@ -4541,6 +4551,8 @@ func (q *Queries) GetStopTimesForStopInWindow(ctx context.Context, arg GetStopTi
 			&i.StopID,
 			&i.StopSequence,
 			&i.StopHeadsign,
+			&i.PickupType,
+			&i.DropOffType,
 			&i.RouteID,
 			&i.ServiceID,
 			&i.TripHeadsign,
@@ -4567,6 +4579,8 @@ SELECT
     st.stop_id,
     st.stop_sequence,
     st.stop_headsign,
+    st.pickup_type,
+    st.drop_off_type,
     t.route_id,
     t.service_id,
     t.trip_headsign,
@@ -4592,6 +4606,8 @@ type GetStopTimesForStopsInWindowRow struct {
 	StopID        string
 	StopSequence  int64
 	StopHeadsign  sql.NullString
+	PickupType    sql.NullInt64
+	DropOffType   sql.NullInt64
 	RouteID       string
 	ServiceID     string
 	TripHeadsign  sql.NullString
@@ -4626,6 +4642,8 @@ func (q *Queries) GetStopTimesForStopsInWindow(ctx context.Context, arg GetStopT
 			&i.StopID,
 			&i.StopSequence,
 			&i.StopHeadsign,
+			&i.PickupType,
+			&i.DropOffType,
 			&i.RouteID,
 			&i.ServiceID,
 			&i.TripHeadsign,

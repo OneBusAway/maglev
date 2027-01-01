@@ -1468,3 +1468,51 @@ func TestArrivalsAndDeparturesForLocation_UnderscoreAgencyReferences(t *testing.
 	// Verify route alerts for retained stops resolve when the agency has an underscore
 	assert.Contains(t, entry.SituationIDs, utils.FormCombinedID("AGENCY_ONE", "ALERT_1"))
 }
+
+func TestArrivalsAndDeparturesForLocationBoardingFlags(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"ag,Test Agency,https://example.com,America/Los_Angeles\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"no-dropoff,No Dropoff,47.6000,-122.3300\n" +
+			"no-pickup,No Pickup,47.6005,-122.3300\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_type\n" +
+			"r1,ag,R1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20250101,20251231\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r1,svc,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n" +
+			"t1,08:00:00,08:00:00,no-dropoff,1,0,1\n" +
+			"t1,08:05:00,08:05:00,no-pickup,2,1,0\n",
+	}
+
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	mockClock := clock.NewMockClock(time.Date(2025, 6, 12, 8, 0, 0, 0, loc))
+	api := createTestApiWithGTFSFixture(t, mockClock, "arrivals-location-boarding.zip", files)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](
+		t,
+		api,
+		"/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=47.6002&lon=-122.3300&radius=1000&minutesBefore=5&minutesAfter=30",
+	)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.Entry.ArrivalsAndDepartures, 2)
+
+	byStop := make(map[string]models.ArrivalAndDeparture, 2)
+	for _, a := range model.Data.Entry.ArrivalsAndDepartures {
+		byStop[a.StopID] = a
+	}
+
+	noDropoff, ok := byStop["ag_no-dropoff"]
+	require.True(t, ok)
+	assert.False(t, noDropoff.ArrivalEnabled)
+	assert.True(t, noDropoff.DepartureEnabled)
+
+	noPickup, ok := byStop["ag_no-pickup"]
+	require.True(t, ok)
+	assert.True(t, noPickup.ArrivalEnabled)
+	assert.False(t, noPickup.DepartureEnabled)
+}

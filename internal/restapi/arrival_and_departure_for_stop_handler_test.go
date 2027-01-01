@@ -3494,3 +3494,52 @@ func TestArrivalAndDepartureForStop_OtherAgencyStatusStops(t *testing.T) {
 	_, ok = stopsByID2[status2.NextStop]
 	assert.True(t, ok, "references.stops must contain nextStop %q for the route-agency combined ID", status2.NextStop)
 }
+
+func TestArrivalAndDepartureForStopBoardingFlags(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"ag,Test Agency,https://example.com,America/Los_Angeles\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"no-dropoff,No Dropoff,47.6000,-122.3300\n" +
+			"no-pickup,No Pickup,47.6010,-122.3300\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_type\n" +
+			"r1,ag,R1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20250101,20251231\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r1,svc,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n" +
+			"t1,08:00:00,08:00:00,no-dropoff,1,0,1\n" +
+			"t1,08:05:00,08:05:00,no-pickup,2,1,0\n",
+	}
+
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	serviceMidnight := time.Date(2025, 6, 12, 0, 0, 0, 0, loc)
+	mockClock := clock.NewMockClock(time.Date(2025, 6, 12, 8, 0, 0, 0, loc))
+	api := createTestApiWithGTFSFixture(t, mockClock, "arrival-stop-boarding.zip", files)
+	defer api.Shutdown()
+
+	cases := []struct {
+		stopID           string
+		arrivalEnabled   bool
+		departureEnabled bool
+	}{
+		{stopID: "ag_no-dropoff", arrivalEnabled: false, departureEnabled: true},
+		{stopID: "ag_no-pickup", arrivalEnabled: true, departureEnabled: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.stopID, func(t *testing.T) {
+			endpoint := fmt.Sprintf(
+				"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=ag_t1&serviceDate=%d",
+				tc.stopID,
+				serviceMidnight.UnixMilli(),
+			)
+			resp, model := callAPIHandler[ArrivalAndDepartureResponse](t, api, endpoint)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tc.arrivalEnabled, model.Data.Entry.ArrivalEnabled)
+			assert.Equal(t, tc.departureEnabled, model.Data.Entry.DepartureEnabled)
+		})
+	}
+}

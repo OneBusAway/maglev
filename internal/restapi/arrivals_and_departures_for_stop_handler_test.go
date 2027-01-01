@@ -3268,3 +3268,57 @@ func TestArrivalsAndDeparturesForStopHandler_MultiDayWindow(t *testing.T) {
 	}
 	assert.Positive(t, beyondDay, "multi-day window should return arrivals beyond 1440 minutes out")
 }
+
+func TestArrivalsAndDeparturesForStopBoardingFlags(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"ag,Test Agency,https://example.com,America/Los_Angeles\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"no-dropoff,No Dropoff,47.6000,-122.3300\n" +
+			"no-pickup,No Pickup,47.6010,-122.3300\n" +
+			"arranged,Arranged,47.6020,-122.3300\n" +
+			"omitted,Omitted,47.6030,-122.3300\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_type\n" +
+			"r1,ag,R1,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20250101,20251231\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r1,svc,t1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n" +
+			"t1,08:00:00,08:00:00,no-dropoff,1,0,1\n" +
+			"t1,08:05:00,08:05:00,no-pickup,2,1,0\n" +
+			"t1,08:10:00,08:10:00,arranged,3,2,3\n" +
+			"t1,08:15:00,08:15:00,omitted,4,,\n",
+	}
+
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	mockClock := clock.NewMockClock(time.Date(2025, 6, 12, 8, 0, 0, 0, loc))
+	api := createTestApiWithGTFSFixture(t, mockClock, "arrivals-stop-boarding.zip", files)
+	defer api.Shutdown()
+
+	cases := []struct {
+		stopID           string
+		arrivalEnabled   bool
+		departureEnabled bool
+	}{
+		{stopID: "ag_no-dropoff", arrivalEnabled: false, departureEnabled: true},
+		{stopID: "ag_no-pickup", arrivalEnabled: true, departureEnabled: false},
+		{stopID: "ag_arranged", arrivalEnabled: true, departureEnabled: true},
+		{stopID: "ag_omitted", arrivalEnabled: true, departureEnabled: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.stopID, func(t *testing.T) {
+			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(tc.stopID, url.Values{
+				"minutesBefore": {"5"},
+				"minutesAfter":  {"30"},
+			}))
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Len(t, model.Data.Entry.ArrivalsAndDepartures, 1)
+			arrival := model.Data.Entry.ArrivalsAndDepartures[0]
+			assert.Equal(t, tc.arrivalEnabled, arrival.ArrivalEnabled)
+			assert.Equal(t, tc.departureEnabled, arrival.DepartureEnabled)
+		})
+	}
+}

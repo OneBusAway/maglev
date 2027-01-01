@@ -436,6 +436,8 @@ func (api *RestAPI) addFrequencyStopTimes(ctx context.Context, stopTimes []gtfsd
 			StopID:        fr.StopID,
 			StopSequence:  fr.StopSequence,
 			StopHeadsign:  fr.StopHeadsign,
+			PickupType:    fr.PickupType,
+			DropOffType:   fr.DropOffType,
 			RouteID:       fr.RouteID,
 			ServiceID:     fr.ServiceID,
 			TripHeadsign:  fr.TripHeadsign,
@@ -1217,6 +1219,8 @@ func convertStopsInWindowRow(row gtfsdb.GetStopTimesForStopsInWindowRow) gtfsdb.
 		StopID:        row.StopID,
 		StopSequence:  row.StopSequence,
 		StopHeadsign:  row.StopHeadsign,
+		PickupType:    row.PickupType,
+		DropOffType:   row.DropOffType,
 		RouteID:       row.RouteID,
 		ServiceID:     row.ServiceID,
 		TripHeadsign:  row.TripHeadsign,
@@ -1429,6 +1433,16 @@ func repeatsPrediction(arrival *models.ArrivalAndDeparture, in arrivalInput) boo
 	return in.extraInterval && arrival.Predicted
 }
 
+// stopTimeBoardingEnabled reports whether passengers may alight (arrivalEnabled)
+// and board (departureEnabled) at a stop time.
+// Passengers may alight unless drop_off_type is 1, and may board unless
+// pickup_type is 1. An absent type is stored as NULL, which is the GTFS
+// default of 0. Types 0, 2, and 3 allow service.
+func stopTimeBoardingEnabled(pickupType, dropOffType sql.NullInt64) (arrivalEnabled, departureEnabled bool) {
+	return nulls.Int64OrDefault(dropOffType, 0) != pickupDropOffNotAvailable,
+		nulls.Int64OrDefault(pickupType, 0) != pickupDropOffNotAvailable
+}
+
 // buildScheduledArrival fills the schedule, prediction and vehicle fields an
 // arrival needs in order to be sorted and trimmed. Trip status stays empty, for
 // attachTripStatus to fill. The vehicle is returned so attachTripStatus does not
@@ -1482,6 +1496,7 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	lastUpdateTime := api.GtfsManager.GetVehicleLastUpdateTime(vehicle)
 
 	tripHeadsignAtStop := nulls.StringOrNonEmpty(st.StopHeadsign, nulls.StringOrEmpty(st.TripHeadsign))
+	arrivalEnabled, departureEnabled := stopTimeBoardingEnabled(st.PickupType, st.DropOffType)
 
 	arrival := models.NewArrivalAndDeparture(
 		utils.FormCombinedID(route.AgencyID, route.ID),  // routeID
@@ -1498,8 +1513,8 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 		predictedDepartureTime,                          // predictedDepartureTime
 		lastUpdateTime,                                  // lastUpdateTime
 		predicted,                                       // predicted
-		true,                                            // arrivalEnabled
-		true,                                            // departureEnabled
+		arrivalEnabled,                                  // arrivalEnabled
+		departureEnabled,                                // departureEnabled
 		in.stopPosition,                                 // stopSequence (Zero-based position in the trip's stop list)
 		in.totalStopsInTrip,                             // totalStopsInTrip
 		0,                                               // numberOfStopsAway
