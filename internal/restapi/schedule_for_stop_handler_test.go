@@ -1445,3 +1445,90 @@ func TestBlockBoundariesUsesStopSequenceForTiedTimes(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduleForStopHandlerCrossAgencyRouteAndTripIDs(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	now := time.Date(2025, 6, 2, 12, 0, 0, 0, loc)
+	// P3 is served by TA's R1/T1 and TB's R2/T2 (sharedStopTwoAgencyFiles).
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now),
+		"shared-stop-two-agency.zip", sharedStopTwoAgencyFiles())
+	defer api.Shutdown()
+
+	resp, body := callAPIHandler[map[string]any](t, api,
+		"/api/where/schedule-for-stop/TA_P3.json?key=TEST&date=2025-06-02")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	data, ok := body["data"].(map[string]any)
+	require.True(t, ok)
+	entry, ok := data["entry"].(map[string]any)
+	require.True(t, ok)
+
+	routeSchedules, ok := entry["stopRouteSchedules"].([]any)
+	require.True(t, ok)
+
+	// The TB route must be filed under its own agency, not the requested TA.
+	var tbSchedule map[string]any
+	routeIDs := make([]string, 0, len(routeSchedules))
+	for _, rsAny := range routeSchedules {
+		rs, ok := rsAny.(map[string]any)
+		require.True(t, ok)
+		routeID := rs["routeId"].(string)
+		routeIDs = append(routeIDs, routeID)
+		if routeID == "TB_R2" {
+			tbSchedule = rs
+		}
+	}
+	assert.Contains(t, routeIDs, "TA_R1")
+	assert.Contains(t, routeIDs, "TB_R2", "TB's route must keep its own agency in the entry")
+	assert.NotContains(t, routeIDs, "TA_R2", "TB's route must not be filed under the requested agency")
+	require.NotNil(t, tbSchedule, "entry must contain a TB_R2 route schedule")
+
+	dirSchedules, ok := tbSchedule["stopRouteDirectionSchedules"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, dirSchedules)
+	stopTimes, ok := dirSchedules[0].(map[string]any)["scheduleStopTimes"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, stopTimes)
+	firstStopTime, ok := stopTimes[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "TB_T2", firstStopTime["tripId"],
+		"trip IDs must keep the trip's own route agency namespace")
+	// Per the #2174 decision, serviceId intentionally keeps the requested
+	// agency (Java names services after the feed's default agency).
+	assert.Equal(t, "TA_WD", firstStopTime["serviceId"],
+		"serviceId must keep the requested agency per the #2174 decision")
+
+	references, ok := data["references"].(map[string]any)
+	require.True(t, ok)
+
+	routesRef, ok := references["routes"].([]any)
+	require.True(t, ok)
+	var tbRoute map[string]any
+	for _, rAny := range routesRef {
+		r, ok := rAny.(map[string]any)
+		require.True(t, ok)
+		if r["id"] == "TB_R2" {
+			tbRoute = r
+		}
+	}
+	require.NotNil(t, tbRoute, "references.routes must contain TB_R2")
+	assert.Equal(t, "TB", tbRoute["agencyId"])
+
+	stopsRef, ok := references["stops"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, stopsRef)
+	queriedStop, ok := stopsRef[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "TA_P3", queriedStop["id"])
+	queriedRouteIDs, ok := queriedStop["routeIds"].([]any)
+	require.True(t, ok)
+	assert.Contains(t, queriedRouteIDs, "TB_R2",
+		"the stop's routeIds must name TB's route under its own agency")
+	assert.NotContains(t, queriedRouteIDs, "TA_R2")
+
+	agencyIDs := referenceIDs(t, references["agencies"])
+	assert.Contains(t, agencyIDs, "TA")
+	assert.Contains(t, agencyIDs, "TB",
+		"an agency owning a referenced route must itself be referenced")
+}

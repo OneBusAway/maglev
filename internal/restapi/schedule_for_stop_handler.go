@@ -205,7 +205,7 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 	// by route short name, falling back to long name, then agency/route ID.
 	var routeSchedules []models.StopRouteSchedule
 	for _, rt := range routesForStop {
-		combinedRouteID := utils.FormCombinedID(agencyID, rt.ID)
+		combinedRouteID := utils.FormCombinedID(rt.AgencyID, rt.ID)
 		directionMap, hasStopTimes := routeDirectionScheduleMap[combinedRouteID]
 		frequencyMap, hasFrequencies := routeDirectionFrequencyMap[combinedRouteID]
 		if !hasStopTimes && !hasFrequencies {
@@ -261,7 +261,7 @@ func (api *RestAPI) scheduleForStopHandler(w http.ResponseWriter, r *http.Reques
 
 	references := models.NewEmptyReferences()
 	if includeReferences {
-		references, err = api.buildScheduleForStopReferences(ctx, agencyID, stop, routesForStop, routeIDs)
+		references, err = api.buildScheduleForStopReferences(ctx, agencyID, stop, routesForStop)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -282,7 +282,6 @@ func (api *RestAPI) buildScheduleForStopReferences(
 	agencyID string,
 	stop gtfsdb.Stop,
 	routesForStop []gtfsdb.GetRoutesForStopRow,
-	routeIDs []string,
 ) (*models.ReferencesModel, error) {
 	routeRefs, agencyIDs := buildRouteRefs(routesForStop)
 
@@ -291,7 +290,12 @@ func (api *RestAPI) buildScheduleForStopReferences(
 		return nil, err
 	}
 
-	queried := buildQueriedStopRef(agencyID, stop, routeIDs)
+	combinedRouteIDs := make([]string, 0, len(routesForStop))
+	for _, route := range routesForStop {
+		combinedRouteIDs = append(combinedRouteIDs, utils.FormCombinedID(route.AgencyID, route.ID))
+	}
+
+	queried := buildQueriedStopRef(agencyID, stop, combinedRouteIDs)
 	references := models.NewEmptyReferences()
 	references.Routes = utils.MapValues(routeRefs)
 	references.Agencies = utils.MapValues(agencyRefs)
@@ -353,12 +357,7 @@ func (api *RestAPI) fetchAgencyRefs(ctx context.Context, agencyIDs []string) (ma
 }
 
 // buildQueriedStopRef builds the full stop reference for the queried stop.
-func buildQueriedStopRef(agencyID string, stop gtfsdb.Stop, routeIDs []string) models.Stop {
-	routeIDsWithAgency := make([]string, 0, len(routeIDs))
-	for _, ri := range routeIDs {
-		routeIDsWithAgency = append(routeIDsWithAgency, utils.FormCombinedID(agencyID, ri))
-	}
-
+func buildQueriedStopRef(agencyID string, stop gtfsdb.Stop, combinedRouteIDs []string) models.Stop {
 	s := models.NewStop(
 		nulls.StringOrNonEmpty(stop.Code, stop.ID),
 		nulls.StringOrEmpty(stop.Direction),
@@ -369,8 +368,8 @@ func buildQueriedStopRef(agencyID string, stop gtfsdb.Stop, routeIDs []string) m
 		stop.Lat,
 		stop.Lon,
 		int(stop.LocationType.Int64),
-		routeIDsWithAgency,
-		routeIDsWithAgency,
+		combinedRouteIDs,
+		combinedRouteIDs,
 	)
 	s.TTSStopName = nulls.StringOrEmpty(stop.TtsStopName)
 	return s
@@ -380,6 +379,7 @@ func buildQueriedStopRef(agencyID string, stop gtfsdb.Stop, routeIDs []string) m
 // a stop's schedule, so callers don't have to thread each one individually through the
 // row-building helpers below.
 type scheduleRowContext struct {
+	// agencyID is the requested stop's agency. Route and trip IDs use each row's own AgencyID; agencyID still names the serviceId, matching Java's feed-default-agency service naming (#2174).
 	agencyID string
 	// startOfDay is the service-day start (noon minus twelve hours), the base GTFS offsets are added to.
 	startOfDay time.Time
@@ -469,7 +469,7 @@ func groupScheduleRowsByRouteAndDirection(
 
 		directionID := directionIDForRow(row)
 		dir := routeDirection{
-			combinedRouteID: utils.FormCombinedID(rowCtx.agencyID, row.RouteID),
+			combinedRouteID: utils.FormCombinedID(row.AgencyID, row.RouteID),
 			directionID:     directionID,
 		}
 
@@ -532,7 +532,7 @@ func newScheduleStopTime(row gtfsdb.GetScheduleForStopOnDateRow, rowCtx schedule
 		departureMs,
 		utils.FormCombinedID(rowCtx.agencyID, row.ServiceID),
 		nulls.StringOrEmpty(row.StopHeadsign),
-		utils.FormCombinedID(rowCtx.agencyID, row.TripID),
+		utils.FormCombinedID(row.AgencyID, row.TripID),
 	)
 
 	// Blocks start with an arrival.
@@ -663,7 +663,7 @@ func buildScheduleFrequency(row gtfsdb.GetScheduleForStopOnDateRow, freq gtfsdb.
 		freq,
 		rowCtx.startOfDay,
 		utils.FormCombinedID(rowCtx.agencyID, row.ServiceID),
-		utils.FormCombinedID(rowCtx.agencyID, row.TripID),
+		utils.FormCombinedID(row.AgencyID, row.TripID),
 		nulls.StringOrEmpty(row.StopHeadsign),
 		!isFirstInBlock,
 		!isLastInBlock,
