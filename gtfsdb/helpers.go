@@ -34,6 +34,8 @@ type GtfsData struct {
 	Static *gtfs.Static
 	Hash   string
 	Source string
+	// FeedID is the configured static feed ID that feed_info is stored under.
+	FeedID string
 
 	// stream reads the stop times and shape points, which Static lacks.
 	stream *gtfs.StaticStream
@@ -44,10 +46,13 @@ type GtfsData struct {
 var errNotParsed = errors.New("GTFS data to import must come from ParseGtfsStream or ParseGtfsData")
 
 // FeedIdentity names a feed in import_metadata: the hash it is stored under
-// and the source it came from.
+// and the source it came from. FeedID is the configured static feed ID.
+// A stored feed_info row under a different FeedID means the feed is not
+// already imported, even when the hash and source match.
 type FeedIdentity struct {
 	Hash   string
 	Source string
+	FeedID string
 }
 
 // ParseGtfsData hashes, parses, and structurally validates GTFS zip bytes.
@@ -167,7 +172,9 @@ func createDB(config Config) (*sql.DB, error) {
 }
 
 // Version 6 reimports cached feeds to restore explicit agency IDs.
-const schemaVersion = 6
+// Version 7 adds the feed_info table. The upgrade clears file_hash, so the
+// next startup re-imports the feed and fills the table.
+const schemaVersion = 7
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -242,23 +249,10 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 			if _, err := tx.ExecContext(ctx, `ALTER TABLE stops ADD COLUMN tts_stop_name TEXT`); err != nil {
 				return fmt.Errorf("failed to add tts_stop_name column to stops: %w", err)
 			}
-			// Invalidate file_source so the next startup re-imports the feed and
-			// populates tts_stop_name, while keeping file_hash intact (reimport logs
-			// slice FileHash[:8]).
-			var hasImportMetadata int
-			if err := tx.QueryRowContext(
-				ctx,
-				`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_metadata'`,
-			).Scan(&hasImportMetadata); err != nil {
-				return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
-			}
-			if hasImportMetadata > 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
-					return fmt.Errorf("failed to invalidate import metadata source: %w", err)
-				}
+			if err := invalidateImportSource(ctx, tx); err != nil {
+				return err
 			}
 		}
-
 		if currentVersion > 0 {
 			if _, err := tx.ExecContext(ctx, "UPDATE import_metadata SET file_hash = ''"); err != nil {
 				return fmt.Errorf("failed to invalidate metadata table: %w", err)
@@ -278,6 +272,35 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("failed to commit database migration: %w", err)
 	}
 
+	return nil
+}
+
+// tableExists reports whether the database has a table with this name.
+func tableExists(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	var count int
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+		name,
+	).Scan(&count)
+	return count > 0, err
+}
+
+// invalidateImportSource clears file_source so the next startup re-imports
+// the feed and fills what a migration added, while keeping file_hash intact
+// (reimport logs slice FileHash[:8]). A database with no import_metadata
+// table yet has nothing to invalidate.
+func invalidateImportSource(ctx context.Context, tx *sql.Tx) error {
+	hasImportMetadata, err := tableExists(ctx, tx, "import_metadata")
+	if err != nil {
+		return fmt.Errorf("failed to inspect import_metadata schema: %w", err)
+	}
+	if !hasImportMetadata {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE import_metadata SET file_source = ''`); err != nil {
+		return fmt.Errorf("failed to invalidate import metadata source: %w", err)
+	}
 	return nil
 }
 
@@ -330,6 +353,15 @@ func (c *Client) skipUnchangedFeed(ctx context.Context, metadata ImportMetadatum
 	if metadata.FileHash != feed.Hash || metadata.FileSource != feed.Source {
 		return false, nil
 	}
+	rows, err := c.Queries.ListFeedInfo(ctx)
+	if err != nil {
+		return false, fmt.Errorf("error checking stored feed info: %w", err)
+	}
+	for _, row := range rows {
+		if row.FeedID != feed.FeedID {
+			return false, nil
+		}
+	}
 	if err := c.refreshFeedExpiry(ctx); err != nil {
 		return false, err
 	}
@@ -370,7 +402,7 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	existingMetadata, err := c.Queries.GetImportMetadata(ctx)
 	if err == nil {
 		hasExisting = true
-		skipped, err := c.skipUnchangedFeed(ctx, existingMetadata, FeedIdentity{Hash: data.Hash, Source: data.Source})
+		skipped, err := c.skipUnchangedFeed(ctx, existingMetadata, FeedIdentity{Hash: data.Hash, Source: data.Source, FeedID: data.FeedID})
 		if err != nil {
 			return false, err
 		}
@@ -384,6 +416,16 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 
 	if data.stream == nil {
 		return false, errNotParsed
+	}
+
+	// A refresh replaces the stored schedule and nothing recovers the one it replaced,
+	// so refuse a feed whose services plan no operating date. A first import has
+	// nothing to protect and has to load, so the check is gated on there being a
+	// stored feed.
+	if hasExisting {
+		if err := refuseRefreshWithoutPlannedService(data.Static, logger); err != nil {
+			return false, err
+		}
 	}
 
 	logging.LogOperation(logger, "retrieved_static_data", slog.Int("warnings", len(data.Static.Warnings)))
@@ -694,6 +736,10 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 		return false, fmt.Errorf("unable to read shapes: %w", err)
 	}
 
+	if err := storeFeedInfo(ctx, qtx, data); err != nil {
+		return false, err
+	}
+
 	logging.LogOperation(logger, "updating_import_metadata",
 		slog.String("hash", data.Hash[:8]),
 		slog.String("source", appconf.RedactURL(data.Source)))
@@ -878,9 +924,12 @@ func CoalesceYYYYMMDD(v interface{}) (string, error) {
 	}
 }
 
-// updateFeedExpiresAtFromCalendar persists the end of the latest service date
-// in the latest-expiring agency timezone. Call within a transaction so expiry
-// is atomic with the calendar and agency data it was derived from.
+// updateFeedExpiresAtFromCalendar persists the expiry timestamp for the feed.
+// It uses the latest service date from the calendar and extends it by the
+// feed's latest departure time (feed-wide across all trips), so a Friday owl
+// trip ending at 27:00 pushes expiry past midnight even when the calendar's
+// last service date has no trips past 23:00. Call within a transaction so
+// expiry is atomic with the calendar and agency data it was derived from.
 func updateFeedExpiresAtFromCalendar(ctx context.Context, qtx *Queries) error {
 	val, err := qtx.GetFeedEndDate(ctx)
 	if err != nil {
@@ -902,7 +951,11 @@ func updateFeedExpiresAtFromCalendar(ctx context.Context, qtx *Queries) error {
 		if err != nil {
 			return fmt.Errorf("failed to get agency timezones: %w", err)
 		}
-		expiresAt, err := latestAgencyExpiry(parsedTime, agencies)
+		latestDepartureNs, err := qtx.GetLatestTripDeparture(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to get feed latest departure time: %w", err)
+		}
+		expiresAt, err := latestAgencyExpiry(parsedTime, agencies, latestDepartureNs)
 		if err != nil {
 			return err
 		}
@@ -915,9 +968,16 @@ func updateFeedExpiresAtFromCalendar(ctx context.Context, qtx *Queries) error {
 	return nil
 }
 
-func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, error) {
+func latestAgencyExpiry(serviceDate time.Time, agencies []Agency, latestStopNs int64) (time.Time, error) {
 	if len(agencies) == 0 {
 		return time.Time{}, fmt.Errorf("cannot calculate feed expiry without an agency timezone")
+	}
+	// Use the latest stop time duration from the feed, with end-of-day as a floor
+	// so feeds without stop times (or with stop times before 23:59:59) still expire
+	// at the same time as before this change.
+	const endOfDayNs = int64(23*time.Hour + 59*time.Minute + 59*time.Second)
+	if latestStopNs < endOfDayNs {
+		latestStopNs = endOfDayNs
 	}
 	var latest time.Time
 	seen := make(map[string]bool)
@@ -934,9 +994,12 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 			return time.Time{}, fmt.Errorf("agency %q has invalid timezone %q: %w", agency.ID, timezone, err)
 		}
 		seen[timezone] = true
-		// Construct local end-of-day directly: adding 24 hours to midnight
-		// is incorrect on daylight-saving transition dates.
-		expiresAt := time.Date(serviceDate.Year(), serviceDate.Month(), serviceDate.Day(), 23, 59, 59, 0, location)
+		// Compute midnight as "noon minus 12h" per the GTFS elapsed-time
+		// convention, which avoids the DST-gap and fold ambiguity that
+		// affects building a wall-clock time directly.
+		expiresAt := time.Date(serviceDate.Year(), serviceDate.Month(), serviceDate.Day(), 12, 0, 0, 0, location).
+			Add(-12 * time.Hour).
+			Add(time.Duration(latestStopNs))
 		if latest.IsZero() || expiresAt.After(latest) {
 			latest = expiresAt
 		}
@@ -944,53 +1007,67 @@ func latestAgencyExpiry(serviceDate time.Time, agencies []Agency) (time.Time, er
 	return latest, nil
 }
 
+// storeFeedInfo stores the feed's feed_info.txt row under its configured feed
+// ID. A feed without feed_info.txt stores nothing.
+func storeFeedInfo(ctx context.Context, q *Queries, data *GtfsData) error {
+	info := data.Static.FeedInfo
+	if info == nil {
+		return nil
+	}
+	err := q.CreateFeedInfo(ctx, CreateFeedInfoParams{
+		FeedID:        data.FeedID,
+		PublisherName: info.PublisherName,
+		PublisherUrl:  info.PublisherUrl,
+		Lang:          info.Language,
+		DefaultLang:   nulls.NonEmptyString(info.DefaultLanguage),
+		StartDate:     feedInfoDate(info.StartDate),
+		EndDate:       feedInfoDate(info.EndDate),
+		Version:       nulls.NonEmptyString(info.Version),
+		ContactEmail:  nulls.NonEmptyString(info.ContactEmail),
+		ContactUrl:    nulls.NonEmptyString(info.ContactUrl),
+	})
+	if err != nil {
+		return fmt.Errorf("unable to create feed info: %w", err)
+	}
+	return nil
+}
+
+// feedInfoDate formats an optional feed_info date as YYYYMMDD.
+func feedInfoDate(date *time.Time) sql.NullString {
+	if date == nil {
+		return sql.NullString{}
+	}
+	return nulls.String(date.Format("20060102"))
+}
+
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
-	if err := q.ClearStopAgencies(ctx); err != nil {
-		return fmt.Errorf("error clearing stop_agencies: %w", err)
+	steps := []struct {
+		name  string
+		clear func(context.Context) error
+	}{
+		{"feed_info", q.ClearFeedInfo},
+		{"stop_agencies", q.ClearStopAgencies},
+		{"stop_routes", q.ClearStopRoutes},
+		{"block_layover", q.ClearBlockLayovers},
+		{"block_trip_entry", q.ClearBlockTripEntries},
+		{"block_trip_index", q.ClearBlockTripIndices},
+		{"frequencies", q.ClearFrequencies},
+		{"stop_times", q.ClearStopTimes},
+		{"shapes", q.ClearShapes},
+		{"trips", q.ClearTrips},
+		{"calendar dates", q.ClearCalendarDates},
+		{"calendar", q.ClearCalendar},
+		{"stops", q.ClearStops},
+		{"routes", q.ClearRoutes},
+		{"agencies", q.ClearAgencies},
+		{"translations", q.ClearTranslations},
 	}
-	if err := q.ClearStopRoutes(ctx); err != nil {
-		return fmt.Errorf("error clearing stop_routes: %w", err)
-	}
-	if err := q.ClearBlockLayovers(ctx); err != nil {
-		return fmt.Errorf("error clearing block_layover: %w", err)
-	}
-	if err := q.ClearBlockTripEntries(ctx); err != nil {
-		return fmt.Errorf("error clearing block_trip_entry: %w", err)
-	}
-	if err := q.ClearBlockTripIndices(ctx); err != nil {
-		return fmt.Errorf("error clearing block_trip_index: %w", err)
-	}
-	if err := q.ClearFrequencies(ctx); err != nil {
-		return fmt.Errorf("error clearing frequencies: %w", err)
-	}
-	if err := q.ClearStopTimes(ctx); err != nil {
-		return fmt.Errorf("error clearing stop_times: %w", err)
-	}
-	if err := q.ClearShapes(ctx); err != nil {
-		return fmt.Errorf("error clearing shapes: %w", err)
-	}
-	if err := q.ClearTrips(ctx); err != nil {
-		return fmt.Errorf("error clearing trips: %w", err)
-	}
-	if err := q.ClearCalendarDates(ctx); err != nil {
-		return fmt.Errorf("error clearing calendar dates: %w", err)
-	}
-	if err := q.ClearCalendar(ctx); err != nil {
-		return fmt.Errorf("error clearing calendar: %w", err)
-	}
-	if err := q.ClearStops(ctx); err != nil {
-		return fmt.Errorf("error clearing stops: %w", err)
-	}
-	if err := q.ClearRoutes(ctx); err != nil {
-		return fmt.Errorf("error clearing routes: %w", err)
-	}
-	if err := q.ClearAgencies(ctx); err != nil {
-		return fmt.Errorf("error clearing agencies: %w", err)
-	}
-	if err := q.ClearTranslations(ctx); err != nil {
-		return fmt.Errorf("error clearing translations: %w", err)
+	for _, step := range steps {
+		if err := step.clear(ctx); err != nil {
+			return fmt.Errorf("error clearing %s: %w", step.name, err)
+		}
 	}
 	return nil
 }
@@ -1769,6 +1846,28 @@ func validateAndFilterGTFSData(data *gtfs.Static, logger *slog.Logger, stopTimes
 		validTrips = append(validTrips, trip)
 	}
 
+	// go-gtfs drops a trip whose service id has no calendar row while it parses, so
+	// this counts only a feed assembled in memory. It is logged rather than refused,
+	// because a feed that parses today has to keep importing.
+	knownServiceIDs := make(map[string]struct{}, len(data.Services))
+	for _, service := range data.Services {
+		knownServiceIDs[service.Id] = struct{}{}
+	}
+	unknownServiceTrips := 0
+	for _, trip := range validTrips {
+		if trip.Service == nil {
+			continue
+		}
+		if _, ok := knownServiceIDs[trip.Service.Id]; !ok {
+			unknownServiceTrips++
+		}
+	}
+	if unknownServiceTrips > 0 {
+		logger.Warn("trips reference service ids with no calendar or calendar_dates row",
+			slog.Int("trips", unknownServiceTrips),
+		)
+	}
+
 	filteredCount := len(data.Trips) - len(validTrips)
 	if filteredCount > 0 {
 		filteredPct := float64(filteredCount) / float64(len(data.Trips)) * 100
@@ -1796,4 +1895,126 @@ func EffectiveBlockID(trip Trip) sql.NullString {
 		return nulls.String(trip.ID)
 	}
 	return trip.BlockID
+}
+
+// classifyCalendarRows splits the feed's calendar rows into the services that plan at
+// least one operating date and the ones that do not, and counts the rows that plan none
+// by the reason: an end date before the start date, or no enabled weekday inside the
+// range. It also returns every service id the feed defines, so a trip that references a
+// service with no calendar row can be told apart from one that references a service that
+// plans nothing.
+func classifyCalendarRows(services []gtfs.Service) (planned, known map[string]struct{}, invertedRows, weekdaylessRows int) {
+	planned = make(map[string]struct{}, len(services))
+	known = make(map[string]struct{}, len(services))
+	for _, service := range services {
+		known[service.Id] = struct{}{}
+		// A type-1 exception adds service on its date, whatever the calendar row says.
+		if len(service.AddedDates) > 0 {
+			planned[service.Id] = struct{}{}
+			continue
+		}
+		// A type-2 exception removes service and adds none, so on its own it is not
+		// service: a feed whose only calendar_dates entry is a removal still needs
+		// usable regular service, or it would replace a working schedule with none.
+		if !hasWeekdayFlag(service) {
+			weekdaylessRows++
+			continue
+		}
+		// A row whose end date precedes its start date plans no regular service day,
+		// the same way Java's CalendarServiceDataFactoryImpl gives it none, so it does
+		// not count as service.
+		if service.EndDate.Before(service.StartDate) {
+			invertedRows++
+			continue
+		}
+		// An enabled weekday is not enough on its own: the range has to reach one of
+		// them. A Monday-only row whose start and end are the same Sunday plans no
+		// date at all, so it does not count as service either.
+		if !hasEnabledWeekdayInRange(service) {
+			weekdaylessRows++
+			continue
+		}
+		planned[service.Id] = struct{}{}
+	}
+	return planned, known, invertedRows, weekdaylessRows
+}
+
+// ErrRefreshRefused marks a refresh the store refused because it would replace a stored
+// schedule with one where nothing ever runs. Only refuseRefreshWithoutPlannedService raises
+// it, and that check runs only when a feed is already stored, so a first import never
+// carries it. A caller that already holds a stored feed can keep serving it instead of
+// failing: a bad feed must not take the API down.
+var ErrRefreshRefused = errors.New("refused refresh: the replacement would leave no operating service")
+
+// refuseRefreshWithoutPlannedService refuses a refresh that would replace a stored
+// schedule with one where nothing ever runs. It runs only when a feed is already
+// stored: on a first import there is no schedule to protect and refusing would leave
+// the server with no data at all, so the feed loads the way it always has.
+func refuseRefreshWithoutPlannedService(data *gtfs.Static, logger *slog.Logger) error {
+	plannedServiceIDs, knownServiceIDs, invertedRows, weekdaylessRows := classifyCalendarRows(data.Services)
+	if len(plannedServiceIDs) == 0 {
+		if unplannedRows := invertedRows + weekdaylessRows; unplannedRows > 0 {
+			return fmt.Errorf("%w: no service calendars or calendar_dates found; %d calendar row(s) plan no service: %d with an end date before their start date and %d with no enabled weekday inside their date range", ErrRefreshRefused, unplannedRows, invertedRows, weekdaylessRows)
+		}
+		return fmt.Errorf("validation failed: no service calendars or calendar_dates found")
+	}
+
+	// A service can plan dates without any trip using it, so a feed can pass the check
+	// above and still store a schedule where no trip ever runs: the refresh replaces
+	// the stored feed, and nothing recovers the schedule it replaced. Refuse it when
+	// every kept trip that references a service the feed defines points at one that
+	// plans nothing. A trip referencing a service with no calendar row at all is a
+	// different defect and is only logged, so such a feed still imports as before.
+	knownServiceTrips, plannedServiceTrips := 0, 0
+	usedKnownServiceIDs := make(map[string]struct{}, len(data.Trips))
+	for _, trip := range data.Trips {
+		if trip.Service == nil {
+			continue
+		}
+		if _, ok := knownServiceIDs[trip.Service.Id]; !ok {
+			continue
+		}
+		knownServiceTrips++
+		usedKnownServiceIDs[trip.Service.Id] = struct{}{}
+		if _, ok := plannedServiceIDs[trip.Service.Id]; ok {
+			plannedServiceTrips++
+		}
+	}
+	if knownServiceTrips > 0 && plannedServiceTrips == 0 {
+		return fmt.Errorf("%w: no trip references a service that plans an operating date; %d calendar row(s) plan no service and the %d service(s) the trips use plan none", ErrRefreshRefused, invertedRows+weekdaylessRows, len(usedKnownServiceIDs))
+	}
+	return nil
+}
+
+// hasWeekdayFlag reports whether a calendar row enables any weekday at all. A row
+// with none is how a calendar_dates-only service is stored, and on its own it
+// plans no regular day.
+func hasWeekdayFlag(service gtfs.Service) bool {
+	return service.Monday || service.Tuesday || service.Wednesday || service.Thursday ||
+		service.Friday || service.Saturday || service.Sunday
+}
+
+// hasEnabledWeekdayInRange reports whether at least one enabled weekday falls on a
+// date inside the row's inclusive [start, end] range. A row can enable a weekday
+// that its own range never reaches, and then it plans no operating date.
+func hasEnabledWeekdayInRange(service gtfs.Service) bool {
+	enabled := [7]bool{
+		time.Sunday:    service.Sunday,
+		time.Monday:    service.Monday,
+		time.Tuesday:   service.Tuesday,
+		time.Wednesday: service.Wednesday,
+		time.Thursday:  service.Thursday,
+		time.Friday:    service.Friday,
+		time.Saturday:  service.Saturday,
+	}
+	for weekday, on := range enabled {
+		if !on {
+			continue
+		}
+		daysAhead := (weekday - int(service.StartDate.Weekday()) + 7) % 7
+		if !service.StartDate.AddDate(0, 0, daysAhead).After(service.EndDate) {
+			return true
+		}
+	}
+	return false
 }
