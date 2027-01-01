@@ -232,6 +232,36 @@ func TestCalculateBatchStopDistances(t *testing.T) {
 	assert.NotZero(t, results[0].DistanceAlongTrip, "Distance should not be zero")
 }
 
+// A trip without a usable shape is measured stop to stop, as Java does, so a
+// stop visited twice still gets a larger distance the second time.
+func TestCalculateBatchStopDistances_WithoutUsableShape(t *testing.T) {
+	api := &RestAPI{}
+	stopCoords := map[string]struct{ lat, lon float64 }{
+		"stop_A": {lat: 37.7749, lon: -122.4194},
+		"stop_B": {lat: 37.7849, lon: -122.4094},
+	}
+	stops := []gtfsdb.StopTime{{StopID: "stop_A"}, {StopID: "stop_B"}, {StopID: "stop_A"}}
+	leg := utils.Distance(37.7749, -122.4194, 37.7849, -122.4094)
+
+	tests := []struct {
+		name        string
+		shapePoints []gtfs.ShapePoint
+	}{
+		{name: "no shape"},
+		{name: "one-point shape", shapePoints: []gtfs.ShapePoint{{Latitude: 37.7749, Longitude: -122.4194}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := api.calculateBatchStopDistances(stops, tt.shapePoints, stopCoords, "agency_1")
+
+			require.Len(t, results, 3)
+			assert.Zero(t, results[0].DistanceAlongTrip)
+			assert.InDelta(t, leg, results[1].DistanceAlongTrip, 0.01)
+			assert.InDelta(t, 2*leg, results[2].DistanceAlongTrip, 0.01)
+		})
+	}
+}
+
 // TestBuildStopTimesList_ErrorHandling tests error handling when batch query fails
 func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 	api := createTestApi(t)
@@ -296,7 +326,7 @@ func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 		}
 	})
 
-	t.Run("Empty shape points - all distances zero", func(t *testing.T) {
+	t.Run("Empty shape points - stop to stop distances", func(t *testing.T) {
 		emptyShape := []gtfs.ShapePoint{}
 
 		result := buildStopTimesList(api, ctx, stopTimes, emptyShape, agencyID)
@@ -304,10 +334,9 @@ func TestBuildStopTimesList_ErrorHandling(t *testing.T) {
 		assert.NotEmpty(t, result, "Should return stop times")
 		assert.Equal(t, len(stopTimes), len(result), "Should return same number of stop times")
 
-		// All distances should be 0 with no shape data
-		for _, st := range result {
-			assert.Equal(t, 0.0, st.DistanceAlongTrip, "Distance should be 0 with no shape")
-		}
+		// Distances are measured stop to stop with no shape data
+		assert.Zero(t, result[0].DistanceAlongTrip)
+		assert.Positive(t, result[len(result)-1].DistanceAlongTrip)
 	})
 }
 
@@ -395,9 +424,9 @@ func TestBuildTripStatus_ScheduleDeviation_SetsPredicted(t *testing.T) {
 
 	// Add a trip update with a 120-second delay (no vehicle, just trip update)
 	delay := 120 * time.Second
-	api.GtfsManager.MockAddTripUpdate(tripID, &delay, nil)
-
 	serviceDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{ID: runTripID(tripID, serviceDate), Delay: &delay})
+
 	currentTime := serviceDate.Add(8 * time.Hour)
 
 	api.GtfsManager.MockAddAgency(agencyID, agencies[0].Name)
@@ -2767,6 +2796,55 @@ func TestBuildTripStatus_ShapelessTripScheduledPosition(t *testing.T) {
 			assert.InDelta(t, -122.4194+0.01/3, status.Position.Lon, 1e-6)
 		})
 	}
+}
+
+// totalDistanceAlongTrip is the active trip's length. When that trip has no
+// shape it is the stop-to-stop distance, even if the requested trip has one.
+func TestBuildTripStatus_ShapelessTripTotalDistance(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 10, 0, 0, time.UTC)
+	serviceDate := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	files := agencyPrefixFiles()
+	files["shapes.txt"] += "detour,37.7749,-122.4194,1\n" +
+		"detour,37.8049,-122.4194,2\n" +
+		"detour,37.7849,-122.4094,3\n"
+	files["trips.txt"] += "other-route,svc,shaped-trip,other-block,detour\n"
+	files["stop_times.txt"] += "shaped-trip,09:00:00,09:00:00,stop-1,1\n" +
+		"shaped-trip,09:30:00,09:30:00,stop-2,2\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "shapeless.zip", files)
+
+	tests := []struct {
+		name   string
+		tripID string
+	}{
+		{name: "active trip requested", tripID: "other-trip"},
+		{name: "shaped block-mate requested", tripID: "shaped-trip"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, _, err := api.BuildTripStatus(context.Background(), "other", tt.tripID, nil, serviceDate, now, nil)
+			require.NoError(t, err)
+
+			require.Equal(t, "other_other-trip", status.ActiveTripID)
+			assert.InDelta(t, utils.Distance(37.7749, -122.4194, 37.7849, -122.4094), status.TotalDistanceAlongTrip, 0.01)
+		})
+	}
+}
+
+// A schedule reads its distances from the import, so a trip without a shape
+// must have them measured stop to stop there too.
+func TestBuildTripSchedule_ShapelessTripDistances(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 10, 0, 0, time.UTC)
+	serviceDate := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "shapeless.zip", agencyPrefixFiles())
+	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(t.Context(), "other-trip")
+	require.NoError(t, err)
+
+	schedule, err := api.BuildTripSchedule(t.Context(), "other", serviceDate, &trip, time.UTC, now)
+
+	require.NoError(t, err)
+	require.Len(t, schedule.StopTimes, 2)
+	assert.Zero(t, schedule.StopTimes[0].DistanceAlongTrip)
+	assert.InDelta(t, utils.Distance(37.7749, -122.4194, 37.7849, -122.4094), schedule.StopTimes[1].DistanceAlongTrip, 0.01)
 }
 
 // TestBuildTripStatus_ShapelessTripCrossesAntimeridian verifies that a

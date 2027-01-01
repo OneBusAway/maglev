@@ -632,8 +632,8 @@ func TestLoadBlockTripData_KeepsInputOrder(t *testing.T) {
 	}
 }
 
-// A shapeless trip reports no total distance, but its length, measured stop to
-// stop, still advances the block cursor for the trips after it.
+// A shapeless trip's length is measured stop to stop. It is the trip's total
+// distance and advances the block cursor for the trips after it.
 func TestComputeScheduledBlockSnapshot_ShapelessTripAdvancesBlock(t *testing.T) {
 	api := &RestAPI{Application: &app.Application{GtfsManager: newTestManagerNoData(t)}}
 	ctx := context.Background()
@@ -690,13 +690,13 @@ func TestComputeScheduledBlockSnapshot_ShapelessTripAdvancesBlock(t *testing.T) 
 	first := api.computeScheduledBlockSnapshot(ctx, "t1", midT1, serviceDate)
 	require.NotNil(t, first)
 	assert.Equal(t, "t1", first.ActiveTripID)
-	assert.Zero(t, first.ActiveTripTotalDistance)
+	assert.InDelta(t, haversineLen, first.ActiveTripTotalDistance, 1e-6)
 	assert.InDelta(t, haversineLen/2, first.DistanceAlongBlock, 1e-6)
 
 	second := api.computeScheduledBlockSnapshot(ctx, "t2", midT2, serviceDate)
 	require.NotNil(t, second)
 	assert.Equal(t, "t2", second.ActiveTripID)
-	assert.Zero(t, second.ActiveTripTotalDistance)
+	assert.InDelta(t, haversineLen, second.ActiveTripTotalDistance, 1e-6)
 	assert.InDelta(t, haversineLen*1.5, second.DistanceAlongBlock, 1e-6)
 }
 

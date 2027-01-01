@@ -132,6 +132,15 @@ func (q *Queries) ClearCalendarDates(ctx context.Context) error {
 	return err
 }
 
+const clearFeedInfo = `-- name: ClearFeedInfo :exec
+DELETE FROM feed_info WHERE TRUE
+`
+
+func (q *Queries) ClearFeedInfo(ctx context.Context) error {
+	_, err := q.exec(ctx, q.clearFeedInfoStmt, clearFeedInfo)
+	return err
+}
+
 const clearFrequencies = `-- name: ClearFrequencies :exec
 DELETE FROM frequencies
 `
@@ -519,6 +528,53 @@ func (q *Queries) CreateCalendarDate(ctx context.Context, arg CreateCalendarDate
 	var i CalendarDate
 	err := row.Scan(&i.ServiceID, &i.Date, &i.ExceptionType)
 	return i, err
+}
+
+const createFeedInfo = `-- name: CreateFeedInfo :exec
+INSERT
+OR REPLACE INTO feed_info (
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateFeedInfoParams struct {
+	FeedID        string
+	PublisherName string
+	PublisherUrl  string
+	Lang          string
+	DefaultLang   sql.NullString
+	StartDate     sql.NullString
+	EndDate       sql.NullString
+	Version       sql.NullString
+	ContactEmail  sql.NullString
+	ContactUrl    sql.NullString
+}
+
+func (q *Queries) CreateFeedInfo(ctx context.Context, arg CreateFeedInfoParams) error {
+	_, err := q.exec(ctx, q.createFeedInfoStmt, createFeedInfo,
+		arg.FeedID,
+		arg.PublisherName,
+		arg.PublisherUrl,
+		arg.Lang,
+		arg.DefaultLang,
+		arg.StartDate,
+		arg.EndDate,
+		arg.Version,
+		arg.ContactEmail,
+		arg.ContactUrl,
+	)
+	return err
 }
 
 const createFrequency = `-- name: CreateFrequency :exec
@@ -3053,6 +3109,72 @@ func (q *Queries) GetLatestDepartureForStops(ctx context.Context, stopIds []stri
 	return latest_departure_nanos, err
 }
 
+const getLatestRunningEndForRoute = `-- name: GetLatestRunningEndForRoute :one
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.route_id = ?1
+   OR t.block_id IN (
+    SELECT route_trip.block_id FROM trips route_trip WHERE route_trip.route_id = ?1
+  )
+`
+
+// The latest end, as an offset from the service day, among the route's trips
+// and the trips that share a block with one. trips-for-route offers a block
+// for as long as it runs, whichever route its current trip is on.
+func (q *Queries) GetLatestRunningEndForRoute(ctx context.Context, routeID string) (int64, error) {
+	row := q.queryRow(ctx, q.getLatestRunningEndForRouteStmt, getLatestRunningEndForRoute, routeID)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
+const getLatestRunningEndForStops = `-- name: GetLatestRunningEndForStops :one
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.max_departure_time >= ?1
+  AND EXISTS (
+    SELECT 1
+    FROM trips mate
+        JOIN stop_times st ON st.trip_id = mate.id
+    WHERE (mate.id = t.id OR mate.block_id = t.block_id)
+      AND +st.stop_id IN (/*SLICE:stop_ids*/?)
+  )
+`
+
+type GetLatestRunningEndForStopsParams struct {
+	MinEnd  sql.NullInt64
+	StopIds []string
+}
+
+// The latest end, as an offset from the service day, among the trips ending
+// at or after min_end that serve one of the stops or share a block with a
+// trip that does. trips-for-location offers a trip for as long as it or its
+// block runs, not only until it leaves these stops, so this end rather than
+// the departures here decides how many service days back to look.
+//
+// The search starts from the few trips that end late enough and reads their
+// own stop times, so its cost follows the number of multi-day trips and not
+// the number of stop times in the area. The unary plus keeps SQLite off the
+// (stop_id, trip_id) index, which it would probe once per listed stop for
+// each of those trips.
+func (q *Queries) GetLatestRunningEndForStops(ctx context.Context, arg GetLatestRunningEndForStopsParams) (int64, error) {
+	query := getLatestRunningEndForStops
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.MinEnd)
+	if len(arg.StopIds) > 0 {
+		for _, v := range arg.StopIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", strings.Repeat(",?", len(arg.StopIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:stop_ids*/?", "NULL", 1)
+	}
+	row := q.queryRow(ctx, nil, query, queryParams...)
+	var latest_departure_nanos int64
+	err := row.Scan(&latest_departure_nanos)
+	return latest_departure_nanos, err
+}
+
 const getLatestTripDeparture = `-- name: GetLatestTripDeparture :one
 SELECT CAST(COALESCE(MAX(max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
 FROM trips
@@ -4810,13 +4932,10 @@ SELECT
     st.stop_id,
     st.stop_sequence,
     st.stop_headsign,
-    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
-    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
 FROM stop_times st
 LEFT JOIN trip_stop_distances tsd
     ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
-LEFT JOIN trip_geometry tg
-    ON tg.trip_id = st.trip_id
 WHERE st.trip_id = ?
 ORDER BY st.stop_sequence ASC
 `
@@ -4829,7 +4948,6 @@ type GetStopTimesWithDistanceForTripRow struct {
 	StopSequence       int64
 	StopHeadsign       sql.NullString
 	DistanceAlongTripM float64
-	HasShape           int64
 }
 
 func (q *Queries) GetStopTimesWithDistanceForTrip(ctx context.Context, tripID string) ([]GetStopTimesWithDistanceForTripRow, error) {
@@ -4849,7 +4967,6 @@ func (q *Queries) GetStopTimesWithDistanceForTrip(ctx context.Context, tripID st
 			&i.StopSequence,
 			&i.StopHeadsign,
 			&i.DistanceAlongTripM,
-			&i.HasShape,
 		); err != nil {
 			return nil, err
 		}
@@ -5976,6 +6093,58 @@ func (q *Queries) ListAgencyIds(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFeedInfo = `-- name: ListFeedInfo :many
+SELECT
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+FROM
+    feed_info
+ORDER BY
+    feed_id ASC
+`
+
+func (q *Queries) ListFeedInfo(ctx context.Context) ([]FeedInfo, error) {
+	rows, err := q.query(ctx, q.listFeedInfoStmt, listFeedInfo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FeedInfo
+	for rows.Next() {
+		var i FeedInfo
+		if err := rows.Scan(
+			&i.FeedID,
+			&i.PublisherName,
+			&i.PublisherUrl,
+			&i.Lang,
+			&i.DefaultLang,
+			&i.StartDate,
+			&i.EndDate,
+			&i.Version,
+			&i.ContactEmail,
+			&i.ContactUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

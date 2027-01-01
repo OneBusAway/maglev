@@ -31,7 +31,11 @@ func (api *RestAPI) positionVehicleForTrip(ctx context.Context, tripID string, s
 			}
 		}
 	}
-	return api.GtfsManager.GetVehicleForTrip(ctx, tripID)
+	vehicle, err := api.GtfsManager.GetVehicleForTrip(ctx, tripID)
+	if err != nil || vehicle == nil || !api.vehicleOnServiceDate(ctx, vehicle, serviceDate) {
+		return nil, err
+	}
+	return vehicle, nil
 }
 
 // preferredPositionVehicle assigns anonymous updates to one live vehicle in the
@@ -49,7 +53,7 @@ func (api *RestAPI) preferredPositionVehicle(ctx context.Context, tripID string,
 	key := blockShiftKey{tripID: tripIDs[0], serviceDateUnix: serviceDate.UnixNano()}
 	cache := snapshotCacheFrom(ctx)
 	if cache == nil {
-		return api.preferredLivePositionVehicle(tripIDs, serviceDate)
+		return api.preferredLivePositionVehicle(ctx, tripIDs, serviceDate)
 	}
 	// Sibling trips share both the assignment and the resolved shift, avoiding
 	// another block/calendar/bounds query for each trip's anonymous update.
@@ -61,13 +65,13 @@ func (api *RestAPI) preferredPositionVehicle(ctx context.Context, tripID string,
 	}
 	vehicle, found := cache.positionVehiclesByShift[key]
 	if !found {
-		vehicle = api.preferredLivePositionVehicle(tripIDs, serviceDate)
+		vehicle = api.preferredLivePositionVehicle(ctx, tripIDs, serviceDate)
 		cache.positionVehiclesByShift[key] = vehicle
 	}
 	return vehicle
 }
 
-func (api *RestAPI) preferredLivePositionVehicle(tripIDs []string, serviceDate time.Time) *gtfs.Vehicle {
+func (api *RestAPI) preferredLivePositionVehicle(ctx context.Context, tripIDs []string, serviceDate time.Time) *gtfs.Vehicle {
 	trips := make(map[string]bool, len(tripIDs))
 	for _, id := range tripIDs {
 		trips[id] = true
@@ -84,7 +88,7 @@ func (api *RestAPI) preferredLivePositionVehicle(tripIDs []string, serviceDate t
 			continue
 		}
 		seen[vehicle.ID.ID] = true
-		if trips[vehicle.Trip.ID.ID] && tripUpdateOnServiceDate(*vehicle.Trip, serviceDate) {
+		if trips[vehicle.Trip.ID.ID] && api.vehicleOnServiceDate(ctx, &vehicle, serviceDate) {
 			preferred = &vehicle
 		}
 	}

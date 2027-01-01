@@ -11,6 +11,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -464,10 +465,10 @@ func (api *RestAPI) assignActiveTrip(ctx context.Context, snap *scheduledBlockSn
 	active := trips[activeIdx]
 	snap.ActiveTripID = active.id
 	snap.ActiveTripScheduledDistance = math.Max(0, snap.DistanceAlongBlock-tripOffsets[activeIdx])
+	snap.ActiveTripTotalDistance = active.length
 	if !active.hasShape {
 		return
 	}
-	snap.ActiveTripTotalDistance = active.length
 	snap.ActiveTripShape, snap.ActiveTripCumulativeDistances = api.loadTripShape(ctx, active.id)
 }
 
@@ -701,7 +702,7 @@ func (api *RestAPI) tripStopDistances(ctx context.Context, stopTimes []gtfsdb.St
 }
 
 // tripScheduleStopTimes returns a trip's stop times with their distance along
-// the trip, which is 0 for a trip without a usable shape.
+// the trip.
 func (api *RestAPI) tripScheduleStopTimes(ctx context.Context, tripID, agencyID string) ([]models.StopTime, error) {
 	rows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesWithDistanceForTrip(ctx, tripID)
 	if err != nil {
@@ -709,16 +710,12 @@ func (api *RestAPI) tripScheduleStopTimes(ctx context.Context, tripID, agencyID 
 	}
 	stopTimes := make([]models.StopTime, len(rows))
 	for i, row := range rows {
-		var distance float64
-		if row.HasShape == 1 {
-			distance = row.DistanceAlongTripM
-		}
 		stopTimes[i] = models.StopTime{
 			StopID:            utils.FormCombinedID(agencyID, row.StopID),
 			ArrivalTime:       models.NewModelDuration(time.Duration(row.ArrivalTime)),
 			DepartureTime:     models.NewModelDuration(time.Duration(row.DepartureTime)),
 			StopHeadsign:      nulls.StringOrEmpty(row.StopHeadsign),
-			DistanceAlongTrip: distance,
+			DistanceAlongTrip: row.DistanceAlongTripM,
 		}
 	}
 	return stopTimes, nil
@@ -970,6 +967,26 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 		stopIDs[i] = stopTime.StopID
 	}
 	return stopIDs
+}
+
+// haversineStopDistances is the fallback used when a trip has no shape
+// polyline (missing shape_id, GetShapePointsByTripID error, or fewer than
+// two shape points). It accumulates the great-circle distance between
+// consecutive stops using their static lat/lon and returns per-stop
+// cumulative distances plus the trip's total length.
+//
+// Mirrors Java's StopTimeEntriesFactory.ensureStopTimesHaveShapeDistance
+// TraveledSet:266-280, which does the same "make do without" cumulative
+// haversine when shape data is unavailable. Without this fallback,
+// shapeless trips collapse to a per-stop distance of zero and their
+// entire length disappears from the block cursor — every later trip in
+// the block is then short by the missing trip's length.
+//
+// Returns a zero-filled slice and length 0 only when a stop's static
+// coordinates cannot be resolved (unknown stop_id in stopByID); at that
+// point we can't do any better than the pre-fix behaviour.
+func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
+	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopIDs, stopByID))
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is

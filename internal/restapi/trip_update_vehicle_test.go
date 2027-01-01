@@ -1069,6 +1069,7 @@ func TestTripForVehicleHandler_TripUpdateVehicleAfterMidnight(t *testing.T) {
 			lateTripID := baseTripID + "-late"
 			_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
 				ID: lateTripID, RouteID: baseTrip.RouteID, ServiceID: baseTrip.ServiceID, BlockID: nulls.String(lateTripID),
+				MinArrivalTime: nulls.Int64(int64(25 * time.Hour)), MaxDepartureTime: nulls.Int64(int64(26 * time.Hour)),
 			})
 			require.NoError(t, err)
 			for i, startAt := range []time.Duration{25 * time.Hour, 26 * time.Hour} {
@@ -1309,6 +1310,7 @@ func TestTripDetailsHandler_ReportedVehicleAfterMidnight(t *testing.T) {
 	lateTripID := baseTripID + "-late"
 	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
 		ID: lateTripID, RouteID: baseTrip.RouteID, ServiceID: baseTrip.ServiceID, BlockID: nulls.String(lateTripID),
+		MinArrivalTime: nulls.Int64(int64(25 * time.Hour)), MaxDepartureTime: nulls.Int64(int64(26 * time.Hour)),
 	})
 	require.NoError(t, err)
 	for i, startAt := range []time.Duration{25 * time.Hour, 26 * time.Hour} {

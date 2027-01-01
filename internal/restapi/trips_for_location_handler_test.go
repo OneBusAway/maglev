@@ -1964,3 +1964,67 @@ func TestTripsForLocationHandler_IgnoresStaleVehiclePositions(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue2494_BlockNeighborsAfterMidnight(t *testing.T) {
+	files := singleTripTripsForLocationFiles()
+	files["calendar.txt"] = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+		"sat-svc,0,0,0,0,0,1,0,20250101,20991231\n" +
+		"sun-svc,0,0,0,0,0,0,1,20250101,20991231\n"
+	files["trips.txt"] = "route_id,service_id,trip_id,block_id,shape_id\n" +
+		"tfl-route,sat-svc,trip-a,tfl-block,tfl-shape\n" +
+		"tfl-route,sat-svc,trip-b,tfl-block,tfl-shape\n" +
+		"tfl-route,sat-svc,trip-c,tfl-block,tfl-shape\n" +
+		"tfl-route,sun-svc,trip-sun,tfl-block,tfl-shape\n"
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		"trip-a,22:30:00,22:30:00,tfl-s1,1\n" +
+		"trip-a,23:15:00,23:15:00,tfl-s2,2\n" +
+		"trip-b,23:30:00,23:30:00,tfl-s1,1\n" +
+		"trip-b,24:45:00,24:45:00,tfl-s2,2\n" +
+		"trip-c,24:50:00,24:50:00,tfl-s1,1\n" +
+		"trip-c,25:30:00,25:30:00,tfl-s2,2\n" +
+		"trip-sun,12:00:00,12:00:00,tfl-s1,1\n" +
+		"trip-sun,12:20:00,12:20:00,tfl-s2,2\n"
+
+	saturdayServiceDate := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC).UnixMilli()
+
+	tests := []struct {
+		name      string
+		queryTime time.Time
+	}{
+		{
+			name:      "after midnight on Sunday",
+			queryTime: time.UnixMilli(1749947400000).UTC(), // 2025-06-15T00:30:00Z
+		},
+		{
+			name:      "before midnight on Saturday",
+			queryTime: time.Date(2025, 6, 14, 23, 40, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tt.queryTime),
+				"issue-2494-block-neighbors-after-midnight.zip", files)
+
+			url := fmt.Sprintf(
+				"/api/where/trips-for-location.json?key=TEST&lat=37.78&lon=-122.41&latSpan=0.05&lonSpan=0.05&includeSchedule=true&time=%d",
+				tt.queryTime.UnixMilli(),
+			)
+			resp, model := callAPIHandler[TripsForLocationResponse](t, api, url)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			var found *models.TripsForLocationListEntry
+			for i := range model.Data.List {
+				if model.Data.List[i].TripId == "tfl-agency_trip-b" {
+					found = &model.Data.List[i]
+					break
+				}
+			}
+			require.NotNil(t, found, "expected tfl-agency_trip-b in response")
+			assert.Equal(t, saturdayServiceDate, found.ServiceDate)
+			require.NotNil(t, found.Schedule)
+			assert.Equal(t, "tfl-agency_trip-a", found.Schedule.PreviousTripId)
+			assert.Equal(t, "tfl-agency_trip-c", found.Schedule.NextTripId)
+		})
+	}
+}
