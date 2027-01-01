@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -194,4 +195,44 @@ func TestAgenciesWithCoverageHandlerZeroStopTimes(t *testing.T) {
 	assert.Equal(t, 0.0, mockAgency.Lon)
 	assert.Equal(t, 0.0, mockAgency.LatSpan)
 	assert.Equal(t, 0.0, mockAgency.LonSpan)
+}
+
+// TestAgenciesWithCoverageHandlerRejectsInvalidMaxCount verifies that maxCount is
+// validated the way the other paginated endpoints validate it. Before, a value that
+// was not a positive integer was ignored and the response carried every agency, so a
+// caller asking for none got all of them.
+func TestAgenciesWithCoverageHandlerRejectsInvalidMaxCount(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{value: "0", want: "must be greater than zero"},
+		{value: "-1", want: "must be greater than zero"},
+		{value: "abc", want: `Invalid field value for field "maxCount".`},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			resp, model := callAPIHandler[strictValidationResponse](t, api,
+				"/api/where/agencies-with-coverage.json?key=TEST&maxCount="+url.QueryEscape(tc.value))
+
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.Equal(t, []string{tc.want}, model.Data.FieldErrors["maxCount"])
+		})
+	}
+}
+
+// TestAgenciesWithCoverageHandlerHonorsMaxCount verifies that a valid maxCount still
+// caps the list, so validating the parameter does not stop it working.
+func TestAgenciesWithCoverageHandlerHonorsMaxCount(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	resp, model := callAPIHandler[CoverageResponse](t, api,
+		"/api/where/agencies-with-coverage.json?key=TEST&maxCount=1")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Len(t, model.Data.List, 1)
+	assert.False(t, model.Data.LimitExceeded)
 }
