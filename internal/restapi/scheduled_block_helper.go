@@ -118,7 +118,7 @@ func (t blockTripData) stopIDs() []string {
 // snapshotCache memoizes computeScheduledBlockSnapshot results for the
 // lifetime of a request. The plural arrivals handler processes many stop
 // times whose trips often share a block; without this every row would pay
-// for a fresh block snapshot (4 queries after emitBlockStops was batched)
+// for a fresh block snapshot, which takes several batched queries,
 // even though every trip in the same block produces the same snapshot.
 //
 // Keyed by (currentTime, serviceDate, tripID). currentTime and serviceDate
@@ -203,8 +203,9 @@ func snapshotCacheFrom(ctx context.Context) *snapshotCache {
 //
 // Cost per uncached call is a handful of batched DB round-trips rather than
 // one per block trip: blockTripIDsForServiceDate, loadBlockTripData (stop
-// times plus each distinct shape, see loadBlockShapes), and emitBlockStops →
-// GetStopsByIDs (batched across every block-trip).
+// times with their stored distances, plus trip geometry), emitBlockStops →
+// GetStopsByIDs (batched across every block-trip), and loadTripShape for the
+// active trip only.
 // When ctx carries a snapshotCache (see WithSnapshotCache), block-mates of
 // a previously-computed snapshot hit at zero DB cost; the plural arrivals
 // handler installs one such cache per request.
@@ -489,8 +490,8 @@ func populateSnapshotCache(
 	}
 }
 
-// emitBlockStops walks the block trips in order, projecting each trip's
-// stops onto its shape and emitting one blockStopMetric per stop with
+// emitBlockStops walks the block trips in order, emitting one
+// blockStopMetric per stop from its stored distance along the trip, with
 // cumulative DistanceAlongBlock and BlockSequence. Returns the assembled
 // slice and the per-trip block-start offsets so callers can pick the
 // active trip by comparing DistanceAlongBlock to those offsets — Java's

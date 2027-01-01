@@ -224,7 +224,7 @@ func (api *RestAPI) completeTripStatus(ctx context.Context, prepared *preparedTr
 
 	shapeRows := api.statusShapeRows(ctx, input.dbTripID)
 	// Snap is built from BLOCK trip data (loadBlockTripData + emitBlockStops
-	// with per-block-trip haversine fallback), so it does not require the
+	// with the distances stored at import), so it does not require the
 	// target trip's own shape. Computing it outside the target-shape gate
 	// means shapeless feeds still get ActiveTripID, ScheduledDistanceAlong
 	// Trip, and, most importantly, the snap that callers reuse for
@@ -1361,7 +1361,7 @@ func (api *RestAPI) calculateBatchStopDistances(
 		cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
 		distances = projectStopsInSequence(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
 	} else {
-		// Without a usable shape, measure stop to stop as emitBlockStops does.
+		// Without a usable shape, measure stop to stop as the import does.
 		distances, _ = haversineStopDistances(stopIDsOf(timeStops), stopByID)
 	}
 

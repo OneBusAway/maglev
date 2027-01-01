@@ -58,9 +58,10 @@ func endpointsOf(points []gtfs.ShapePoint) shapeEndpoints {
 	}
 }
 
-// tripGeometryBuilder derives trip_geometry and trip_stop_distances from the static tables in one transaction. It writes
-// each table through its own batchWriter, so it holds one batch per table plus
-// the shape and stop times it is working on.
+// tripGeometryBuilder derives trip_geometry and trip_stop_distances from the
+// static tables in one transaction. It writes each table through its own
+// batchWriter, so it holds one batch per table plus the shape and stop times it
+// is working on.
 type tripGeometryBuilder struct {
 	q          *Queries
 	stopCoords map[string]geometry.StopCoord
@@ -77,9 +78,8 @@ type tripGeometryBuilder struct {
 }
 
 // buildTripGeometry derives and persists trip_geometry and trip_stop_distances
-// inside tx using the shared geometry algorithms. It
-// processes one shape at a time and projects each distinct stop pattern on a
-// shape once, to bound import time and peak memory on large feeds.
+// inside tx using the shared geometry algorithms. It processes one shape at a
+// time and projects each distinct stop pattern on a shape once, to bound import time and peak memory on large feeds.
 func (c *Client) buildTripGeometry(ctx context.Context, tx *sql.Tx) error {
 	q := c.Queries.WithTx(tx)
 	if err := clearTripGeometryTables(ctx, q); err != nil {
@@ -168,8 +168,9 @@ func (b *tripGeometryBuilder) groupTripsByShape(ctx context.Context) (map[string
 	return tripsByShape, nil
 }
 
-// addShape writes the geometry of the trips that use the shape. Trips on a shape with one distinct point go to
-// b.shapelessTrips, because a single point has no segments to project stops onto.
+// addShape writes the geometry of the trips that use the shape. Trips on a
+// shape with one distinct point go to b.shapelessTrips, because a single point
+// has no segments to project stops onto.
 func (b *tripGeometryBuilder) addShape(ctx context.Context, shapeID string, tripIDs []string) error {
 	rows, err := b.q.GetShapeByID(ctx, shapeID)
 	if err != nil {
