@@ -1370,7 +1370,9 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 		}
 		inService := tripSpanCovers(trip, freqsByTrip[id], time.Duration(day.sinceStartNs))
 		if !inService {
-			_, inService = api.liveTripInShift(ctx, id, day.midnight, currentTime)
+			// The vehicle can be on another trip of a frequency-based trip's block.
+			liveTripID, found := api.liveTripInShift(ctx, id, day.midnight, currentTime)
+			inService = found && liveTripID == id
 		}
 		if inService {
 			running = append(running, id)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -597,8 +598,22 @@ func (api *RestAPI) blockedTripIDsForServiceDay(
 	windowStart := day.sinceStartNs - int64(runningLate)
 	windowEnd := day.sinceStartNs + int64(runningEarly)
 
+	timetable, err := withoutFrequencyTrips(ctx, api, spans, func(span gtfsdb.GetTripSpansForBlocksRow) string { return span.ID })
+	if err != nil {
+		return nil, err
+	}
+	anchors := selectBlockAnchors(timetable, windowStart, windowEnd)
+	if len(timetable) < len(spans) {
+		// The snapshot below still counts the template times, so drop the blocks
+		// whose other trips have not started or are over.
+		started := selectBlockAnchors(timetable, day.sinceStartNs, day.sinceStartNs)
+		anchors = slices.DeleteFunc(anchors, func(anchor blockAnchor) bool {
+			return !slices.ContainsFunc(started, func(s blockAnchor) bool { return s.blockID == anchor.blockID })
+		})
+	}
+
 	var visible []string
-	for _, anchor := range selectBlockAnchors(spans, windowStart, windowEnd) {
+	for _, anchor := range anchors {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
