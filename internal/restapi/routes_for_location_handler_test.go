@@ -275,6 +275,16 @@ func TestRoutesForLocationWildcardQueryDoesNotMatch(t *testing.T) {
 	assert.Empty(t, model.Data.List)
 }
 
+func TestRoutesForLocationNullCharacterQuery(t *testing.T) {
+	// The null character is read as a space, so either term may match.
+	api := createTestApi(t)
+
+	resp, model := callAPIHandler[RoutesResponse](t, api, "/api/where/routes-for-location.json?key=TEST&lat=40.583170&lon=-122.392586&query=Shasta%00Airport")
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.ElementsMatch(t, model.Data.List, []models.Route{testdata.Route17, testdata.Route15})
+}
+
 func TestRoutesForLocationQueryMatchesRouteText(t *testing.T) {
 	// lat/lon are for stop 2000, which is served by both Route44X and Route17.
 	// Query mode defaults to a 10km radius, so any RABA route is reachable from here.

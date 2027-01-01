@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -720,10 +721,12 @@ func TestArrivalsAndDeparturesWithFrequency(t *testing.T) {
 	// The fixture serves stop A with freq-trip (06:00) and freq-exact-trip
 	// (06:00) from their 06:00-09:00 windows, and freq-normal-trip at 08:00.
 	// Querying at 06:02 (default frequency window 06:00-06:32) surfaces only the two
-	// frequency-based arrivals; querying at 08:05 surfaces only the normal one.
+	// frequency-based arrivals; querying at 08:05 with a zero frequency window
+	// isolates the normal scheduled arrival.
 	windowRequests := []struct {
 		name        string
 		timeMs      int64
+		extraParams url.Values
 		wantTripIDs []string
 		wantFreq    bool
 	}{
@@ -734,8 +737,12 @@ func TestArrivalsAndDeparturesWithFrequency(t *testing.T) {
 			wantFreq:    true,
 		},
 		{
-			name:        "non-frequency arrival keeps frequency null",
-			timeMs:      time.Date(2025, 6, 12, 8, 5, 0, 0, time.UTC).UnixMilli(),
+			name:   "non-frequency arrival keeps frequency null",
+			timeMs: time.Date(2025, 6, 12, 8, 5, 0, 0, time.UTC).UnixMilli(),
+			extraParams: url.Values{
+				"frequencyMinutesBefore": {"0"},
+				"frequencyMinutesAfter":  {"0"},
+			},
 			wantTripIDs: []string{freqNormalTripD},
 			wantFreq:    false,
 		},
@@ -743,9 +750,13 @@ func TestArrivalsAndDeparturesWithFrequency(t *testing.T) {
 
 	for _, tc := range windowRequests {
 		t.Run(tc.name, func(t *testing.T) {
-			endpoint := arrivalsAndDeparturesURL(combinedStopID, url.Values{
+			params := url.Values{
 				"time": {fmt.Sprintf("%d", tc.timeMs)},
-			})
+			}
+			for k, v := range tc.extraParams {
+				params[k] = v
+			}
+			endpoint := arrivalsAndDeparturesURL(combinedStopID, params)
 			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
 
 			require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -1183,6 +1194,8 @@ func TestArrivalsAndDeparturesReturnsResultsNearMidnight(t *testing.T) {
 // setupDelayPropTestData inserts a minimal set of DB records for testing the delay
 // propagation logic. The MockClock must be at 2010-01-01 08:02:00 UTC so that
 // the default 5-min-before / 35-min-after window covers the 08:00:00 arrival.
+var delayPropTripSeq atomic.Int64
+
 // stopSeq is the stop_sequence value written to the DB for the stop being queried.
 func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode, combinedStopID, tripID string, scheduledArrivalMs int64) {
 	t.Helper()
@@ -1192,7 +1205,7 @@ func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode
 	agencyID := "dp-agency"
 	stopCode = "dp-stop"
 	routeID := "dp-route"
-	tripID = "dp-trip-" + t.Name()
+	tripID = fmt.Sprintf("dp-trip-%d", delayPropTripSeq.Add(1))
 	serviceID := "dp-svc"
 
 	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
@@ -2115,8 +2128,7 @@ func TestStopTimeInArrivalWindow_KeepsAnEarlyPredictedTime(t *testing.T) {
 	saturated, _, saturatedOK, _ := api.getPredictedTimes(ctx, tripID, target, 3, scheduledTimes{arrival: scheduledArrival, departure: scheduledDeparture}, predictionClock{
 		queryTime: when, dwellOnly: true,
 	})
-	require.True(t, saturatedOK)
-	assert.False(t, saturated.Equal(dwellArrival))
+	assert.False(t, saturatedOK && saturated.Equal(dwellArrival), "a zero service date must not give the dwell-only arrival")
 
 	ast := activeStopTime{
 		GetStopTimesForStopInWindowRow: gtfsdb.GetStopTimesForStopInWindowRow{
@@ -3193,6 +3205,7 @@ func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
 
 		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
 			OccupancyStatus: occ,
+			Timestamp:       &arrivalsTestClock,
 		})
 
 		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)

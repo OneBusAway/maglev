@@ -97,15 +97,20 @@ func TestTripJSON(t *testing.T) {
 	_, ok := m["peakOffpeak"]
 	assert.True(t, ok)
 	_, hasWheelchair := m["wheelchairAccessible"]
+	_, hasBikes := m["bikesAllowed"]
 	assert.False(t, hasWheelchair)
+	assert.False(t, hasBikes)
 
 	trip.WheelchairAccessible = Accessible
-	jsonDataWithWA, err := json.Marshal(trip)
+	trip.BikesAllowed = Allowed
+	// Test fields with omitempty
+	jsonDataWithOE, err := json.Marshal(trip)
 	assert.NoError(t, err)
-	var mWithWA map[string]any
-	err = json.Unmarshal(jsonDataWithWA, &mWithWA)
+	var mWithOE map[string]any
+	err = json.Unmarshal(jsonDataWithOE, &mWithOE)
 	assert.NoError(t, err)
-	assert.Equal(t, Accessible, mWithWA["wheelchairAccessible"])
+	assert.Equal(t, Accessible, mWithOE["wheelchairAccessible"])
+	assert.Equal(t, Allowed, mWithOE["bikesAllowed"])
 
 	var unmarshaledTrip Trip
 	err = json.Unmarshal(jsonData, &unmarshaledTrip)
