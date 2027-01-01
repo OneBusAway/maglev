@@ -939,7 +939,11 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			reqLogger.Warn("missing timezone for trip agency", "trip_id", tripID, "agency_id", agencyID)
 			continue
 		}
-		serviceDate := serviceDatesByAgency[agencyID].Resolve(tripData)
+		serviceDate, dateErr := api.entryServiceDate(ctx, tripData, serviceDatesByAgency[agencyID], request.CurrentTime, agencyLocation)
+		if dateErr != nil {
+			api.serverErrorResponse(w, r, dateErr)
+			return nil, nil
+		}
 		frequency, freqErr := api.frequencyForEntry(ctx, freqMap, tripID, serviceDate, request.CurrentTime)
 		if freqErr != nil {
 			api.serverErrorResponse(w, r, freqErr)
@@ -1002,6 +1006,17 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		result = append(result, entry)
 	}
 	return result, situations.refs
+}
+
+// entryServiceDate returns midnight of the service date trip's entry describes:
+// the run the trip's realtime data describes when realtimeRunServiceDate finds
+// one, and otherwise the schedule's run.
+func (api *RestAPI) entryServiceDate(ctx context.Context, trip gtfsdb.Trip, scheduled *serviceDateResolver, currentTime time.Time, loc *time.Location) (time.Time, error) {
+	date, ok, err := api.realtimeRunServiceDate(ctx, trip, currentTime, loc)
+	if err != nil || !ok {
+		return scheduled.Resolve(trip), err
+	}
+	return date.Midnight(loc), nil
 }
 
 type blockTripsKey struct {

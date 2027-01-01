@@ -116,6 +116,18 @@ func (api *RestAPI) runningServiceDateForTrip(ctx context.Context, trip gtfsdb.T
 	}
 }
 
+// omittedServiceDateForTrip returns the service date for a request that names
+// no serviceDate or vehicleId: the run the trip's realtime data describes when
+// realtimeRunServiceDate finds one, so a bus late past midnight or early
+// before it keeps its status, and otherwise runningServiceDateForTrip's.
+func (api *RestAPI) omittedServiceDateForTrip(ctx context.Context, trip gtfsdb.Trip, currentTime time.Time, loc *time.Location) (servicedate.Date, error) {
+	date, ok, err := api.realtimeRunServiceDate(ctx, trip, currentTime, loc)
+	if err != nil || ok {
+		return date, err
+	}
+	return api.runningServiceDateForTrip(ctx, trip, currentTime, loc)
+}
+
 func (api *RestAPI) resolveTripQueryTime(queryTime *time.Time, loc *time.Location) time.Time {
 	if queryTime != nil {
 		return *queryTime
@@ -248,7 +260,7 @@ func (api *RestAPI) tripDetailsHandler(w http.ResponseWriter, r *http.Request) {
 	case params.VehicleID != "":
 		date, err = api.vehicleServiceDate(ctx, api.positionVehicleByID(params.VehicleID, agencyID), trip.ID, currentTime, loc)
 	default:
-		date, err = api.runningServiceDateForTrip(ctx, trip, currentTime, loc)
+		date, err = api.omittedServiceDateForTrip(ctx, trip, currentTime, loc)
 	}
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
