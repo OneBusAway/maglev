@@ -41,7 +41,7 @@ func (api *RestAPI) configHandler(w http.ResponseWriter, r *http.Request) {
 
 	var serviceDateFrom, serviceDateTo string
 	if api.GtfsManager != nil && api.GtfsManager.GtfsDB != nil && api.GtfsManager.GtfsDB.Queries != nil {
-		metadata, err := api.GtfsManager.GtfsDB.Queries.GetImportMetadata(r.Context())
+		metadata, err := api.GtfsManager.ImportMetadata(r.Context())
 		if err != nil {
 			if !errors.Is(err, sql.ErrNoRows) {
 				slog.ErrorContext(r.Context(), "failed to read import metadata for config service date range", "error", err)

@@ -28,13 +28,18 @@ type DataFreshness struct {
 // error: the static fields are left empty. Any other query failure is
 // returned, so callers don't report a missing bundle when the read failed.
 func (api *RestAPI) dataFreshness(ctx context.Context) (DataFreshness, error) {
-	return api.dataFreshnessWithQueries(ctx, api.GtfsManager.GtfsDB.Queries)
+	metadata, err := api.GtfsManager.ImportMetadata(ctx)
+	return api.buildDataFreshness(metadata, err)
 }
 
 func (api *RestAPI) dataFreshnessWithQueries(ctx context.Context, queries *gtfsdb.Queries) (DataFreshness, error) {
+	metadata, err := queries.GetImportMetadata(ctx)
+	return api.buildDataFreshness(metadata, err)
+}
+
+func (api *RestAPI) buildDataFreshness(metadata gtfsdb.ImportMetadatum, err error) (DataFreshness, error) {
 	freshness := DataFreshness{RealtimeFeeds: api.GtfsManager.GetFeedUpdateTimes()}
 
-	metadata, err := queries.GetImportMetadata(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return freshness, nil
 	}

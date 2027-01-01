@@ -960,7 +960,7 @@ func (manager *Manager) IsServiceActiveOnDate(ctx context.Context, serviceID str
 // because compression middleware serves the same validator for identity
 // and compressed representations.
 func (manager *Manager) GetSystemETag(ctx context.Context) string {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := manager.ImportMetadata(ctx)
 	if err != nil || metadata.FileHash == "" {
 		return ""
 	}
@@ -970,7 +970,7 @@ func (manager *Manager) GetSystemETag(ctx context.Context) string {
 
 // FeedExpiresAt reads the feed expiry time from the database.
 func (manager *Manager) FeedExpiresAt(ctx context.Context) time.Time {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := manager.ImportMetadata(ctx)
 	if err != nil || !metadata.FeedExpiresAt.Valid {
 		return time.Time{}
 	}
@@ -1016,7 +1016,7 @@ func (manager *Manager) SetRealTimeVehiclesForTest(vehicles []gtfs.Vehicle, reta
 
 // GetStaticLastUpdated reads the timestamp when static GTFS data was last loaded from the database.
 func (manager *Manager) GetStaticLastUpdated(ctx context.Context) time.Time {
-	metadata, err := manager.GtfsDB.Queries.GetImportMetadata(ctx)
+	metadata, err := manager.ImportMetadata(ctx)
 	if errors.Is(err, sql.ErrNoRows) || err != nil || metadata.ImportTime == 0 {
 		return time.Time{}
 	}
