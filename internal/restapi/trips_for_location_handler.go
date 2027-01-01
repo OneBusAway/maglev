@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
@@ -271,6 +272,10 @@ func (api *RestAPI) scheduledTripIDsInBounds(
 	if err != nil {
 		return nil, err
 	}
+	blockVisible, err = withoutFrequencyTrips(ctx, api, blockVisible, func(tripID string) string { return tripID })
+	if err != nil {
+		return nil, err
+	}
 
 	blocklessVisible, err := api.blocklessScheduledTripIDsInBounds(ctx, stopIDs, bounds, serviceDates, currentTime, positionedTripIDs)
 	if err != nil {
@@ -280,10 +285,10 @@ func (api *RestAPI) scheduledTripIDsInBounds(
 	return append(blockVisible, blocklessVisible...), nil
 }
 
-// blocklessScheduledTripIDsInBounds places the trips that have no block_id by
-// projecting each one's own schedule onto its own shape. Per-trip containment
-// is the right question for them precisely because a blockless trip is its own
-// block, so there is no layover to miss.
+// blocklessScheduledTripIDsInBounds places the trips that have no block_id, and
+// the frequency-based trips, by projecting each one's own schedule onto its own
+// shape. Per-trip containment is the right question for them precisely because
+// each one is its own block, so there is no layover to miss.
 func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 	ctx context.Context,
 	stopIDs []string,
@@ -302,6 +307,10 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 		return nil, err
 	}
 
+	freqsByTrip, err := api.fetchFrequenciesForTrips(ctx, candidateIDs)
+	if err != nil {
+		return nil, err
+	}
 	stopTimesByTrip, err := api.stopTimesByTrip(ctx, candidateIDs)
 	if err != nil {
 		return nil, err
@@ -329,6 +338,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 		if api.blocklessTripVisibleAt(
 			ctx,
 			trip,
+			freqsByTrip[trip.ID],
 			stopTimesByTrip[trip.ID],
 			shapesByID[nulls.StringOrEmpty(trip.ShapeID)],
 			stopsByID,
@@ -348,6 +358,7 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 func (api *RestAPI) blocklessTripVisibleAt(
 	ctx context.Context,
 	trip gtfsdb.Trip,
+	freqs []gtfsdb.Frequency,
 	stopTimes []gtfsdb.StopTime,
 	shapePoints []gtfs.ShapePoint,
 	stopsByID map[string]gtfsdb.Stop,
@@ -355,9 +366,9 @@ func (api *RestAPI) blocklessTripVisibleAt(
 	currentTime time.Time,
 	bounds utils.CoordinateBounds,
 ) bool {
-	serviceDate := serviceDates.Resolve(trip)
-	sinceStartNs := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate) * int64(time.Second)
-	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) &&
+	serviceDate := serviceDates.Resolve(trip, freqs)
+	sinceStart := time.Duration(utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate)) * time.Second
+	if !tripSpanCovers(trip, freqs, sinceStart) &&
 		!api.hasVehicleForTrip(ctx, trip.ID) {
 		return false
 	}
@@ -387,7 +398,8 @@ func unionStopIDs(stopTimesByTrip map[string][]gtfsdb.StopTime) []string {
 // span overlaps the running window [sinceMidnight-runningLate,
 // sinceMidnight+runningEarly], across the resolver's service days — the same
 // grace window trips-for-route's runsOn applies, so a trip that just ended or
-// is about to start is still offered as a candidate here too.
+// is about to start is still offered as a candidate here too. A
+// frequency-based trip's span is its frequency windows: see tripSpanOverlaps.
 func (api *RestAPI) inServiceTripIDs(
 	ctx context.Context,
 	stopIDs []string,
@@ -419,6 +431,20 @@ func (api *RestAPI) inServiceTripIDs(
 		})
 		if err != nil {
 			return nil, err
+		}
+		if api.GtfsManager.HasFrequencyTrips() {
+			frequencyTripIDs, err := utils.QueryInBatchesReserving(ctx, stopIDs, reserved, func(ctx context.Context, batch []string) ([]string, error) {
+				return api.GtfsManager.GtfsDB.Queries.GetRunningFrequencyTripIDsForStops(ctx, gtfsdb.GetRunningFrequencyTripIDsForStopsParams{
+					StopIds:     batch,
+					ServiceIds:  day.serviceIDs,
+					WindowStart: windowStart,
+					WindowEnd:   windowEnd,
+				})
+			})
+			if err != nil {
+				return nil, err
+			}
+			tripIDs = append(tripIDs, frequencyTripIDs...)
 		}
 
 		for _, tripID := range tripIDs {
@@ -572,8 +598,22 @@ func (api *RestAPI) blockedTripIDsForServiceDay(
 	windowStart := day.sinceStartNs - int64(runningLate)
 	windowEnd := day.sinceStartNs + int64(runningEarly)
 
+	timetable, err := withoutFrequencyTrips(ctx, api, spans, func(span gtfsdb.GetTripSpansForBlocksRow) string { return span.ID })
+	if err != nil {
+		return nil, err
+	}
+	anchors := selectBlockAnchors(timetable, windowStart, windowEnd)
+	if len(timetable) < len(spans) {
+		// The snapshot below still counts the template times, so drop the blocks
+		// whose other trips have not started or are over.
+		started := selectBlockAnchors(timetable, day.sinceStartNs, day.sinceStartNs)
+		anchors = slices.DeleteFunc(anchors, func(anchor blockAnchor) bool {
+			return !slices.ContainsFunc(started, func(s blockAnchor) bool { return s.blockID == anchor.blockID })
+		})
+	}
+
 	var visible []string
-	for _, anchor := range selectBlockAnchors(spans, windowStart, windowEnd) {
+	for _, anchor := range anchors {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -939,7 +979,7 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			reqLogger.Warn("missing timezone for trip agency", "trip_id", tripID, "agency_id", agencyID)
 			continue
 		}
-		serviceDate := serviceDatesByAgency[agencyID].Resolve(tripData)
+		serviceDate := serviceDatesByAgency[agencyID].Resolve(tripData, freqMap[tripID])
 		frequency, freqErr := api.frequencyForEntry(ctx, freqMap, tripID, serviceDate, request.CurrentTime)
 		if freqErr != nil {
 			api.serverErrorResponse(w, r, freqErr)

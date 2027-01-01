@@ -925,6 +925,10 @@ func (api *RestAPI) activeTripsInBlocks(
 	if err != nil {
 		return nil, fmt.Errorf("fetch trips in blocks: %w", err)
 	}
+	candidates, err = withoutFrequencyTrips(ctx, api, candidates, func(trip gtfsdb.GetTripsByBlockIDsRow) string { return trip.ID })
+	if err != nil {
+		return nil, fmt.Errorf("fetch frequencies of block trips: %w", err)
+	}
 	zoneByRoute, err := api.routeZones(ctx, candidates, agencyLocations)
 	if err != nil {
 		return nil, err
@@ -1260,8 +1264,9 @@ func tripInServiceOn(trip gtfsdb.GetTripsByBlockIDsRow, day serviceDay) bool {
 		trip.MaxDepartureTime.Int64 >= day.sinceStartNs
 }
 
-// routeBlocksAndTripsInService returns the route's blocks and null-block trips
-// running within day's window.
+// routeBlocksAndTripsInService returns the route's blocks running within day's
+// window, and the trips that run on their own then: those with no block, and the
+// frequency-based ones, whose span is their frequency windows (tripSpanOverlaps).
 func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID string, day serviceDay, currentTime time.Time) ([]string, []string, error) {
 	if len(day.serviceIDs) == 0 {
 		return nil, nil, nil
@@ -1317,6 +1322,18 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 		reqLogger.Warn("trips-for-route: failed to fetch null-block trips", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
 	}
+	if api.GtfsManager.HasFrequencyTrips() {
+		frequencyTrips, err := queries.GetRunningFrequencyTripIDsForRoute(ctx, gtfsdb.GetRunningFrequencyTripIDsForRouteParams{
+			RouteID:     routeID,
+			ServiceIds:  day.serviceIDs,
+			WindowStart: windowStart,
+			WindowEnd:   windowEnd,
+		})
+		if err != nil {
+			reqLogger.Warn("trips-for-route: failed to fetch frequency trips", "route_id", routeID, "error", err)
+		}
+		nullBlockTrips = append(nullBlockTrips, frequencyTrips...)
+	}
 	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day, currentTime)
 	if err != nil {
 		reqLogger.Warn("trips-for-route: failed to check null-block trip schedules", "route_id", routeID, "error", err)
@@ -1340,28 +1357,28 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 		tripsByID[trip.ID] = trip
 	}
 
+	freqsByTrip, err := api.fetchFrequenciesForTrips(ctx, tripIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetch frequencies: %w", err)
+	}
+
 	running := make([]string, 0, len(tripIDs))
 	for _, id := range tripIDs {
 		trip, found := tripsByID[id]
 		if !found {
 			continue
 		}
-		inService := scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, day.sinceStartNs)
+		inService := tripSpanCovers(trip, freqsByTrip[id], time.Duration(day.sinceStartNs))
 		if !inService {
-			_, inService = api.liveTripInShift(ctx, id, day.midnight, currentTime)
+			// The vehicle can be on another trip of a frequency-based trip's block.
+			liveTripID, found := api.liveTripInShift(ctx, id, day.midnight, currentTime)
+			inService = found && liveTripID == id
 		}
 		if inService {
 			running = append(running, id)
 		}
 	}
 	return running, nil
-}
-
-// scheduledSpanCovers reports whether sinceStartNs is between a trip's first
-// arrival and last departure.
-func scheduledSpanCovers(minArrival, maxDeparture sql.NullInt64, sinceStartNs int64) bool {
-	return minArrival.Valid && maxDeparture.Valid &&
-		minArrival.Int64 <= sinceStartNs && sinceStartNs <= maxDeparture.Int64
 }
 
 // tripWindowOverlapsRange reports whether the trip's scheduled window

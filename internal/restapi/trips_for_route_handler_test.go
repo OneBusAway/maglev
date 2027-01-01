@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1113,21 +1114,22 @@ func TestTripsForRouteWithFrequency(t *testing.T) {
 		assert.Equal(t, entry.Frequency.EndTime.UnixMilli(), entry.Schedule.Frequency.EndTime.UnixMilli())
 	}
 
-	// Query at 08:05 UTC: active window [07:35, 08:15] surfaces only
-	// freq-normal-trip, which must keep frequency null on both entry and
-	// schedule.
+	// Query at 08:05 UTC: freq-normal-trip runs on its stop times, and both
+	// frequency trips run in their 06:00-09:00 windows. freq-normal-trip must
+	// keep frequency null on both entry and schedule.
 	url = fmt.Sprintf("/api/where/trips-for-route/%s.json?key=TEST&includeSchedule=true&time=%d",
 		combinedRouteID, time.Date(2025, 6, 12, 8, 5, 0, 0, time.UTC).UnixMilli())
 	resp, model = callAPIHandler[TripsForRouteResponse](t, api, url)
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, http.StatusOK, model.Code)
-	require.Len(t, model.Data.List, 1, "window [07:35, 08:15] should surface only freq-normal-trip")
+	require.Len(t, model.Data.List, 3)
 
-	entry := model.Data.List[0]
-	_, entryTripID, err := utils.ExtractAgencyIDAndCodeID(entry.TripId)
-	require.NoError(t, err)
-	assert.Equal(t, freqNormalTripD, entryTripID)
+	normalIndex := slices.IndexFunc(model.Data.List, func(entry models.TripsForRouteListEntry) bool {
+		return entry.TripId == utils.FormCombinedID(freqAgencyID, freqNormalTripD)
+	})
+	require.NotEqual(t, -1, normalIndex, "freq-normal-trip should be listed")
+	entry := model.Data.List[normalIndex]
 	assert.Nil(t, entry.Frequency, "non-frequency trip must not carry frequency data")
 	require.NotNil(t, entry.Schedule)
 	assert.Nil(t, entry.Schedule.Frequency, "schedule for non-frequency trip must not carry frequency data")

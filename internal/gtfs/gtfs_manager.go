@@ -67,6 +67,9 @@ type Manager struct {
 	// latestTripDeparture is the latest departure of any trip in the static
 	// feed; see LatestTripDeparture.
 	latestTripDeparture tripDepartureBound
+	// noFrequencyTrips is true when the static feed is known to have no
+	// frequency-based trips; see HasFrequencyTrips.
+	noFrequencyTrips bool
 
 	feedTrips    map[string][]gtfs.Trip
 	feedVehicles map[string][]gtfs.Vehicle

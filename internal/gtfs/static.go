@@ -134,7 +134,8 @@ func (manager *Manager) publishStoredSchedule(ctx context.Context, logger *slog.
 	if err != nil {
 		return fmt.Errorf("reading the stored latest trip departure: %w", err)
 	}
-	manager.publishStaticSnapshot(false, regionBounds, firstAgencyID, latestTripDeparture)
+	manager.publishStaticSnapshot(false, regionBounds, firstAgencyID, latestTripDeparture,
+		manager.readNoFrequencyTrips(ctx, logger))
 	return nil
 }
 
@@ -163,17 +164,18 @@ func (manager *Manager) hasStoredFeed(ctx context.Context, logger *slog.Logger) 
 	return ok
 }
 
-// publishStaticSnapshot swaps in the region bounds, first agency and latest
-// trip departure of a reload.
+// publishStaticSnapshot swaps in the region bounds, first agency, latest trip
+// departure and frequency flag of a reload.
 // The static lock covers only the swap and the cache replacement, so readers are
 // not held up by the logging that follows the reload.
-func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture tripDepartureBound) {
+func (manager *Manager) publishStaticSnapshot(changed bool, regionBounds map[string]*RegionBounds, firstAgencyID string, latestTripDeparture tripDepartureBound, noFrequencyTrips bool) {
 	manager.staticMutex.Lock()
 	defer manager.staticMutex.Unlock()
 
 	manager.regionBounds = regionBounds
 	manager.firstAgencyID = firstAgencyID
 	manager.latestTripDeparture = latestTripDeparture
+	manager.noFrequencyTrips = noFrequencyTrips
 
 	// Replace direction and trip-distance caches together for the new feed.
 	// In-flight calculations retain the retired cache generation.
@@ -221,6 +223,26 @@ func (manager *Manager) readLatestTripDeparture(ctx context.Context, logger *slo
 		return tripDepartureBound{}
 	}
 	return tripDepartureBound{latest: time.Duration(latest), known: true}
+}
+
+// HasFrequencyTrips reports whether the loaded static feed can have
+// frequency-based trips, so requests can skip the frequency queries on the many
+// feeds that have none. It is true while that is unknown.
+func (manager *Manager) HasFrequencyTrips() bool {
+	manager.staticMutex.RLock()
+	defer manager.staticMutex.RUnlock()
+	return !manager.noFrequencyTrips
+}
+
+// readNoFrequencyTrips reports whether the stored feed is known to have no
+// frequency-based trips. A failed query gives false, which only costs queries.
+func (manager *Manager) readNoFrequencyTrips(ctx context.Context, logger *slog.Logger) bool {
+	hasFrequencies, err := manager.GtfsDB.Queries.HasFrequencies(ctx)
+	if err != nil {
+		logging.LogError(logger, "failed to check for frequency-based trips; requests will query for them", err)
+		return false
+	}
+	return !hasFrequencies
 }
 
 // readLatestTripDepartureRequired reads the latest trip departure for the startup
@@ -297,7 +319,8 @@ func (manager *Manager) publishStoredFeed(ctx context.Context, logger *slog.Logg
 		logging.LogError(logger, "failed to read first static agency ID; keeping the previous value", agencyErr)
 		newFirstAgencyID = manager.FirstStaticAgencyID()
 	}
-	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID, manager.readLatestTripDeparture(ctx, logger))
+	manager.publishStaticSnapshot(changed, newRegionBounds, newFirstAgencyID,
+		manager.readLatestTripDeparture(ctx, logger), manager.readNoFrequencyTrips(ctx, logger))
 }
 
 // startFromStoredFeed publishes the feed a previous run imported, after every

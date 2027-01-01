@@ -746,12 +746,16 @@ func frequencyNearWindow(freqs []gtfsdb.Frequency, q int64, before, after time.D
 
 // fetchFrequenciesForTrips batch-fetches frequency rows for tripIDs, batching
 // under SQLite's bind-variable limit. Seeds the map only after the query
-// succeeds; errors propagate.
+// succeeds; errors propagate. A feed with no frequencies runs no query.
 func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []string) (map[string][]gtfsdb.Frequency, error) {
 	freqMap := make(map[string][]gtfsdb.Frequency, len(tripIDs))
-	allFreqs, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrips)
-	if err != nil {
-		return nil, err
+	var allFreqs []gtfsdb.Frequency
+	if api.GtfsManager.HasFrequencyTrips() {
+		var err error
+		allFreqs, err = utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetFrequenciesForTrips)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, tripID := range tripIDs {
 		freqMap[tripID] = nil
@@ -760,6 +764,21 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 		freqMap[f.TripID] = append(freqMap[f.TripID], f)
 	}
 	return freqMap, nil
+}
+
+// withoutFrequencyTrips drops the frequency-based trips from a block's trips. Their
+// stop times are a template, so the block's timeline does not say when they run: the
+// list endpoints find them by their frequency windows instead.
+func withoutFrequencyTrips[T any](ctx context.Context, api *RestAPI, trips []T, tripID func(T) string) ([]T, error) {
+	tripIDs := make([]string, len(trips))
+	for i, trip := range trips {
+		tripIDs[i] = tripID(trip)
+	}
+	freqsByTrip, err := api.fetchFrequenciesForTrips(ctx, tripIDs)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(trips, func(trip T) bool { return len(freqsByTrip[tripID(trip)]) > 0 }), nil
 }
 
 // BuildTripSchedule returns the trip's schedule (stop times, block
@@ -1910,16 +1929,17 @@ func (api *RestAPI) activeServiceIDsForServiceDate(ctx context.Context, day serv
 }
 
 // Resolve returns midnight of the service date trip belongs to, the newest one
-// when several of its instances are running.
-func (r *serviceDateResolver) Resolve(trip gtfsdb.Trip) time.Time {
-	if r.runsOn(r.queryDayServices, trip, r.sinceStartNs) {
+// when several of its instances are running. freqs are the trip's frequency
+// rows, empty for a trip that follows its stop times.
+func (r *serviceDateResolver) Resolve(trip gtfsdb.Trip, freqs []gtfsdb.Frequency) time.Time {
+	if r.runsOn(r.queryDayServices, trip, freqs, r.sinceStartNs) {
 		return r.queryDayMidnight
 	}
-	if r.runsOn(r.previousDayServices, trip, r.previousSinceStartNs) {
+	if r.runsOn(r.previousDayServices, trip, freqs, r.previousSinceStartNs) {
 		return r.previousDayMidnight
 	}
 	for _, day := range r.earlierDays {
-		if r.runsOn(day.services, trip, day.sinceStartNs) {
+		if r.runsOn(day.services, trip, freqs, day.sinceStartNs) {
 			return day.midnight
 		}
 	}
@@ -1936,16 +1956,12 @@ func (r *serviceDateResolver) Resolve(trip gtfsdb.Trip) time.Time {
 // a day out. The window matches trips-for-route's own selection window; other
 // callers may select trips by a different window and still need this overlap
 // check to resolve their service date correctly.
-func (r *serviceDateResolver) runsOn(services map[string]struct{}, trip gtfsdb.Trip, sinceStartNs int64) bool {
+func (r *serviceDateResolver) runsOn(services map[string]struct{}, trip gtfsdb.Trip, freqs []gtfsdb.Frequency, sinceStartNs int64) bool {
 	if _, active := services[trip.ServiceID]; !active {
 		return false
 	}
-	if !trip.MinArrivalTime.Valid || !trip.MaxDepartureTime.Valid {
-		return false
-	}
-	startsBeforeWindowEnds := trip.MinArrivalTime.Int64 <= sinceStartNs+int64(runningEarly)
-	endsAfterWindowStarts := trip.MaxDepartureTime.Int64 >= sinceStartNs-int64(runningLate)
-	return startsBeforeWindowEnds && endsAfterWindowStarts
+	sinceStart := time.Duration(sinceStartNs)
+	return tripSpanOverlaps(trip, freqs, sinceStart-runningLate, sinceStart+runningEarly)
 }
 
 // serviceDay pairs the services active on one day with the offset from that

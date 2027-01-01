@@ -303,6 +303,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getRoutesInBlockTripIndicesStmt, err = db.PrepareContext(ctx, getRoutesInBlockTripIndices); err != nil {
 		return nil, fmt.Errorf("error preparing query GetRoutesInBlockTripIndices: %w", err)
 	}
+	if q.getRunningFrequencyTripIDsForRouteStmt, err = db.PrepareContext(ctx, getRunningFrequencyTripIDsForRoute); err != nil {
+		return nil, fmt.Errorf("error preparing query GetRunningFrequencyTripIDsForRoute: %w", err)
+	}
+	if q.getRunningFrequencyTripIDsForStopsStmt, err = db.PrepareContext(ctx, getRunningFrequencyTripIDsForStops); err != nil {
+		return nil, fmt.Errorf("error preparing query GetRunningFrequencyTripIDsForStops: %w", err)
+	}
 	if q.getScheduleForStopStmt, err = db.PrepareContext(ctx, getScheduleForStop); err != nil {
 		return nil, fmt.Errorf("error preparing query GetScheduleForStop: %w", err)
 	}
@@ -410,6 +416,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getTripsForRouteInActiveServiceIDsStmt, err = db.PrepareContext(ctx, getTripsForRouteInActiveServiceIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTripsForRouteInActiveServiceIDs: %w", err)
+	}
+	if q.hasFrequenciesStmt, err = db.PrepareContext(ctx, hasFrequencies); err != nil {
+		return nil, fmt.Errorf("error preparing query HasFrequencies: %w", err)
 	}
 	if q.listAgenciesStmt, err = db.PrepareContext(ctx, listAgencies); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAgencies: %w", err)
@@ -917,6 +926,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getRoutesInBlockTripIndicesStmt: %w", cerr)
 		}
 	}
+	if q.getRunningFrequencyTripIDsForRouteStmt != nil {
+		if cerr := q.getRunningFrequencyTripIDsForRouteStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getRunningFrequencyTripIDsForRouteStmt: %w", cerr)
+		}
+	}
+	if q.getRunningFrequencyTripIDsForStopsStmt != nil {
+		if cerr := q.getRunningFrequencyTripIDsForStopsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getRunningFrequencyTripIDsForStopsStmt: %w", cerr)
+		}
+	}
 	if q.getScheduleForStopStmt != nil {
 		if cerr := q.getScheduleForStopStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getScheduleForStopStmt: %w", cerr)
@@ -1095,6 +1114,11 @@ func (q *Queries) Close() error {
 	if q.getTripsForRouteInActiveServiceIDsStmt != nil {
 		if cerr := q.getTripsForRouteInActiveServiceIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getTripsForRouteInActiveServiceIDsStmt: %w", cerr)
+		}
+	}
+	if q.hasFrequenciesStmt != nil {
+		if cerr := q.hasFrequenciesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing hasFrequenciesStmt: %w", cerr)
 		}
 	}
 	if q.listAgenciesStmt != nil {
@@ -1289,6 +1313,8 @@ type Queries struct {
 	getRoutesForStopStmt                      *sql.Stmt
 	getRoutesForStopsStmt                     *sql.Stmt
 	getRoutesInBlockTripIndicesStmt           *sql.Stmt
+	getRunningFrequencyTripIDsForRouteStmt    *sql.Stmt
+	getRunningFrequencyTripIDsForStopsStmt    *sql.Stmt
 	getScheduleForStopStmt                    *sql.Stmt
 	getScheduleForStopOnDateStmt              *sql.Stmt
 	getShapeByIDStmt                          *sql.Stmt
@@ -1325,6 +1351,7 @@ type Queries struct {
 	getTripsByIDsStmt                         *sql.Stmt
 	getTripsByServiceIDStmt                   *sql.Stmt
 	getTripsForRouteInActiveServiceIDsStmt    *sql.Stmt
+	hasFrequenciesStmt                        *sql.Stmt
 	listAgenciesStmt                          *sql.Stmt
 	listAgencyIdsStmt                         *sql.Stmt
 	listFeedInfoStmt                          *sql.Stmt
@@ -1436,6 +1463,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getRoutesForStopStmt:                      q.getRoutesForStopStmt,
 		getRoutesForStopsStmt:                     q.getRoutesForStopsStmt,
 		getRoutesInBlockTripIndicesStmt:           q.getRoutesInBlockTripIndicesStmt,
+		getRunningFrequencyTripIDsForRouteStmt:    q.getRunningFrequencyTripIDsForRouteStmt,
+		getRunningFrequencyTripIDsForStopsStmt:    q.getRunningFrequencyTripIDsForStopsStmt,
 		getScheduleForStopStmt:                    q.getScheduleForStopStmt,
 		getScheduleForStopOnDateStmt:              q.getScheduleForStopOnDateStmt,
 		getShapeByIDStmt:                          q.getShapeByIDStmt,
@@ -1472,6 +1501,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getTripsByIDsStmt:                         q.getTripsByIDsStmt,
 		getTripsByServiceIDStmt:                   q.getTripsByServiceIDStmt,
 		getTripsForRouteInActiveServiceIDsStmt:    q.getTripsForRouteInActiveServiceIDsStmt,
+		hasFrequenciesStmt:                        q.hasFrequenciesStmt,
 		listAgenciesStmt:                          q.listAgenciesStmt,
 		listAgencyIdsStmt:                         q.listAgencyIdsStmt,
 		listFeedInfoStmt:                          q.listFeedInfoStmt,
