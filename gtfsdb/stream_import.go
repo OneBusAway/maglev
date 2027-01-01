@@ -249,19 +249,34 @@ func (r *feedRows) stopTimes() iter.Seq[CreateStopTimeParams] {
 
 // shapes yields the points of every shape, one shape at a time. A point the shapes table cannot
 // store is skipped and counted, so a feed whose shape columns are broken shows up in the logs
-// instead of importing with every shape empty.
+// instead of importing with every shape empty. Consecutive points at the same coordinates are
+// dropped, matching Java's ShapePointHelper.deduplicateShapePoints.
 func (r *feedRows) shapes() iter.Seq[CreateShapeParams] {
 	return func(yield func(CreateShapeParams) bool) {
 		skipped := 0
 		err := r.stream.EachShape(func(shape gtfs.Shape) error {
+			var pending CreateShapeParams
+			hasPending := false
 			for idx, point := range shape.Points {
 				if !coordinatesStorable(point.Latitude, point.Longitude) {
 					skipped++
 					continue
 				}
-				if !yield(shapePointParams(shape.ID, idx, point)) {
+				row := shapePointParams(shape.ID, idx, point)
+				if hasPending && row.Lat == pending.Lat && row.Lon == pending.Lon {
+					if !pending.ShapeDistTraveled.Valid && row.ShapeDistTraveled.Valid {
+						pending.ShapeDistTraveled = row.ShapeDistTraveled
+					}
+					continue
+				}
+				if hasPending && !yield(pending) {
 					return errStopped
 				}
+				pending = row
+				hasPending = true
+			}
+			if hasPending && !yield(pending) {
+				return errStopped
 			}
 			return nil
 		})

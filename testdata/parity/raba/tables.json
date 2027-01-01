@@ -48,8 +48,8 @@
     "sha256": "d2e177090c1fec89df4d408d3e9be15743d9029bcebb178e70600bce1fb883e7"
   },
   "shapes": {
-    "rows": 10597,
-    "sha256": "4e7c52c6b52220ef66835d64cf0e2234fc88fdfa87fb695576aa7199801d6c29"
+    "rows": 10475,
+    "sha256": "73225ccb7d5644e26d73c61bcd1bd93816339f4e884e19c4257752c20749a5b7"
   },
   "stop_agencies": {
     "rows": 354,
@@ -65,7 +65,7 @@
   },
   "stops": {
     "rows": 375,
-    "sha256": "b0e7b27a2d3a7705abecf19b571129d3c6012f7ab4afb643b2989e81208d33dc"
+    "sha256": "55fcf721dc4d7361007ebcd5f06952524eb31ed66df0b507e236b9c2bad903b6"
   },
   "translations": {
     "rows": 0,

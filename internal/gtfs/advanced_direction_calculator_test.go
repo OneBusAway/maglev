@@ -1,10 +1,14 @@
 package gtfs
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -12,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 )
@@ -571,6 +576,50 @@ func newCachedCalc(t *testing.T, shapes map[string][]gtfsdb.GetShapePointsWithDi
 	return calc
 }
 
+func newImportedShapeCalc(t *testing.T, shapeID string, points []gtfsdb.GetShapePointsWithDistanceRow) *AdvancedDirectionCalculator {
+	t.Helper()
+	var shapes strings.Builder
+	shapes.WriteString("shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence,shape_dist_traveled\n")
+	for _, p := range points {
+		dist := ""
+		if p.ShapeDistTraveled.Valid {
+			dist = fmt.Sprintf("%g", p.ShapeDistTraveled.Float64)
+		}
+		fmt.Fprintf(&shapes, "%s,%g,%g,%d,%s\n", shapeID, p.Lat, p.Lon, p.ShapePtSequence, dist)
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	files := map[string]string{
+		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\nA,Agency,https://example.com,UTC\n",
+		"calendar.txt":   "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nSVC,1,1,1,1,1,1,1,20200101,20301231\n",
+		"routes.txt":     "route_id,agency_id,route_type\nR,A,3\n",
+		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nS1,One,0,0\nS2,Two,0.01,0.01\n",
+		"trips.txt":      fmt.Sprintf("route_id,service_id,trip_id,shape_id\nR,SVC,T1,%s\n", shapeID),
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n",
+		"shapes.txt":     shapes.String(),
+	}
+	for name, content := range files {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+
+	ctx := context.Background()
+	client, err := gtfsdb.NewClient(gtfsdb.Config{DBPath: ":memory:", Env: appconf.Test})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	parsed, err := gtfsdb.ParseGtfsData(buf.Bytes(), "direction-dedup-test")
+	require.NoError(t, err)
+	_, err = client.StoreGtfsData(ctx, parsed)
+	require.NoError(t, err)
+
+	return NewAdvancedDirectionCalculator(client.Queries)
+}
+
 // TestCalculateOrientationAtStop_SingleSegmentNotChord is the core regression test
 // for the parity fix. An L-shaped shape runs due East and then turns due North.
 // The stop sits on the final Eastward segment, right by the corner vertex.
@@ -749,7 +798,7 @@ func TestCalculateOrientationAtStop_DuplicateShapePoint(t *testing.T) {
 		withDist(47.621288, -122.347603, 182, 13995.4),
 		withDist(47.621124, -122.347603, 183, 14054.9),
 	}
-	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+	calc := newImportedShapeCalc(t, shapeID, shape)
 
 	// Stop 1_4070: shape_dist_traveled 13995.4, exactly on point 182.
 	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 13995.4, 47.6212880, -122.3476030)
@@ -760,11 +809,6 @@ func TestCalculateOrientationAtStop_DuplicateShapePoint(t *testing.T) {
 	orientation, err = calc.calculateOrientationAtStop(ctx, shapeID, -1.0, 47.621288, -122.347603)
 	require.NoError(t, err)
 	assert.Equal(t, "S", calc.getAngleAsDirection(orientation))
-
-	// The cached shape is shared, so it must not be changed.
-	cached, ok := calc.recentShapes.peek(shapeID)
-	require.True(t, ok)
-	assert.Len(t, cached, 4)
 }
 
 // TestCalculateOrientationAtStop_ShapeEndsOnRepeatedPoint covers King County
@@ -787,7 +831,7 @@ func TestCalculateOrientationAtStop_ShapeEndsOnRepeatedPoint(t *testing.T) {
 		withDist(47.654095, -122.411751, 362, 52118.1),
 		withDist(47.654095, -122.411751, 363, 52120.0),
 	}
-	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+	calc := newImportedShapeCalc(t, shapeID, shape)
 
 	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 52120.0, 47.654095, -122.411751)
 	require.NoError(t, err)
@@ -913,7 +957,7 @@ func TestCalculateOrientationAtStop_RepeatedPointKeepsShapeDistances(t *testing.
 		withDist(u, 0, 5, 300),
 		withDist(0, 0, 6, 400),
 	}
-	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{shapeID: shape})
+	calc := newImportedShapeCalc(t, shapeID, shape)
 
 	orientation, err := calc.calculateOrientationAtStop(ctx, shapeID, 400, 0, 0)
 	require.NoError(t, err)
@@ -1050,8 +1094,8 @@ func TestCalculateOrientationAtStop_AllPointsTheSame(t *testing.T) {
 	ctx := context.Background()
 	const shapeID = "one-place"
 
-	calc := newCachedCalc(t, map[string][]gtfsdb.GetShapePointsWithDistanceRow{
-		shapeID: {shapeRow(1, 1, 0), shapeRow(1, 1, 1), shapeRow(1, 1, 2)},
+	calc := newImportedShapeCalc(t, shapeID, []gtfsdb.GetShapePointsWithDistanceRow{
+		shapeRow(1, 1, 0), shapeRow(1, 1, 1), shapeRow(1, 1, 2),
 	})
 
 	_, err := calc.calculateOrientationAtStop(ctx, shapeID, -1.0, 1, 1)

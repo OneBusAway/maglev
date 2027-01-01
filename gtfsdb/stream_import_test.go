@@ -650,3 +650,33 @@ func TestAgencyIDUpgradeReimportsAnUnchangedFeed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, agencyID, route.AgencyID)
 }
+
+func TestStreamImportDeduplicatesConsecutiveShapePoints(t *testing.T) {
+	feed := smallFeed(t, map[string]string{
+		"agency.txt":     "agency_id,agency_name,agency_url,agency_timezone\na,Agency,https://example.com,UTC\n",
+		"routes.txt":     "route_id,agency_id,route_type\nr,a,3\n",
+		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nst1,One,47.6,-122.3\nst2,Two,47.7,-122.4\n",
+		"trips.txt":      "route_id,service_id,trip_id,shape_id\nr,s,t1,sh1\nr,s,t2,sh2\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,08:00:00,08:00:00,st1,1\nt1,08:10:00,08:10:00,st2,2\nt2,09:00:00,09:00:00,st1,1\nt2,09:10:00,09:10:00,st2,2\n",
+		"shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence,shape_dist_traveled\n" +
+			// sh1: seq 1 has no distance; dropped duplicate seq 2 backfills 100.
+			// seq 3 is invalid, seq 4 is another duplicate, seq 5-6 move and loop back.
+			"sh1,47.6,-122.3,1,\n" +
+			"sh1,47.6,-122.3,2,100\n" +
+			"sh1,NaN,-122.3,3,150\n" +
+			"sh1,47.6,-122.3,4,175\n" +
+			"sh1,47.7,-122.4,5,200\n" +
+			"sh1,47.6,-122.3,6,300\n" +
+			// sh2: starts where sh1 ended; must not be dropped.
+			"sh2,47.6,-122.3,1,0\n" +
+			"sh2,47.6,-122.3,2,10\n" +
+			"sh2,47.8,-122.5,3,50\n",
+	})
+
+	client := importStreamedFeed(t, feed)
+
+	assert.Equal(t, []string{"47.6,-122.3,100", "47.7,-122.4,200", "47.6,-122.3,300"}, queryStrings(t, client,
+		`SELECT lat || ',' || lon || ',' || CAST(shape_dist_traveled AS INTEGER) FROM shapes WHERE shape_id = 'sh1' ORDER BY shape_pt_sequence`))
+	assert.Equal(t, []string{"47.6,-122.3,0", "47.8,-122.5,50"}, queryStrings(t, client,
+		`SELECT lat || ',' || lon || ',' || CAST(shape_dist_traveled AS INTEGER) FROM shapes WHERE shape_id = 'sh2' ORDER BY shape_pt_sequence`))
+}
