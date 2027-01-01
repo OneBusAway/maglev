@@ -176,7 +176,8 @@ func createDB(config Config) (*sql.DB, error) {
 // next startup re-imports the feed and fills the table.
 // Version 8 adds the derived trip geometry tables, which the same re-import
 // fills.
-const schemaVersion = 8
+// Version 9 reimports cached feeds to fill empty trip headsigns.
+const schemaVersion = 9
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
