@@ -181,7 +181,7 @@ func (api *RestAPI) arrivalsForStop(ctx context.Context, in stopArrivalsInput, a
 func (api *RestAPI) buildStopArrivals(ctx context.Context, rows []arrivalInput, trip gtfsdb.Trip, acc *arrivalsAccumulator) []models.ArrivalAndDeparture {
 	arrivals := make([]models.ArrivalAndDeparture, 0, len(rows))
 	for _, row := range rows {
-		arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+		arrival, vehicle := api.buildScheduledArrival(ctx, &row, acc)
 		if arrival == nil {
 			break
 		}
@@ -975,7 +975,7 @@ func (api *RestAPI) buildArrivalsFromRows(ctx context.Context, allActive []batch
 			freqAfter:        in.FrequencyAfter,
 		}
 		for _, row := range row.perFrequency(frequencies) {
-			arrival, vehicle := api.buildScheduledArrival(ctx, row, acc)
+			arrival, vehicle := api.buildScheduledArrival(ctx, &row, acc)
 			if arrival == nil {
 				break
 			}
@@ -1131,27 +1131,36 @@ func (api *RestAPI) arrivalRowsInWindow(ctx context.Context, ast activeStopTime,
 
 // frequencyTripInWindow returns the intervals of a frequency trip to list. A
 // prediction decides when the row will keep one, and describes one run of the
-// trip, so it gives one interval. Otherwise each interval's projected scheduled
-// time decides.
+// trip, so it gives one interval. A run delayed by a trip-level delay keeps its
+// projected scheduled time, which can list it as well. Otherwise each
+// interval's projected scheduled time decides.
 func (api *RestAPI) frequencyTripInWindow(ctx context.Context, ast activeStopTime, location *time.Location, queryTime time.Time, before, after time.Duration, freqs []gtfsdb.Frequency) []gtfsdb.Frequency {
 	inRange := func(t time.Time) bool {
 		return !t.IsZero() && !t.Before(queryTime.Add(-before)) && !t.After(queryTime.Add(after))
 	}
 	serviceStart := ast.ServiceDate.Start(location)
-	arrival := serviceStart.Add(time.Duration(ast.ArrivalTime))
-	departure := serviceStart.Add(time.Duration(ast.DepartureTime))
 	serviceMidnight := ast.ServiceDate.Midnight(location)
-	predictedArrival, predictedDeparture, predicted, skipped := api.getPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
-		scheduledTimes{arrival: arrival, departure: departure}, predictionClock{queryTime: queryTime, serviceDate: serviceMidnight})
+	st := ast.frequencyStop()
+	current := currentFrequency(st, freqs, serviceStart, queryTime, before, after)
+	scheduled := scheduledTimes{
+		arrival:      serviceStart.Add(time.Duration(ast.ArrivalTime)),
+		departure:    serviceStart.Add(time.Duration(ast.DepartureTime)),
+		frequencyRun: frequencyRun(st, current, serviceStart, queryTime, before),
+	}
+	predictedArrival, predictedDeparture, predicted, skipped, delayedRun := api.getRunPredictedTimes(ctx, ast.TripID, ast.StopID, int64(ast.StopSequence),
+		scheduled, predictionClock{queryTime: queryTime, serviceDate: serviceMidnight})
 	if skipped {
 		return nil
 	}
-	st := ast.frequencyStop()
 	if predicted && !api.recordDiscardedForWindow(ctx, ast.TripID, serviceMidnight, queryTime) {
-		if !inRange(predictedArrival) && !inRange(predictedDeparture) {
+		listed := inRange(predictedArrival) || inRange(predictedDeparture)
+		if delayedRun {
+			listed = listed || inRange(scheduled.frequencyRun.arrival) || inRange(scheduled.frequencyRun.departure)
+		}
+		if !listed {
 			return nil
 		}
-		return []gtfsdb.Frequency{*currentFrequency(st, freqs, serviceStart, queryTime, before, after)}
+		return []gtfsdb.Frequency{*current}
 	}
 	return frequenciesInWindow(st, freqs, serviceStart, queryTime, before, after)
 }
@@ -1394,6 +1403,9 @@ type arrivalInput struct {
 	frequency *gtfsdb.Frequency
 	// extraInterval marks the second and later rows of one stop visit.
 	extraInterval bool
+	// delayedRun marks a row predicted from a trip-level delay on its projected
+	// run. Its scheduled time stays the projection.
+	delayedRun bool
 }
 
 // perFrequency returns one row per interval, or in itself for an ordinary
@@ -1436,7 +1448,7 @@ func repeatsPrediction(arrival *models.ArrivalAndDeparture, in arrivalInput) boo
 //
 // A canceled trip's arrival is nil: Java hides it by default (hideCanceledTrips,
 // ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
-func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
+func (api *RestAPI) buildScheduledArrival(ctx context.Context, in *arrivalInput, acc *arrivalsAccumulator) (*models.ArrivalAndDeparture, *gtfs.Vehicle) {
 	st := in.stopTime
 	route := in.route
 	serviceStart := in.serviceDate.Start(in.location)
@@ -1466,14 +1478,19 @@ func (api *RestAPI) buildScheduledArrival(ctx context.Context, in arrivalInput, 
 	// matching a prediction needs the unmodified value. The response's
 	// stopSequence field is a position within the trip instead — see
 	// tripStopIndex.stopPosition.
-	predictedArrivalTime, predictedDepartureTime, predicted, skipped := api.getPredictedTimes(
+	predictedArrivalTime, predictedDepartureTime, predicted, skipped, delayedRun := api.getRunPredictedTimes(
 		ctx,
 		st.TripID,
 		in.stopCode,
 		int64(st.StopSequence),
-		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
+		scheduledTimes{
+			arrival:      scheduledArrivalTime,
+			departure:    scheduledDepartureTime,
+			frequencyRun: frequencyRun(in.frequencyStop, in.frequency, serviceStart, in.queryTime, in.freqBefore),
+		},
 		predictionClock{queryTime: in.queryTime, serviceDate: in.serviceDate.Midnight(in.location)},
 	)
+	in.delayedRun = delayedRun
 
 	if skipped {
 		return nil, nil
@@ -1583,22 +1600,24 @@ func clearPrediction(arrival *models.ArrivalAndDeparture) {
 }
 
 // applyRowFrequency applies the row's frequency to arrival. Call it once the
-// prediction is final: a kept prediction replaces the scheduled time.
+// prediction is final: a kept prediction replaces the scheduled time, unless
+// it is a delay on the projected run.
 func applyRowFrequency(arrival *models.ArrivalAndDeparture, in arrivalInput) {
-	applyFrequency(arrival, in.frequencyStop, in.frequency, in.serviceDate.Start(in.location), in.queryTime, in.freqBefore)
+	applyFrequency(arrival, in.frequencyStop, in.frequency, in.serviceDate.Start(in.location), in.queryTime, in.freqBefore, in.delayedRun)
 }
 
-// applyFrequency attaches freq to arrival, if the trip has one, and, when
-// no live prediction is present, projects the scheduled arrival/departure times
-// across the active headway interval to match Java OneBusAway.
-func applyFrequency(arrival *models.ArrivalAndDeparture, st frequencyStop, freq *gtfsdb.Frequency, serviceStart, queryTime time.Time, before time.Duration) {
+// applyFrequency attaches freq to arrival, if the trip has one, and projects
+// the scheduled arrival/departure times across the active headway interval to
+// match Java OneBusAway. A live prediction replaces them, except for a
+// delayedRun, whose prediction is that projection plus the trip's delay.
+func applyFrequency(arrival *models.ArrivalAndDeparture, st frequencyStop, freq *gtfsdb.Frequency, serviceStart, queryTime time.Time, before time.Duration, delayedRun bool) {
 	if freq == nil {
 		return
 	}
 	converted := models.NewFrequencyFromServiceStart(*freq, serviceStart)
 	arrival.Frequency = &converted
 
-	if arrival.Predicted {
+	if arrival.Predicted && !delayedRun {
 		if arrival.PredictedArrivalTime.UnixMilli() > 0 {
 			arrival.ScheduledArrivalTime = arrival.PredictedArrivalTime
 		}
@@ -1617,6 +1636,16 @@ func applyFrequency(arrival *models.ArrivalAndDeparture, st frequencyStop, freq 
 // from, in nanoseconds from the start of the service day.
 type frequencyStop struct {
 	arrival, departure, firstDeparture int64
+}
+
+// frequencyRun returns the projected scheduled times of freq at the stop, or
+// nil for an ordinary trip.
+func frequencyRun(st frequencyStop, freq *gtfsdb.Frequency, serviceStart, queryTime time.Time, before time.Duration) *scheduledTimes {
+	if freq == nil {
+		return nil
+	}
+	arrival, departure := frequencyScheduledTimes(st, freq, serviceStart, queryTime, before)
+	return &scheduledTimes{arrival: arrival, departure: departure}
 }
 
 // frequencyStopOffset returns how long after leaving its first stop the trip

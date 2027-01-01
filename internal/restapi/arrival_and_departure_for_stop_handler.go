@@ -325,22 +325,6 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		return
 	}
 
-	predictedArrival, predictedDeparture, isPredicted, skipped := api.getPredictedTimes(
-		ctx, tripID, stopCode, matchedStopTime.StopSequence,
-		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
-		predictionClock{queryTime: currentTime, serviceDate: serviceMidnight})
-	if skipped {
-		api.sendNotFound(w, r)
-		return
-	}
-
-	if vehicle != nil && vehicle.Trip != nil {
-		// Matches tripStatus.vehicleId (set by BuildTripStatus below), and clients
-		// round-trip it into /trip-for-vehicle/{id} and /trip-details/{id}?vehicleId=...
-		vehicleID = api.combinedVehicleID(ctx, vehicle, route.AgencyID, tripID)
-		predicted = true
-	}
-
 	// Fetch the trip's frequency rows once and share them with BuildTripStatus.
 	freqRows, freqErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetFrequenciesForTrip(ctx, tripID)
 	if freqErr != nil {
@@ -358,6 +342,26 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		freqMap[tripID] = []gtfsdb.Frequency{*frequency}
 	}
 
+	predictedArrival, predictedDeparture, isPredicted, skipped, onFrequencyRun := api.getRunPredictedTimes(
+		ctx, tripID, stopCode, matchedStopTime.StopSequence,
+		scheduledTimes{
+			arrival:      scheduledArrivalTime,
+			departure:    scheduledDepartureTime,
+			frequencyRun: frequencyRun(frequencyRow, frequency, serviceStart, currentTime, defaultFrequencyBefore),
+		},
+		predictionClock{queryTime: currentTime, serviceDate: serviceMidnight})
+	if skipped {
+		api.sendNotFound(w, r)
+		return
+	}
+
+	if vehicle != nil && vehicle.Trip != nil {
+		// Matches tripStatus.vehicleId (set by BuildTripStatus below), and clients
+		// round-trip it into /trip-for-vehicle/{id} and /trip-details/{id}?vehicleId=...
+		vehicleID = api.combinedVehicleID(ctx, vehicle, route.AgencyID, tripID)
+		predicted = true
+	}
+
 	// Use serviceMidnight (not the raw user-supplied serviceDate, which may
 	// carry a wall-clock time portion) for all schedule math — matches Java's
 	// BlockInstance contract ("midnight time relative to stop times"; see
@@ -369,6 +373,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	}
 
 	var predictedArrivalTime, predictedDepartureTime time.Time
+	delayedRun := false
 	if status != nil {
 		startTripStatusAtServiceStart(status, freqMap, tripID, serviceStart, currentTime)
 		tripStatus = status
@@ -378,6 +383,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 			predictedArrivalTime = predictedArrival
 			predictedDepartureTime = predictedDeparture
 			predicted = true
+			delayedRun = onFrequencyRun
 		} else {
 			predictedArrivalTime, predictedDepartureTime, predicted = api.predictedTimesFromScheduleDeviation(ctx, scheduleDeviationFallback{
 				status:             status,
@@ -452,7 +458,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	applyVehicleRecordUpdateTime(arrival, status, statusExtras)
 
 	// The arrival and its trip status report the same frequency.
-	applyFrequency(arrival, frequencyRow, frequency, serviceStart, currentTime, defaultFrequencyBefore)
+	applyFrequency(arrival, frequencyRow, frequency, serviceStart, currentTime, defaultFrequencyBefore, delayedRun)
 
 	references := models.NewEmptyReferences()
 
@@ -790,6 +796,9 @@ func (api *RestAPI) delayFromPredictedTime(ctx context.Context, tripID string, e
 type scheduledTimes struct {
 	arrival   time.Time
 	departure time.Time
+	// frequencyRun is the projected run of a frequency trip at the stop. A
+	// trip-level delay is measured from it, not from the template times.
+	frequencyRun *scheduledTimes
 }
 
 // getPredictedTimes computes predicted arrival/departure times from GTFS-RT TripUpdate data.
@@ -809,15 +818,29 @@ func (api *RestAPI) getPredictedTimes(
 	scheduled scheduledTimes,
 	clock predictionClock,
 ) (predictedArrivalTime, predictedDepartureTime time.Time, predicted, skipped bool) {
+	predictedArrivalTime, predictedDepartureTime, predicted, skipped, _ = api.getRunPredictedTimes(ctx, tripID, stopCode, targetStopSequence, scheduled, clock)
+	return predictedArrivalTime, predictedDepartureTime, predicted, skipped
+}
+
+// getRunPredictedTimes is getPredictedTimes for a stop that may belong to a
+// frequency trip. onFrequencyRun reports that the prediction is the trip-level
+// delay added to scheduled.frequencyRun.
+func (api *RestAPI) getRunPredictedTimes(
+	ctx context.Context,
+	tripID, stopCode string,
+	targetStopSequence int64,
+	scheduled scheduledTimes,
+	clock predictionClock,
+) (predictedArrivalTime, predictedDepartureTime time.Time, predicted, skipped, onFrequencyRun bool) {
 	realTimeTrip, _ := api.GtfsManager.GetTripUpdateByID(tripID)
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
-		return time.Time{}, time.Time{}, false, false
+		return time.Time{}, time.Time{}, false, false, false
 	}
 	if !api.realtimeOnServiceDate(ctx, *realTimeTrip, realTimeTrip.Timestamp, clock.serviceDate) {
-		return time.Time{}, time.Time{}, false, false
+		return time.Time{}, time.Time{}, false, false, false
 	}
 	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, clock.serviceDate)) {
-		return time.Time{}, time.Time{}, false, false
+		return time.Time{}, time.Time{}, false, false, false
 	}
 
 	var arrivalOffset, departureOffset *time.Duration
@@ -894,7 +917,7 @@ func (api *RestAPI) getPredictedTimes(
 	if target != nil {
 		if target.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
 			skipsVisit := realTimeTrip.ID.HasStartDate || api.undatedSkipMatchesServiceDate(ctx, *realTimeTrip, tripID, clock.serviceDate)
-			return time.Time{}, time.Time{}, false, skipsVisit
+			return time.Time{}, time.Time{}, false, skipsVisit, false
 		}
 		foundTarget = true
 		if target.Arrival != nil {
@@ -933,8 +956,12 @@ func (api *RestAPI) getPredictedTimes(
 			delay := *realTimeTrip.Delay
 			arrivalOffset = &delay
 			departureOffset = &delay
+			if scheduled.frequencyRun != nil {
+				scheduled = *scheduled.frequencyRun
+				onFrequencyRun = true
+			}
 		} else {
-			return time.Time{}, time.Time{}, false, false
+			return time.Time{}, time.Time{}, false, false, false
 		}
 	}
 
@@ -996,7 +1023,7 @@ func (api *RestAPI) getPredictedTimes(
 	predictedArrival := scheduled.arrival.Add(*arrivalOffset)
 	predictedDeparture := scheduled.departure.Add(*departureOffset)
 
-	return predictedArrival, predictedDeparture, true, false
+	return predictedArrival, predictedDeparture, true, false, onFrequencyRun
 }
 
 // Resolve an undated skip to the trip's running service date, including trips
