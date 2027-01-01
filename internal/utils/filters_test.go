@@ -1,14 +1,11 @@
 package utils
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/appconf"
-	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 )
 
@@ -119,154 +116,4 @@ func TestFilterAgencies_VerifyFields(t *testing.T) {
 	assert.Equal(t, "555-0000", ref.Phone)
 	assert.Equal(t, "test@test.com", ref.Email)
 	assert.Equal(t, "http://test.com/fares", ref.FareUrl)
-}
-
-func setupTestClientWithRoutes(t *testing.T) (*gtfsdb.Client, func()) {
-	config := gtfsdb.Config{
-		DBPath: ":memory:",
-		Env:    appconf.Test,
-	}
-	client, err := gtfsdb.NewClient(config)
-	require.NoError(t, err, "Failed to create test client")
-	require.NotNil(t, client, "Client should not be nil")
-
-	ctx := context.Background()
-
-	// Insert test agencies
-	_, err = client.DB.ExecContext(ctx, `
-		INSERT INTO agencies (id, name, url, timezone) VALUES
-		('agency1', 'Test Agency 1', 'http://agency1.com', 'America/Los_Angeles'),
-		('agency2', 'Test Agency 2', 'http://agency2.com', 'America/New_York')
-	`)
-	require.NoError(t, err, "Failed to insert test agencies")
-
-	// Insert test routes
-	_, err = client.DB.ExecContext(ctx, `
-		INSERT INTO routes (id, agency_id, short_name, long_name, type, color, text_color, url, desc)
-		VALUES
-		('route1', 'agency1', 'R1', 'Route One', 3, 'FF0000', 'FFFFFF', 'http://route1.com', 'Description 1'),
-		('route2', 'agency1', 'R2', 'Route Two', 1, '00FF00', '000000', 'http://route2.com', 'Description 2'),
-		('route3', 'agency2', 'R3', 'Route Three', 2, '0000FF', 'FFFFFF', 'http://route3.com', 'Description 3')
-	`)
-	require.NoError(t, err, "Failed to insert test routes")
-
-	cleanup := func() {
-		_ = client.Close()
-	}
-
-	return client, cleanup
-}
-
-// TestFilterRoutes tests filtering GTFS routes by a map of present route IDs.
-func TestFilterRoutes(t *testing.T) {
-	client, cleanup := setupTestClientWithRoutes(t)
-	defer cleanup()
-
-	ctx := context.Background()
-
-	tests := []struct {
-		name     string
-		present  map[string]bool
-		expected int
-	}{
-		{
-			name: "Filter with some routes present",
-			present: map[string]bool{
-				"agency1_route1": true,
-				"agency2_route3": true,
-			},
-			expected: 2,
-		},
-		{
-			name:     "Filter with no routes present",
-			present:  map[string]bool{},
-			expected: 0,
-		},
-		{
-			name: "Filter with all routes present",
-			present: map[string]bool{
-				"agency1_route1": true,
-				"agency1_route2": true,
-				"agency2_route3": true,
-			},
-			expected: 3,
-		},
-		{
-			name: "Filter with single route",
-			present: map[string]bool{
-				"agency1_route2": true,
-			},
-			expected: 1,
-		},
-		{
-			name: "Filter with non-existent route in map",
-			present: map[string]bool{
-				"agency1_route1":     true,
-				"agency1_route_fake": true,
-			},
-			expected: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := FilterRoutes(client.Queries, ctx, tt.present)
-			require.NoError(t, err)
-			assert.Equal(t, tt.expected, len(result))
-
-			// Verify that returned routes are correct
-			for _, r := range result {
-				route := r
-				assert.True(t, tt.present[route.ID])
-			}
-		})
-	}
-}
-
-// TestFilterRoutes_VerifyFields tests that all route fields are populated correctly during filtering.
-func TestFilterRoutes_VerifyFields(t *testing.T) {
-	client, cleanup := setupTestClientWithRoutes(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	present := map[string]bool{"agency1_route1": true}
-
-	result, err := FilterRoutes(client.Queries, ctx, present)
-	require.NoError(t, err)
-
-	require.Len(t, result, 1)
-	route := result[0]
-
-	assert.Equal(t, "agency1_route1", route.ID)
-	assert.Equal(t, "agency1", route.AgencyID)
-	assert.Equal(t, "R1", route.ShortName)
-	assert.Equal(t, "Route One", route.LongName)
-	assert.Equal(t, "Description 1", route.Description)
-	assert.Equal(t, models.RouteType(3), route.Type)
-	assert.Equal(t, "http://route1.com", route.URL)
-	assert.Equal(t, "FF0000", route.Color)
-	assert.Equal(t, "FFFFFF", route.TextColor)
-}
-
-// TestFilterRoutes_DatabaseError verifies that FilterRoutes returns an error when the database query fails.
-func TestFilterRoutes_DatabaseError(t *testing.T) {
-	// Create client but close it immediately to trigger error
-	config := gtfsdb.Config{
-		DBPath: ":memory:",
-		Env:    appconf.Test,
-	}
-	client, err := gtfsdb.NewClient(config)
-	require.NoError(t, err)
-
-	// Close the database to cause an error
-	err = client.Close()
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	present := map[string]bool{"route1": true}
-
-	result, err := FilterRoutes(client.Queries, ctx, present)
-
-	require.Error(t, err)
-	assert.Nil(t, result, "Should return nil on database error")
 }

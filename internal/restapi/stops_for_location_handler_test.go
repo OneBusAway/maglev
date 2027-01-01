@@ -1105,3 +1105,55 @@ func TestStopsForLocation_AgencyWithUnderscore(t *testing.T) {
 	assert.Equal(t, "AGENCY_ONE_ROUTE_100", model.Data.References.Routes[0].ID)
 	assert.Equal(t, "AGENCY_ONE", model.Data.References.Routes[0].AgencyID)
 }
+
+// TestStopsForLocation_LoadsOnlyReferencedRoutes checks that route references
+// are looked up by ID instead of reading the whole routes table, and that they
+// stay ordered by agency and then route ID.
+func TestStopsForLocation_LoadsOnlyReferencedRoutes(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2024, 6, 12, 12, 0, 0, 0, time.UTC))
+	// By route ID alone the order would be R1, R2, R3, which mixes the agencies.
+	// FAR only serves a stop outside the search area.
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Agency A,http://a.example.com,America/Los_Angeles\n" +
+			"B,Agency B,http://b.example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,B,1,Route 1,3\n" +
+			"R2,A,2,Route 2,3\n" +
+			"R3,B,3,Route 3,3\n" +
+			"FAR,A,9,Far Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc1,1,1,1,1,1,1,1,20240101,20241231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Stop 1,47.6062,-122.3321\n" +
+			"s2,Stop 2,47.6070,-122.3321\n" +
+			"far1,Far Stop 1,48.6062,-122.3321\n" +
+			"far2,Far Stop 2,48.6070,-122.3321\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"R1,svc1,t1\nR2,svc1,t2\nR3,svc1,t3\nFAR,svc1,t4\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,12:00:00,12:00:00,s1,1\nt1,12:05:00,12:05:00,s2,2\n" +
+			"t2,12:00:00,12:00:00,s1,1\nt2,12:05:00,12:05:00,s2,2\n" +
+			"t3,12:00:00,12:00:00,s1,1\nt3,12:05:00,12:05:00,s2,2\n" +
+			"t4,12:00:00,12:00:00,far1,1\nt4,12:05:00,12:05:00,far2,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, mockClock, "referenced-routes-location.zip", files)
+	probe := &situationLookupDB{DBTX: api.GtfsManager.GtfsDB.DB}
+	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(probe)
+
+	resp, model := callAPIHandler[StopsResponse](t, api,
+		"/api/where/stops-for-location.json?key=TEST&lat=47.6062&lon=-122.3321&radius=1000")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 2)
+
+	var routeIDs []string
+	for _, route := range model.Data.References.Routes {
+		routeIDs = append(routeIDs, route.ID)
+	}
+	assert.Equal(t, []string{"A_R2", "B_R1", "B_R3"}, routeIDs)
+
+	assert.NotContains(t, probe.calls, "-- name: ListRoutes :many")
+	lookup := slices.Index(probe.calls, "-- name: GetRoutesByIDs :many")
+	require.NotEqual(t, -1, lookup, "routes should be looked up by ID")
+	assert.Equal(t, []any{"R1", "R2", "R3"}, probe.args[lookup])
+}
