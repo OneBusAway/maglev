@@ -3151,9 +3151,9 @@ func TestTripsForRouteHandler_ShapeLookupFailureDegradesGracefully(t *testing.T)
 	require.NotNil(t, model.Data.List[0].Schedule)
 	require.Len(t, model.Data.List[0].Schedule.StopTimes, 2)
 
-	for _, stopTime := range model.Data.List[0].Schedule.StopTimes {
-		assert.Zero(t, stopTime.DistanceAlongTrip)
-	}
+	stopTimes := model.Data.List[0].Schedule.StopTimes
+	assert.Zero(t, stopTimes[0].DistanceAlongTrip)
+	assert.Positive(t, stopTimes[1].DistanceAlongTrip, "distances fall back to stop to stop")
 
 	assert.Contains(
 		t,
