@@ -273,16 +273,17 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	translations, err := manager.GtfsDB.Queries.GetAllTranslations(ctx)
 	if err != nil {
 		manager.clearTranslations()
-		return false, err
-	}
-	agencies, err := manager.GtfsDB.Queries.ListAgencies(ctx)
-	var agencyLangs []string
-	if err == nil {
-		for _, agency := range agencies {
-			agencyLangs = append(agencyLangs, nulls.StringOrEmpty(agency.Lang))
+		logging.LogError(logger, "failed to read all translations", err)
+	} else {
+		agencies, err := manager.GtfsDB.Queries.ListAgencies(ctx)
+		var agencyLangs []string
+		if err == nil {
+			for _, agency := range agencies {
+				agencyLangs = append(agencyLangs, nulls.StringOrEmpty(agency.Lang))
+			}
 		}
+		manager.setTranslations(translations, agencyLangs)
 	}
-	manager.setTranslations(translations, agencyLangs)
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))
