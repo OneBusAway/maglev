@@ -2920,7 +2920,7 @@ func TestRouteZoneServiceDates_SkipsUnusableAgencyZone(t *testing.T) {
 	}
 
 	resolvers, locations, err := api.routeZoneServiceDates(ctx, agencies, "A1", losAngeles,
-		time.Date(2025, 6, 13, 0, 30, 0, 0, time.UTC))
+		time.Date(2025, 6, 13, 0, 30, 0, 0, time.UTC), "R1")
 
 	require.NoError(t, err)
 	require.Contains(t, resolvers, losAngeles.String())

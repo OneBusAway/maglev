@@ -305,6 +305,7 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 				utils.FormCombinedID(agencyID, nulls.StringOrEmpty(t.ShapeID)),
 			)
 			tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(t.WheelchairAccessible)
+			tripRef.BikesAllowed = utils.MapTripBikesAllowed(t.BikesAllowed)
 			references.Trips = append(references.Trips, *tripRef)
 		}
 	}

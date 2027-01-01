@@ -13,6 +13,7 @@ type Trip struct {
 	PeakOffPeak          int64  `json:"peakOffpeak"`
 	TimeZone             string `json:"timeZone"`
 	WheelchairAccessible string `json:"wheelchairAccessible,omitempty"`
+	BikesAllowed         string `json:"bikesAllowed,omitempty"`
 }
 
 type TripResponse struct {

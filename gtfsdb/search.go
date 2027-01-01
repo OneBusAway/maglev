@@ -35,7 +35,8 @@ type SearchRequest struct {
 }
 
 // fts5SpecialCharsRegex matches special characters in SQLite FTS5 query syntax.
-var fts5SpecialCharsRegex = regexp.MustCompile(`[*"():^$@#~<>{}[\]\\|&!]`)
+// It includes the null character, because FTS5 stops reading the query there.
+var fts5SpecialCharsRegex = regexp.MustCompile(`[\x00*"():^$@#~<>{}[\]\\|&!]`)
 
 // sanitizeSearchInput replaces FTS5 special characters with spaces.
 func sanitizeSearchInput(input string) string {
@@ -68,8 +69,9 @@ func extractSearchTerms(sanitized string) []string {
 // tokenizeRouteQuery normalizes route search input into terms. Route search
 // preserves punctuation (e.g. "route!", "north/south", "the \"quick\" route")
 // rather than stripping it, lowercases terms, and drops punctuation-only terms.
+// A null character counts as whitespace, because FTS5 stops reading the query there.
 func tokenizeRouteQuery(input string) []string {
-	rawTerms := strings.Fields(strings.ToLower(input))
+	rawTerms := strings.Fields(strings.ReplaceAll(strings.ToLower(input), "\x00", " "))
 	terms := make([]string, 0, len(rawTerms))
 	for _, term := range rawTerms {
 		trimmed := strings.TrimSpace(term)

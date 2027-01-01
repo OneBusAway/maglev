@@ -96,7 +96,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// An interlined trip can belong to an agency on another local date, so resolve every agency's zone.
-	serviceDatesByZone, agencyLocations, err := api.routeZoneServiceDates(ctx, agencies, currentAgency.ID, currentLocation, currentTime)
+	serviceDatesByZone, agencyLocations, err := api.routeZoneServiceDates(ctx, agencies, currentAgency.ID, currentLocation, currentTime, routeID)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -111,10 +111,10 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	dayBlockIDs := make([][]string, len(routeServiceDays))
 	var nullBlockTrips []string
 	for dayIndex, day := range routeServiceDays {
-		blockIDs, dayNullBlockTrips, err := api.routeBlocksAndTripsInService(ctx, routeID, day)
+		blockIDs, dayNullBlockTrips, err := api.routeBlocksAndTripsInService(ctx, routeID, day, currentTime)
 		if err != nil {
 			if dayIndex > 0 && ctx.Err() == nil {
-				reqLogger.Warn("trips-for-route: failed to fetch previous-day blocks", "route_id", routeID, "error", err)
+				reqLogger.Warn("trips-for-route: failed to fetch earlier-day blocks", "route_id", routeID, "error", err)
 				continue
 			}
 			api.serverErrorResponse(w, r, err)
@@ -241,7 +241,7 @@ func (api *RestAPI) tripsForRouteHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	routeToday, routeYesterday := routeServiceDays[0], routeServiceDays[1]
-	blockTripForRoute, err := api.buildBlockTripForRoute(ctx, fetchedTrips, routeID, routeToday.serviceIDs, routeYesterday.serviceIDs)
+	blockTripForRoute, err := api.buildBlockTripForRoute(ctx, fetchedTrips, routeID, routeServiceDays)
 	if err != nil {
 		api.serverErrorResponse(w, r, err)
 		return
@@ -636,14 +636,14 @@ type blockTripEntry struct {
 // buildBlockTripForRoute batch-fetches every trip in the blocks that
 // fetchedTrips are interlined through (i.e. an active trip on another route
 // sharing a block with the queried route), and returns, per block ID, the
-// queried-route trips found in it. Only today's and yesterday's active
-// service IDs are considered, matching the rest of this handler's active-trip
-// resolution window.
+// queried-route trips found in it. Only service IDs active on serviceDays are
+// considered, matching the rest of this handler's active-trip resolution
+// window.
 func (api *RestAPI) buildBlockTripForRoute(
 	ctx context.Context,
 	fetchedTrips []gtfsdb.Trip,
 	routeID string,
-	serviceIDs, prevServiceIDs []string,
+	serviceDays []serviceDay,
 ) (map[string][]blockTripEntry, error) {
 	blockTripForRoute := make(map[string][]blockTripEntry)
 
@@ -657,12 +657,9 @@ func (api *RestAPI) buildBlockTripForRoute(
 		return blockTripForRoute, nil
 	}
 
-	// Explicit copy: append(serviceIDs, ...) could alias serviceIDs' backing
-	// array if it has spare capacity, which would mutate serviceIDs.
-	allServiceIDs := make([]string, len(serviceIDs))
-	copy(allServiceIDs, serviceIDs)
-	if len(prevServiceIDs) > 0 {
-		allServiceIDs = append(allServiceIDs, prevServiceIDs...)
+	var allServiceIDs []string
+	for _, day := range serviceDays {
+		allServiceIDs = append(allServiceIDs, day.serviceIDs...)
 	}
 
 	blockTrips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByBlockIDs(ctx, gtfsdb.GetTripsByBlockIDsParams{
@@ -828,10 +825,11 @@ func (api *RestAPI) routeZoneServiceDates(
 	currentAgencyID string,
 	currentLocation *time.Location,
 	currentTime time.Time,
+	routeID string,
 ) (map[string]*serviceDateResolver, map[string]*time.Location, error) {
 	reqLogger := logging.ForComponent(ctx, "http_server")
 
-	routeResolver, err := api.serviceDateResolverForZone(ctx, currentLocation, currentTime)
+	routeResolver, err := api.serviceDateResolverForZone(ctx, currentLocation, currentTime, routeID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -849,7 +847,7 @@ func (api *RestAPI) routeZoneServiceDates(
 			continue
 		}
 		if _, resolved := resolvers[location.String()]; !resolved {
-			resolver, err := api.serviceDateResolverForZone(ctx, location, currentTime)
+			resolver, err := api.serviceDateResolverForZone(ctx, location, currentTime, routeID)
 			if err != nil {
 				reqLogger.Warn("trips-for-route: skipping agency zone with no service days",
 					"agencyID", agency.ID, "zone", location.String(), "error", err)
@@ -863,13 +861,15 @@ func (api *RestAPI) routeZoneServiceDates(
 	return resolvers, locations, nil
 }
 
-// serviceDateResolverForZone builds one zone's resolver. The previous day's service IDs
-// stay best effort, as they were before this handler resolved dates per zone: losing
-// them costs past-midnight trips rather than the response.
+// serviceDateResolverForZone builds one zone's resolver, looking back as far as a
+// trip of the route or of its blocks can still be running from. The earlier days'
+// service IDs stay best effort, as they were before this handler resolved dates per
+// zone: losing them costs past-midnight trips rather than the response.
 func (api *RestAPI) serviceDateResolverForZone(
 	ctx context.Context,
 	location *time.Location,
 	currentTime time.Time,
+	routeID string,
 ) (*serviceDateResolver, error) {
 	queryDay := servicedate.FromInstant(currentTime, location)
 	queryIDs, err := api.activeServiceIDsForServiceDate(ctx, queryDay)
@@ -882,10 +882,17 @@ func (api *RestAPI) serviceDateResolverForZone(
 			"zone", location.String(), "error", err)
 		previousDay = nil
 	}
+	earliestOffset := api.runningDayOffsetForRoute(ctx, queryDay, location, currentTime, routeID)
+	earlierDays, err := api.earlierServiceIDs(ctx, queryDay, earliestOffset)
+	if err != nil {
+		logging.ForComponent(ctx, "http_server").Warn("trips-for-route: earlier service days unavailable",
+			"zone", location.String(), "error", err)
+	}
 
 	return newServiceDateResolverFor(queryDay, location, currentTime.In(location), serviceIDsByDay{
 		QueryDay:    queryIDs,
 		PreviousDay: previousDay,
+		EarlierDays: earlierDays,
 	}), nil
 }
 
@@ -939,7 +946,7 @@ func (api *RestAPI) activeTripsInBlocks(
 		routeOfTrip[trip.ID] = trip.RouteID
 	}
 	for _, blockID := range betweenTrips {
-		if err := api.resolveBlockBetweenTrips(ctx, blockBetweenTrips{
+		block := blockBetweenTrips{
 			blockID:           blockID,
 			dayIndex:          dayIndex,
 			routeZone:         routeZone,
@@ -948,8 +955,16 @@ func (api *RestAPI) activeTripsInBlocks(
 			zoneByRoute:       zoneByRoute,
 			routeOfTrip:       routeOfTrip,
 			currentTime:       currentTime,
-		}, activeTrips); err != nil {
+		}
+		resolved, err := api.resolveBlockBetweenTrips(ctx, block, activeTrips)
+		if err != nil {
 			return nil, err
+		}
+		if resolved {
+			continue
+		}
+		if tripID, serviceDayMidnight, found := api.liveTripInBlock(ctx, block); found {
+			activeTrips[tripID] = serviceDayMidnight
 		}
 	}
 	return activeTrips, nil
@@ -970,26 +985,99 @@ type blockBetweenTrips struct {
 // running at the request time, the way Java's BlockStatusServiceImpl.computeLocations
 // keeps a block during a layover. The block's scheduled span is measured once per
 // candidate agency zone, and a trip is only taken from the pass that ran on its own
-// agency's clock, so another agency's offset can never make it look active.
+// agency's clock, so another agency's offset can never make it look active. It
+// reports whether it picked one.
 func (api *RestAPI) resolveBlockBetweenTrips(
 	ctx context.Context,
 	block blockBetweenTrips,
 	activeTrips map[string]time.Time,
-) error {
+) (bool, error) {
 	for _, zone := range blockCandidateZones(block.blockTrips, block.zoneByRoute, block.routeZone) {
 		days := zoneServiceDaysToTest(block.serviceDaysByZone[zone], block.dayIndex, zone == block.routeZone)
 		for _, day := range days {
 			resolved, err := api.resolveBlockInZone(ctx, block, zone, day, activeTrips)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if resolved {
-				return nil
+				return true, nil
 			}
 		}
 	}
 
-	return nil
+	return false, nil
+}
+
+// liveTripInBlock returns the trip a fresh vehicle is running on a block that is
+// outside its scheduled span, and that trip's service-day midnight. A bus can still be
+// finishing the block up to runningLate after its end, or start it up to runningEarly
+// before its beginning.
+func (api *RestAPI) liveTripInBlock(ctx context.Context, block blockBetweenTrips) (string, time.Time, bool) {
+	for _, trip := range block.blockTrips {
+		zone := block.zoneByRoute[trip.RouteID]
+		for _, day := range zoneServiceDaysToTest(block.serviceDaysByZone[zone], block.dayIndex, zone == block.routeZone) {
+			sinceStart := time.Duration(day.sinceStartNs)
+			_, runs := day.services[trip.ServiceID]
+			if !runs || !tripWindowOverlapsRange(tripsByBlockIDsRowToTrip(trip), sinceStart-runningLate, sinceStart+runningEarly) {
+				continue
+			}
+			runningTripID, found := api.liveTripInShift(ctx, trip.ID, day.midnight, block.currentTime)
+			if !found {
+				continue
+			}
+			// A trip in another zone runs on another midnight, so keep the trip this
+			// day was tested for.
+			if block.zoneByRoute[block.routeOfTrip[runningTripID]] != zone {
+				return trip.ID, day.midnight, true
+			}
+			if block.runsOnEarlierDay(runningTripID, zone, day.midnight) {
+				continue
+			}
+			return runningTripID, day.midnight, true
+		}
+	}
+	return "", time.Time{}, false
+}
+
+// runsOnEarlierDay reports whether tripID's run from a service day before midnight can
+// still be on the road, as a trip past midnight is. Its bus belongs to that day.
+func (block blockBetweenTrips) runsOnEarlierDay(tripID, zone string, midnight time.Time) bool {
+	for _, trip := range block.blockTrips {
+		if trip.ID != tripID {
+			continue
+		}
+		return slices.ContainsFunc(block.serviceDaysByZone[zone], func(day serviceDay) bool {
+			sinceStart := time.Duration(day.sinceStartNs)
+			_, runs := day.services[trip.ServiceID]
+			return runs && day.midnight.Before(midnight) &&
+				tripWindowOverlapsRange(tripsByBlockIDsRowToTrip(trip), sinceStart-runningLate, sinceStart+runningEarly)
+		})
+	}
+	return false
+}
+
+// liveTripInShift returns the trip reported by the fresh vehicle serving tripID's shift
+// on serviceDate. A vehicle on an ADDED or DUPLICATED trip is not running the shift.
+func (api *RestAPI) liveTripInShift(ctx context.Context, tripID string, serviceDate, currentTime time.Time) (string, bool) {
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceDate)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
+			"vehicle lookup failed", err)
+		return "", false
+	}
+	if vehicle == nil || vehicle.Trip == nil || runsOwnSchedule(vehicle) || !tripUpdateOnServiceDate(*vehicle.Trip, serviceDate) {
+		return "", false
+	}
+	shiftTripIDs := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceDate)
+	if !slices.Contains(shiftTripIDs, vehicle.Trip.ID.ID) {
+		return "", false
+	}
+	// As in the trip status, a fresh trip-update record outlives a stale position.
+	if defaultStaleDetector.Check(vehicle, currentTime) &&
+		!api.resolveVehicleRecord(ctx, vehicle, shiftTripIDs, serviceDate).present {
+		return "", false
+	}
+	return vehicle.Trip.ID.ID, true
 }
 
 // resolveBlockInZone resolves the block on one zone's service day and records the
@@ -1174,7 +1262,7 @@ func tripInServiceOn(trip gtfsdb.GetTripsByBlockIDsRow, day serviceDay) bool {
 
 // routeBlocksAndTripsInService returns the route's blocks and null-block trips
 // running within day's window.
-func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID string, day serviceDay) ([]string, []string, error) {
+func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID string, day serviceDay, currentTime time.Time) ([]string, []string, error) {
 	if len(day.serviceIDs) == 0 {
 		return nil, nil, nil
 	}
@@ -1229,7 +1317,7 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 		reqLogger.Warn("trips-for-route: failed to fetch null-block trips", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
 	}
-	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day.sinceStartNs)
+	nullBlockTrips, err = api.nullBlockTripsRunning(ctx, nullBlockTrips, day, currentTime)
 	if err != nil {
 		reqLogger.Warn("trips-for-route: failed to check null-block trip schedules", "route_id", routeID, "error", err)
 		return blockIDs, nil, nil
@@ -1238,8 +1326,8 @@ func (api *RestAPI) routeBlocksAndTripsInService(ctx context.Context, routeID st
 }
 
 // nullBlockTripsRunning keeps the trips that are inside their scheduled span or
-// have a live vehicle, which can run late or early.
-func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, sinceStartNs int64) ([]string, error) {
+// have a fresh vehicle, which can run late or early.
+func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string, day serviceDay, currentTime time.Time) ([]string, error) {
 	if len(tripIDs) == 0 {
 		return nil, nil
 	}
@@ -1258,8 +1346,11 @@ func (api *RestAPI) nullBlockTripsRunning(ctx context.Context, tripIDs []string,
 		if !found {
 			continue
 		}
-		if scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) ||
-			api.hasVehicleForTrip(ctx, id) {
+		inService := scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, day.sinceStartNs)
+		if !inService {
+			_, inService = api.liveTripInShift(ctx, id, day.midnight, currentTime)
+		}
+		if inService {
 			running = append(running, id)
 		}
 	}
@@ -1551,6 +1642,7 @@ func (s *tripReferenceSets) tripReferenceList(includeTrip bool) []models.Trip {
 			PeakOffPeak:          0,
 			TimeZone:             "",
 			WheelchairAccessible: trip.WheelchairAccessible,
+			BikesAllowed:         trip.BikesAllowed,
 		})
 	}
 	return tripsRefList
@@ -1577,6 +1669,7 @@ func newTripReference(trip gtfsdb.Trip) models.Trip {
 		BlockID:              nulls.StringOrEmpty(trip.BlockID),
 		ShapeID:              nulls.StringOrEmpty(trip.ShapeID),
 		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		BikesAllowed:         utils.MapTripBikesAllowed(trip.BikesAllowed),
 	}
 }
 

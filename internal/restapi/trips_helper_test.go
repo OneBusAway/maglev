@@ -428,9 +428,9 @@ func TestBuildTripStatus_ScheduleDeviation_SetsPredicted(t *testing.T) {
 
 	// Add a trip update with a 120-second delay (no vehicle, just trip update)
 	delay := 120 * time.Second
-	api.GtfsManager.MockAddTripUpdate(tripID, &delay, nil)
-
 	serviceDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{ID: runTripID(tripID, serviceDate), Delay: &delay})
+
 	currentTime := serviceDate.Add(8 * time.Hour)
 
 	api.GtfsManager.MockAddAgency(agencyID, agencies[0].Name)
