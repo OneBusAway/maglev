@@ -885,6 +885,17 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 		stopTimesByTrip[row.TripID] = append(stopTimesByTrip[row.TripID], row)
 	}
 
+	geometryRows, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetTripGeometryForTripIDs)
+	if err != nil {
+		warnIfRealDBError(err, "loadBlockTripData: trip geometry lookup failed, omitting block metrics",
+			slog.Int("trip_count", len(tripIDs)))
+		return nil
+	}
+	geometryByTrip := make(map[string]gtfsdb.TripGeometry, len(geometryRows))
+	for _, row := range geometryRows {
+		geometryByTrip[row.TripID] = row
+	}
+
 	out := make([]blockTripData, 0, len(tripIDs))
 	for _, id := range tripIDs {
 		stopTimes := stopTimesByTrip[id]
@@ -892,13 +903,14 @@ func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTri
 			continue
 		}
 		first, last := stopTimes[0], stopTimes[len(stopTimes)-1]
+		tripGeometry := geometryByTrip[id]
 		out = append(out, blockTripData{
 			id:           id,
 			stopTimes:    stopTimes,
-			length:       first.TotalDistanceM,
-			hasShape:     first.HasShape == 1,
-			shapeStart:   locationOrNil(first.ShapeStartLat, first.ShapeStartLon),
-			shapeEnd:     locationOrNil(first.ShapeEndLat, first.ShapeEndLon),
+			length:       tripGeometry.TotalDistanceM,
+			hasShape:     tripGeometry.HasShape == 1,
+			shapeStart:   locationOrNil(tripGeometry.ShapeStartLat, tripGeometry.ShapeStartLon),
+			shapeEnd:     locationOrNil(tripGeometry.ShapeEndLat, tripGeometry.ShapeEndLon),
 			firstSeconds: utils.EffectiveStopTimeSeconds(first.ArrivalTime, first.DepartureTime),
 			lastSeconds:  utils.EffectiveStopTimeSeconds(last.ArrivalTime, last.DepartureTime),
 		})

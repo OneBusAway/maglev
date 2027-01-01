@@ -2270,18 +2270,10 @@ SELECT
     st.stop_sequence,
     st.arrival_time,
     st.departure_time,
-    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
-    CAST(COALESCE(tg.total_distance_m, 0) AS REAL) AS total_distance_m,
-    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape,
-    tg.shape_start_lat,
-    tg.shape_start_lon,
-    tg.shape_end_lat,
-    tg.shape_end_lon
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
 FROM stop_times st
 LEFT JOIN trip_stop_distances tsd
     ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
-LEFT JOIN trip_geometry tg
-    ON tg.trip_id = st.trip_id
 WHERE st.trip_id IN (/*SLICE:trip_ids*/?)
 ORDER BY st.trip_id ASC, st.stop_sequence ASC
 `
@@ -2293,12 +2285,6 @@ type GetBlockStopTimesWithDistanceForTripIDsRow struct {
 	ArrivalTime        int64
 	DepartureTime      int64
 	DistanceAlongTripM float64
-	TotalDistanceM     float64
-	HasShape           int64
-	ShapeStartLat      sql.NullFloat64
-	ShapeStartLon      sql.NullFloat64
-	ShapeEndLat        sql.NullFloat64
-	ShapeEndLon        sql.NullFloat64
 }
 
 // Every imported trip has geometry rows. The outer joins keep a trip's schedule,
@@ -2329,12 +2315,6 @@ func (q *Queries) GetBlockStopTimesWithDistanceForTripIDs(ctx context.Context, t
 			&i.ArrivalTime,
 			&i.DepartureTime,
 			&i.DistanceAlongTripM,
-			&i.TotalDistanceM,
-			&i.HasShape,
-			&i.ShapeStartLat,
-			&i.ShapeStartLon,
-			&i.ShapeEndLat,
-			&i.ShapeEndLon,
 		); err != nil {
 			return nil, err
 		}
@@ -5360,6 +5340,62 @@ func (q *Queries) GetTrip(ctx context.Context, id string) (Trip, error) {
 		&i.MaxDepartureTime,
 	)
 	return i, err
+}
+
+const getTripGeometryForTripIDs = `-- name: GetTripGeometryForTripIDs :many
+SELECT
+    trip_id,
+    total_distance_m,
+    has_shape,
+    shape_start_lat,
+    shape_start_lon,
+    shape_end_lat,
+    shape_end_lon
+FROM trip_geometry
+WHERE trip_id IN (/*SLICE:trip_ids*/?)
+`
+
+// Kept apart from GetBlockStopTimesWithDistanceForTripIDs so that each trip's
+// geometry is read once, not once per stop time.
+func (q *Queries) GetTripGeometryForTripIDs(ctx context.Context, tripIds []string) ([]TripGeometry, error) {
+	query := getTripGeometryForTripIDs
+	var queryParams []interface{}
+	if len(tripIds) > 0 {
+		for _, v := range tripIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", strings.Repeat(",?", len(tripIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TripGeometry
+	for rows.Next() {
+		var i TripGeometry
+		if err := rows.Scan(
+			&i.TripID,
+			&i.TotalDistanceM,
+			&i.HasShape,
+			&i.ShapeStartLat,
+			&i.ShapeStartLon,
+			&i.ShapeEndLat,
+			&i.ShapeEndLon,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getTripSpansForBlocks = `-- name: GetTripSpansForBlocks :many

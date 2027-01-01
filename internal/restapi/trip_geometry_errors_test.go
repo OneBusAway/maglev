@@ -41,18 +41,29 @@ func failQuery(t *testing.T, api *RestAPI, name string) *namedQueryFailureDB {
 }
 
 func TestLoadBlockTripData_LogsFailedLookup(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
-	refs := blockTripRefsFor(t, api, findTripWithBlockAndShape(t, api))
-	db := failQuery(t, api, "GetBlockStopTimesWithDistanceForTripIDs")
+	tests := []struct {
+		query   string
+		wantLog string
+	}{
+		{"GetBlockStopTimesWithDistanceForTripIDs", "loadBlockTripData: stop time lookup failed"},
+		{"GetTripGeometryForTripIDs", "loadBlockTripData: trip geometry lookup failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+			refs := blockTripRefsFor(t, api, findTripWithBlockAndShape(t, api))
+			db := failQuery(t, api, tt.query)
 
-	var logs bytes.Buffer
-	originalLogger := slog.Default()
-	slog.SetDefault(logging.NewStructuredLogger(&logs, slog.LevelDebug))
-	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+			var logs bytes.Buffer
+			originalLogger := slog.Default()
+			slog.SetDefault(logging.NewStructuredLogger(&logs, slog.LevelDebug))
+			t.Cleanup(func() { slog.SetDefault(originalLogger) })
 
-	assert.Empty(t, api.loadBlockTripData(t.Context(), refs))
-	require.Equal(t, 1, db.failures)
-	assert.Contains(t, logs.String(), "loadBlockTripData: stop time lookup failed")
-	assert.Contains(t, logs.String(), "injected GetBlockStopTimesWithDistanceForTripIDs failure")
+			assert.Empty(t, api.loadBlockTripData(t.Context(), refs))
+			require.Equal(t, 1, db.failures)
+			assert.Contains(t, logs.String(), tt.wantLog)
+			assert.Contains(t, logs.String(), "injected "+tt.query+" failure")
+		})
+	}
 }

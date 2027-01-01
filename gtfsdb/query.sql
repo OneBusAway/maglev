@@ -1476,20 +1476,26 @@ SELECT
     st.stop_sequence,
     st.arrival_time,
     st.departure_time,
-    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m,
-    CAST(COALESCE(tg.total_distance_m, 0) AS REAL) AS total_distance_m,
-    CAST(COALESCE(tg.has_shape, 0) AS INTEGER) AS has_shape,
-    tg.shape_start_lat,
-    tg.shape_start_lon,
-    tg.shape_end_lat,
-    tg.shape_end_lon
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
 FROM stop_times st
 LEFT JOIN trip_stop_distances tsd
     ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
-LEFT JOIN trip_geometry tg
-    ON tg.trip_id = st.trip_id
 WHERE st.trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY st.trip_id ASC, st.stop_sequence ASC;
+
+-- name: GetTripGeometryForTripIDs :many
+-- Kept apart from GetBlockStopTimesWithDistanceForTripIDs so that each trip's
+-- geometry is read once, not once per stop time.
+SELECT
+    trip_id,
+    total_distance_m,
+    has_shape,
+    shape_start_lat,
+    shape_start_lon,
+    shape_end_lat,
+    shape_end_lon
+FROM trip_geometry
+WHERE trip_id IN (sqlc.slice('trip_ids'));
 
 -- name: GetStopTimesWithDistanceForTrip :many
 SELECT

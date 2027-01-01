@@ -402,6 +402,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getTripStmt, err = db.PrepareContext(ctx, getTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTrip: %w", err)
 	}
+	if q.getTripGeometryForTripIDsStmt, err = db.PrepareContext(ctx, getTripGeometryForTripIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetTripGeometryForTripIDs: %w", err)
+	}
 	if q.getTripSpansForBlocksStmt, err = db.PrepareContext(ctx, getTripSpansForBlocks); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTripSpansForBlocks: %w", err)
 	}
@@ -1112,6 +1115,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTripStmt: %w", cerr)
 		}
 	}
+	if q.getTripGeometryForTripIDsStmt != nil {
+		if cerr := q.getTripGeometryForTripIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getTripGeometryForTripIDsStmt: %w", cerr)
+		}
+	}
 	if q.getTripSpansForBlocksStmt != nil {
 		if cerr := q.getTripSpansForBlocksStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getTripSpansForBlocksStmt: %w", cerr)
@@ -1402,6 +1410,7 @@ type Queries struct {
 	getStopsWithShapeContextByIDsStmt           *sql.Stmt
 	getStopsWithTripContextStmt                 *sql.Stmt
 	getTripStmt                                 *sql.Stmt
+	getTripGeometryForTripIDsStmt               *sql.Stmt
 	getTripSpansForBlocksStmt                   *sql.Stmt
 	getTripStopDistancesForTripStmt             *sql.Stmt
 	getTripTimeBoundsByIDsStmt                  *sql.Stmt
@@ -1559,6 +1568,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getStopsWithShapeContextByIDsStmt:           q.getStopsWithShapeContextByIDsStmt,
 		getStopsWithTripContextStmt:                 q.getStopsWithTripContextStmt,
 		getTripStmt:                                 q.getTripStmt,
+		getTripGeometryForTripIDsStmt:               q.getTripGeometryForTripIDsStmt,
 		getTripSpansForBlocksStmt:                   q.getTripSpansForBlocksStmt,
 		getTripStopDistancesForTripStmt:             q.getTripStopDistancesForTripStmt,
 		getTripTimeBoundsByIDsStmt:                  q.getTripTimeBoundsByIDsStmt,
