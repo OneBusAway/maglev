@@ -183,3 +183,43 @@ func TestStopsForAgencyBuildStopsListPastSQLiteLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, refStops)
 }
+
+// TestStopsForAgency_EmptyListOmitsAgencyReference verifies that an agency with
+// no stops returns an empty list and empty references arrays, matching Java's
+// BeanFactoryV2 and vehicles-for-agency.
+func TestStopsForAgency_EmptyListOmitsAgencyReference(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A1,Agency One,http://agency1.com,America/Los_Angeles\n" +
+			"A2,Agency Two,http://agency2.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r100,A1,100,Route 100,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc1,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Stop One,37.7749,-122.4194\n" +
+			"s2,Stop Two,37.7750,-122.4195\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"r100,svc1,t1,Headsign,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,s1,1\n" +
+			"t1,08:05:00,08:05:00,s2,2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.RealClock{}, "empty-agency-stops.zip", files)
+
+	resp, model := callAPIHandler[StopsResponse](t, api, stopsForAgencyURL("A2"))
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, model.Code)
+	assert.Empty(t, model.Data.List)
+	assert.Empty(t, model.Data.References.Agencies, "empty list must not include agency in references")
+	assert.Empty(t, model.Data.References.Routes)
+	assert.Empty(t, model.Data.References.Stops)
+
+	resp, model = callAPIHandler[StopsResponse](t, api, stopsForAgencyURL("A1"))
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusOK, model.Code)
+	assert.NotEmpty(t, model.Data.List)
+	require.Len(t, model.Data.References.Agencies, 1)
+	assert.Equal(t, "A1", model.Data.References.Agencies[0].ID)
+}
