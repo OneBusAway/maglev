@@ -2,6 +2,8 @@ package restapi
 
 import (
 	"net/http"
+
+	"maglev.onebusaway.org/internal/app"
 )
 
 // WithSecurityHeaders wraps the given handler with security headers middleware
@@ -45,7 +47,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		// carries them.
 		if r.Method == "OPTIONS" {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, "+app.APIKeyHeader)
 			w.Header().Set("Access-Control-Max-Age", "86400") // 24 hours
 			w.WriteHeader(http.StatusOK)
 			return

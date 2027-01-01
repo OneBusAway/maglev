@@ -76,8 +76,12 @@ func (manager *Manager) updateStaticGTFS(workerCtx context.Context) { // nolint
 		select {
 		case <-ticker.C:
 			func() {
-				ctx, cancel := context.WithTimeout(workerCtx, 5*time.Minute)
-				defer cancel()
+				ctx := workerCtx
+				if timeout := manager.config.StaticRefreshTimeout; timeout > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(workerCtx, timeout)
+					defer cancel()
+				}
 
 				_, err := manager.ReloadStatic(ctx)
 				if err != nil {
