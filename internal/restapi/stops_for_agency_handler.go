@@ -61,7 +61,7 @@ func (api *RestAPI) stopsForAgencyHandler(w http.ResponseWriter, r *http.Request
 
 	// Build references
 	references := models.NewEmptyReferences()
-	if includeReferences {
+	if includeReferences && len(stopsList) > 0 {
 		// Resolve parent stations referenced by any stop into references.stops.
 		parentRefs, err := api.buildParentStationReferences(ctx, id, stopsList)
 		if err != nil {

@@ -3,12 +3,21 @@ package restapi
 import (
 	"crypto/subtle"
 	"net/http"
+
+	"maglev.onebusaway.org/internal/app"
 )
+
+// varyByAPIKey tells caches that the response depends on the X-API-Key header,
+// so one stored for a valid key is not served to a request with another key.
+// It must run before the key check, so that 401 responses carry it too.
+func varyByAPIKey(w http.ResponseWriter) {
+	w.Header().Add("Vary", app.APIKeyHeader)
+}
 
 func (api *RestAPI) validateProtectedAPIKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := r.URL.Query().Get("key")
-		if !isProtectedAPIKey(key, api.Config.ProtectedApiKeys) {
+		varyByAPIKey(w)
+		if !isProtectedAPIKey(app.APIKeyFromRequest(r), api.Config.ProtectedApiKeys) {
 			api.invalidAPIKeyResponse(w, r)
 			return
 		}

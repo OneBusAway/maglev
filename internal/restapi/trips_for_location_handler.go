@@ -1273,6 +1273,7 @@ func (rb *referenceBuilder) createTrip(trip gtfsdb.Trip) models.Trip {
 		PeakOffPeak:          0,
 		TimeZone:             "",
 		WheelchairAccessible: utils.MapTripWheelchairAccessible(trip.WheelchairAccessible),
+		BikesAllowed:         utils.MapTripBikesAllowed(trip.BikesAllowed),
 	}
 }
 
@@ -1363,6 +1364,7 @@ func (rb *referenceBuilder) createTripReference(trip models.Trip, currentAgency 
 		PeakOffPeak:          0,
 		TimeZone:             "",
 		WheelchairAccessible: trip.WheelchairAccessible,
+		BikesAllowed:         trip.BikesAllowed,
 	}
 }
 

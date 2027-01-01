@@ -14,6 +14,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -442,7 +443,8 @@ func (api *RestAPI) findStatusStops(
 }
 
 // findStatusStopsForPosition picks the closest and next stops for a vehicle with a
-// position, from the stop or sequence it reports when it has one.
+// position, from the stop or sequence it reports when it has one. The sequence is
+// used when it names the reported stop, because a trip can visit a stop twice.
 func (api *RestAPI) findStatusStopsForPosition(
 	ctx context.Context,
 	input tripStatusInput,
@@ -450,7 +452,7 @@ func (api *RestAPI) findStatusStopsForPosition(
 	scheduleDeviation int,
 ) (closestStopID string, closestOffset int, nextStopID string, nextOffset int) {
 	vehicle, currentTime, serviceDate := input.vehicle, input.currentTime, input.serviceDate
-	if vehicle.StopID != nil && *vehicle.StopID != "" {
+	if vehicle.StopID != nil && *vehicle.StopID != "" && !sequenceNamesStop(vehicle, stopTimesPtrs) {
 		closestStopID = *vehicle.StopID
 		closestOffset = api.calculateOffsetForStop(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 		isStoppedAt := vehicle.CurrentStatus != nil && *vehicle.CurrentStatus == gtfs.CurrentStatus(1)
@@ -465,11 +467,19 @@ func (api *RestAPI) findStatusStopsForPosition(
 			stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation,
 		)
 		nextStopID, nextOffset = api.findNextStopBySequence(
-			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.tripID,
+			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.dbTripID,
 		)
 		return closestStopID, closestOffset, nextStopID, nextOffset
 	}
 	return api.findStopsByScheduleDeviation(stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
+}
+
+// sequenceNamesStop reports whether the vehicle's current_stop_sequence and
+// stop_id name the same stop time.
+func sequenceNamesStop(vehicle *gtfs.Vehicle, stopTimes []*gtfsdb.StopTime) bool {
+	return vehicle.CurrentStopSequence != nil && slices.ContainsFunc(stopTimes, func(st *gtfsdb.StopTime) bool {
+		return st.StopID == *vehicle.StopID && uint32(st.StopSequence) == *vehicle.CurrentStopSequence
+	})
 }
 
 // snapshotLocatesActiveTrip reports whether the snapshot places the block on a
@@ -694,15 +704,41 @@ func selectFrequency(freqs []gtfsdb.Frequency, serviceDate, effectiveTime time.T
 }
 
 // selectFrequencyFromStart is selectFrequency with the windows measured from serviceStart.
-func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time) *gtfsdb.Frequency {
+// When window bounds (before, after) are supplied, it falls back to interval overlap
+// before choosing the closest entry.
+func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time, window ...time.Duration) *gtfsdb.Frequency {
+	if len(freqs) == 0 {
+		return nil
+	}
+	q := effectiveTime.Sub(serviceStart).Nanoseconds()
 	for i := range freqs {
-		start := serviceStart.Add(time.Duration(freqs[i].StartTime))
-		end := serviceStart.Add(time.Duration(freqs[i].EndTime))
-		if !effectiveTime.Before(start) && effectiveTime.Before(end) {
+		if q >= freqs[i].StartTime && q < freqs[i].EndTime {
 			return &freqs[i]
 		}
 	}
+	if len(window) >= 2 && (window[0] > 0 || window[1] > 0) {
+		return frequencyNearWindow(freqs, q, window[0], window[1])
+	}
 	return &freqs[0]
+}
+
+// frequencyNearWindow returns the first row overlapping [q-before, q+after],
+// or the row with the endpoint closest to q when none overlaps. q is in
+// nanoseconds from the service start, and freqs must not be empty.
+func frequencyNearWindow(freqs []gtfsdb.Frequency, q int64, before, after time.Duration) *gtfsdb.Frequency {
+	wStart, wEnd := q-before.Nanoseconds(), q+after.Nanoseconds()
+	for i := range freqs {
+		if freqs[i].EndTime >= wStart && freqs[i].StartTime <= wEnd {
+			return &freqs[i]
+		}
+	}
+	best, minDist := &freqs[0], min(absInt64(q-freqs[0].StartTime), absInt64(q-freqs[0].EndTime))
+	for i := 1; i < len(freqs); i++ {
+		if d := min(absInt64(q-freqs[i].StartTime), absInt64(q-freqs[i].EndTime)); d < minDist {
+			best, minDist = &freqs[i], d
+		}
+	}
+	return best
 }
 
 // fetchFrequenciesForTrips batch-fetches frequency rows for tripIDs, batching
@@ -1199,25 +1235,9 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 	return int(seq), true
 }
 
-// preCalculateCumulativeDistances pre-calculates cumulative distances along shape points
-// Returns an array where cumulativeDistances[i] is the cumulative distance up to (but not including) segment i
+// preCalculateCumulativeDistances delegates to geometry.PreCalculateCumulativeDistances.
 func preCalculateCumulativeDistances(shapePoints []gtfs.ShapePoint) []float64 {
-	if len(shapePoints) <= 1 {
-		return []float64{0}
-	}
-
-	cumulativeDistances := make([]float64, len(shapePoints))
-	cumulativeDistances[0] = 0
-
-	for i := 1; i < len(shapePoints); i++ {
-		segmentDistance := utils.Distance(
-			shapePoints[i-1].Latitude, shapePoints[i-1].Longitude,
-			shapePoints[i].Latitude, shapePoints[i].Longitude,
-		)
-		cumulativeDistances[i] = cumulativeDistances[i-1] + segmentDistance
-	}
-
-	return cumulativeDistances
+	return geometry.PreCalculateCumulativeDistances(shapePoints)
 }
 
 // projectOntoSegment is the shared implementation for projecting a point onto a line segment.
@@ -1365,20 +1385,14 @@ func (api *RestAPI) calculateBatchStopDistances(
 ) []models.StopTime {
 	stopTimesList := make([]models.StopTime, 0, len(timeStops))
 
-	// Pre-compute the shape's cumulative distances once so projectStopsInSequence
-	// can operate on them without re-walking the polyline. When the shape is
-	// missing / too short, projectStopsInSequence returns zeros — the response
-	// still emits every stop with distanceAlongTrip=0 (same as before).
-	var cumulativeDistances []float64
+	stopByID := stopByIDFromCoords(timeStops, stopCoords)
 	var distances []float64
 	if len(shapePoints) >= 2 {
-		cumulativeDistances = preCalculateCumulativeDistances(shapePoints)
-	}
-	if len(cumulativeDistances) == len(shapePoints) {
-		stopByID := stopByIDFromCoords(timeStops, stopCoords)
+		cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
 		distances = projectStopsInSequence(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
 	} else {
-		distances = make([]float64, len(timeStops))
+		// Without a usable shape, measure stop to stop as emitBlockStops does.
+		distances, _ = haversineStopDistances(stopIDsOf(timeStops), stopByID)
 	}
 
 	for i, stopTime := range timeStops {
