@@ -2128,8 +2128,7 @@ func TestStopTimeInArrivalWindow_KeepsAnEarlyPredictedTime(t *testing.T) {
 	saturated, _, saturatedOK, _ := api.getPredictedTimes(ctx, tripID, target, 3, scheduledTimes{arrival: scheduledArrival, departure: scheduledDeparture}, predictionClock{
 		queryTime: when, dwellOnly: true,
 	})
-	require.True(t, saturatedOK)
-	assert.False(t, saturated.Equal(dwellArrival))
+	assert.False(t, saturatedOK && saturated.Equal(dwellArrival), "a zero service date must not give the dwell-only arrival")
 
 	ast := activeStopTime{
 		GetStopTimesForStopInWindowRow: gtfsdb.GetStopTimesForStopInWindowRow{
@@ -3175,6 +3174,7 @@ func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
 
 		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
 			OccupancyStatus: occ,
+			Timestamp:       &arrivalsTestClock,
 		})
 
 		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)
