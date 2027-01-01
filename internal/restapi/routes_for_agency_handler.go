@@ -54,8 +54,8 @@ func (api *RestAPI) routesForAgencyHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	references := models.NewEmptyReferences()
-	// When includeReferences=false the references block is present but empty.
-	if includeReferences {
+	// When includeReferences=false or the route list is empty, the references block is present but empty.
+	if includeReferences && len(routesList) > 0 {
 		references.Agencies = []models.AgencyReference{
 			models.AgencyReferenceFromDatabase(agency),
 		}

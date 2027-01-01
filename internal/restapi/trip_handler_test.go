@@ -279,3 +279,99 @@ func TestTripHandler_WheelchairAccessible(t *testing.T) {
 		}
 	})
 }
+
+func TestTripHandler_BikesAllowed(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+
+	const (
+		agencyID  = "AAgency"
+		routeID   = "ARoute"
+		serviceID = "AService"
+	)
+
+	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
+		ID: agencyID, Name: "A Transit", Url: "http://wa.example.com", Timezone: "America/Los_Angeles",
+	})
+	require.NoError(t, err)
+	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{
+		ID: routeID, AgencyID: agencyID, ShortName: nulls.String("1"), Type: 3,
+	})
+	require.NoError(t, err)
+	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+		ID: serviceID, Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+		StartDate: "20250101", EndDate: "20991231",
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		tripID   string
+		dbVal    sql.NullInt64
+		expected string
+	}{
+		{name: "allowed", tripID: "bike_trip_acc", dbVal: nulls.Int64(1), expected: models.Allowed},
+		{name: "not allowed", tripID: "bike_trip_noacc", dbVal: nulls.Int64(2), expected: models.NotAllowed},
+		{name: "unknown omitted", tripID: "bike_trip_unk", dbVal: sql.NullInt64{}, expected: ""},
+	}
+
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: "a_stop", Name: nulls.String("A Stop"), Lat: 40.5865, Lon: -122.3917,
+	})
+	require.NoError(t, err)
+
+	for i, tc := range cases {
+		_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID:           tc.tripID,
+			RouteID:      routeID,
+			ServiceID:    serviceID,
+			BikesAllowed: tc.dbVal,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID:        tc.tripID,
+			StopID:        "a_stop",
+			StopSequence:  1,
+			ArrivalTime:   int64(28800 + i*600),
+			DepartureTime: int64(28800 + i*600),
+		})
+		require.NoError(t, err)
+	}
+
+	rebuildStopIndexes(t, api)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, model := callAPIHandler[TripEntryResponse](t, api,
+				"/api/where/trip/"+utils.FormCombinedID(agencyID, tc.tripID)+".json?key=TEST")
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, tc.expected, model.Data.Entry.BikesAllowed)
+		})
+	}
+
+	t.Run("arrivals-and-departures-for-stop trip references include bikesAllowed", func(t *testing.T) {
+		type arrivalsRefEnvelope struct {
+			Data struct {
+				References struct {
+					Trips []models.Trip `json:"trips"`
+				} `json:"references"`
+			} `json:"data"`
+		}
+		resp, model := callAPIHandler[arrivalsRefEnvelope](t, api,
+			"/api/where/arrivals-and-departures-for-stop/"+utils.FormCombinedID(agencyID, "a_stop")+".json?key=TEST&minutesBefore=1440&minutesAfter=1440")
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		byID := make(map[string]models.Trip)
+		for _, tr := range model.Data.References.Trips {
+			byID[tr.ID] = tr
+		}
+		for _, tc := range cases {
+			tripRef, ok := byID[utils.FormCombinedID(agencyID, tc.tripID)]
+			require.True(t, ok, "missing trip reference for %s", tc.tripID)
+			assert.Equal(t, tc.expected, tripRef.BikesAllowed)
+		}
+	})
+}

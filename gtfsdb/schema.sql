@@ -431,6 +431,21 @@ CREATE TABLE
 
 -- migrate
 CREATE TABLE
+    IF NOT EXISTS feed_info (
+        feed_id TEXT NOT NULL PRIMARY KEY, -- Configured static feed ID, so rows stay distinct once several feeds are imported
+        publisher_name TEXT NOT NULL,
+        publisher_url TEXT NOT NULL,
+        lang TEXT NOT NULL,
+        default_lang TEXT,
+        start_date TEXT, -- YYYYMMDD
+        end_date TEXT, -- YYYYMMDD
+        version TEXT,
+        contact_email TEXT,
+        contact_url TEXT
+    ) STRICT;
+
+-- migrate
+CREATE TABLE
     IF NOT EXISTS block_trip_index (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         index_key TEXT NOT NULL UNIQUE, -- Hash or canonical key: service_ids + stop_sequence
@@ -464,8 +479,6 @@ CREATE INDEX IF NOT EXISTS idx_trips_service_id ON trips (service_id);
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stops_code ON stops (code);
 
-CREATE INDEX IF NOT EXISTS idx_stop_times_trip_id ON stop_times (trip_id);
-
 -- migrate
 DROP INDEX IF EXISTS idx_stop_times_stop_id;
 
@@ -474,9 +487,6 @@ CREATE INDEX IF NOT EXISTS idx_stop_times_stop_arrival ON stop_times (stop_id, a
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stop_times_stop_id_trip_id ON stop_times (stop_id, trip_id);
-
--- migrate
-CREATE INDEX IF NOT EXISTS idx_calendar_dates_service_id ON calendar_dates (service_id);
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_block_trip_index_service_ids ON block_trip_index (service_ids);
@@ -528,12 +538,6 @@ CREATE INDEX IF NOT EXISTS idx_block_layover_block ON block_layover (block_id);
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_trips_block_id ON trips (block_id);
-
--- migrate
-CREATE INDEX IF NOT EXISTS idx_shapes_shape_id ON shapes (shape_id);
-
--- migrate
-CREATE INDEX IF NOT EXISTS idx_frequencies_trip_id ON frequencies (trip_id);
 
 -- Problem reports for trips
 -- migrate

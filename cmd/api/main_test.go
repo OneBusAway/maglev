@@ -106,6 +106,21 @@ func TestMain_DumpConfigIncludesHost(t *testing.T) {
 	assert.Equal(t, float64(4100), dumped["port"])
 }
 
+func TestMain_DumpConfigStaticRefreshTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, want string
+	}{
+		{"configured", "-gtfs-static-refresh-timeout 30m", "30m0s"},
+		{"default", "", "0s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exitCode, output := runMainWithArgs(t, "-dump-config "+tc.args, nil)
+			require.Equal(t, 0, exitCode, output)
+			assert.Equal(t, tc.want, parseDumpConfigJSON(t, output)["gtfs-static-refresh-timeout"])
+		})
+	}
+}
+
 func TestMain_DumpConfigStaticRefreshInterval(t *testing.T) {
 	for _, tc := range []struct {
 		name, args, want string

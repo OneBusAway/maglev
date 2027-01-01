@@ -430,7 +430,7 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			sunday INTEGER NOT NULL DEFAULT 1
 		);
 		CREATE TABLE calendar_dates (service_id TEXT NOT NULL DEFAULT 'used', date TEXT, exception_type INTEGER);
-		CREATE TABLE trips (service_id TEXT NOT NULL);
+		CREATE TABLE trips (service_id TEXT NOT NULL, max_departure_time INTEGER);
 		INSERT INTO trips (service_id) VALUES ('used');
 		CREATE TABLE import_metadata (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -440,6 +440,18 @@ func newFeedExpiryTestDB(t *testing.T) (*sql.DB, *Queries) {
 			feed_expires_at INTEGER
 		);
 		INSERT INTO import_metadata (id, file_hash, import_time, file_source) VALUES (1, '', 0, '');
+		CREATE TABLE feed_info (
+			feed_id TEXT NOT NULL PRIMARY KEY,
+			publisher_name TEXT NOT NULL,
+			publisher_url TEXT NOT NULL,
+			lang TEXT NOT NULL,
+			default_lang TEXT,
+			start_date TEXT,
+			end_date TEXT,
+			version TEXT,
+			contact_email TEXT,
+			contact_url TEXT
+		);
 	`)
 	require.NoError(t, err)
 	return db, New(db)
@@ -571,19 +583,27 @@ func TestStoreGtfsData_BlocklessTripStoresNullBlockID(t *testing.T) {
 
 func TestUpdateFeedExpiresAtFromCalendar_Timezones(t *testing.T) {
 	tests := []struct {
-		name      string
-		date      string
-		timezones []string
-		want      string
+		name           string
+		date           string
+		timezones      []string
+		pastMidnightNs int64 // non-zero: insert into trips so feed uses this departure time
+		want           string
 	}{
-		{"New York winter", "20270313", []string{"America/New_York"}, "2027-03-14T04:59:59Z"},
-		{"Seattle summer", "20270701", []string{"America/Los_Angeles"}, "2027-07-02T06:59:59Z"},
-		{"east of UTC", "20270313", []string{"Asia/Tokyo"}, "2027-03-13T14:59:59Z"},
-		{"fractional offset", "20270313", []string{"Asia/Kolkata"}, "2027-03-13T18:29:59Z"},
-		{"spring forward", "20270314", []string{"America/New_York"}, "2027-03-15T03:59:59Z"},
-		{"fall back", "20271107", []string{"America/New_York"}, "2027-11-08T04:59:59Z"},
-		{"multiple zones", "20270313", []string{"Asia/Tokyo", "America/Los_Angeles", "America/New_York", "America/Los_Angeles"}, "2027-03-14T07:59:59Z"},
-		{"trimmed timezone", "20270313", []string{" America/New_York "}, "2027-03-14T04:59:59Z"},
+		{"New York winter", "20270313", []string{"America/New_York"}, 0, "2027-03-14T04:59:59Z"},
+		{"Seattle summer", "20270701", []string{"America/Los_Angeles"}, 0, "2027-07-02T06:59:59Z"},
+		{"east of UTC", "20270313", []string{"Asia/Tokyo"}, 0, "2027-03-13T14:59:59Z"},
+		{"fractional offset", "20270313", []string{"Asia/Kolkata"}, 0, "2027-03-13T18:29:59Z"},
+		{"spring forward", "20270314", []string{"America/New_York"}, 0, "2027-03-15T03:59:59Z"},
+		// fall back: noon on 2027-11-07 is EST (UTC-5) since transition was at 2 AM;
+		// noon EST − 12h = midnight EDT + 1h (05:00Z) + 23h59m59s = 04:59:59Z.
+		{"fall back", "20271107", []string{"America/New_York"}, 0, "2027-11-08T04:59:59Z"},
+		{"multiple zones", "20270313", []string{"Asia/Tokyo", "America/Los_Angeles", "America/New_York", "America/Los_Angeles"}, 0, "2027-03-14T07:59:59Z"},
+		{"trimmed timezone", "20270313", []string{" America/New_York "}, 0, "2027-03-14T04:59:59Z"},
+		// DST-eve: trip runs past midnight into the DST transition day.
+		// spring forward eve: svc 2027-03-13 LA, dep 26:30 → noon PST(UTC-8)−12h=08:00Z+26h30m=10:30Z
+		{"spring forward eve", "20270313", []string{"America/Los_Angeles"}, int64(26*time.Hour + 30*time.Minute), "2027-03-14T10:30:00Z"},
+		// fall back eve: svc 2027-11-06 NY, dep 25:30 → noon EDT(UTC-4)−12h=04:00Z+25h30m=05:30Z
+		{"fall back eve", "20271106", []string{"America/New_York"}, int64(25*time.Hour + 30*time.Minute), "2027-11-07T05:30:00Z"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -596,6 +616,10 @@ func TestUpdateFeedExpiresAtFromCalendar_Timezones(t *testing.T) {
 			}
 			_, err = db.Exec("INSERT INTO calendar (end_date) VALUES (?)", tt.date)
 			require.NoError(t, err)
+			if tt.pastMidnightNs > 0 {
+				_, err = db.Exec("UPDATE trips SET max_departure_time = ? WHERE service_id = 'used'", tt.pastMidnightNs)
+				require.NoError(t, err)
+			}
 			require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
 			metadata, err := q.GetImportMetadata(t.Context())
 			require.NoError(t, err)
@@ -622,6 +646,28 @@ func TestUpdateFeedExpiresAtFromCalendar_InvalidTimezonePreservesExpiry(t *testi
 			assert.Equal(t, before.FeedExpiresAt, after.FeedExpiresAt)
 		})
 	}
+}
+
+// TestUpdateFeedExpiresAtFromCalendar_PastMidnightTrip verifies that when the
+// feed contains a trip with a departure after midnight (departure time > 24h),
+// the expiry is set beyond the end-of-day floor.
+func TestUpdateFeedExpiresAtFromCalendar_PastMidnightTrip(t *testing.T) {
+	db, q := newFeedExpiryTestDB(t)
+	// Trip departs at 25:30 (1:30 AM next day) = 25h30m from midnight.
+	pastMidnightNs := int64(25*time.Hour + 30*time.Minute)
+	_, err := db.Exec("INSERT INTO calendar (end_date) VALUES ('20270313')")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE trips SET max_departure_time = ? WHERE service_id = 'used'", pastMidnightNs)
+	require.NoError(t, err)
+
+	require.NoError(t, updateFeedExpiresAtFromCalendar(t.Context(), q))
+
+	metadata, err := q.GetImportMetadata(t.Context())
+	require.NoError(t, err)
+	require.True(t, metadata.FeedExpiresAt.Valid)
+	// Default agency timezone is UTC: noon UTC − 12h = 00:00Z, plus 25h30m = 2027-03-14T01:30:00Z.
+	assert.Equal(t, "2027-03-14T01:30:00Z",
+		time.Unix(metadata.FeedExpiresAt.Int64, 0).UTC().Format(time.RFC3339))
 }
 
 func TestStoreGtfsData_UnchangedFeedRefreshesExpiry(t *testing.T) {
@@ -729,7 +775,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 	serviceDate := time.Date(2025, 6, 15, 0, 0, 0, 0, time.UTC)
 
 	t.Run("empty agencies returns error", func(t *testing.T) {
-		_, err := latestAgencyExpiry(serviceDate, nil)
+		_, err := latestAgencyExpiry(serviceDate, nil, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot calculate feed expiry without an agency timezone")
 	})
@@ -738,7 +784,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		agencies := []Agency{
 			{ID: "agency_1", Timezone: "   "},
 		}
-		_, err := latestAgencyExpiry(serviceDate, agencies)
+		_, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `agency "agency_1" has empty timezone`)
 	})
@@ -747,7 +793,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		agencies := []Agency{
 			{ID: "agency_1", Timezone: "Invalid/Not_A_Timezone"},
 		}
-		_, err := latestAgencyExpiry(serviceDate, agencies)
+		_, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `agency "agency_1" has invalid timezone`)
 	})
@@ -756,7 +802,7 @@ func TestLatestAgencyExpiry(t *testing.T) {
 		agencies := []Agency{
 			{ID: "agency_1", Timezone: "America/Los_Angeles"},
 		}
-		expiry, err := latestAgencyExpiry(serviceDate, agencies)
+		expiry, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.NoError(t, err)
 
 		loc, err := time.LoadLocation("America/Los_Angeles")
@@ -772,12 +818,28 @@ func TestLatestAgencyExpiry(t *testing.T) {
 			{ID: "la_agency", Timezone: "America/Los_Angeles"},
 			{ID: "ny_agency_dup", Timezone: "America/New_York"},
 		}
-		expiry, err := latestAgencyExpiry(serviceDate, agencies)
+		expiry, err := latestAgencyExpiry(serviceDate, agencies, 0)
 		require.NoError(t, err)
 
 		locLA, err := time.LoadLocation("America/Los_Angeles")
 		require.NoError(t, err)
 		expected := time.Date(2025, 6, 15, 23, 59, 59, 0, locLA)
+		assert.Equal(t, expected, expiry)
+	})
+
+	t.Run("past-midnight trip extends expiry beyond end of day", func(t *testing.T) {
+		agencies := []Agency{
+			{ID: "agency_1", Timezone: "America/Los_Angeles"},
+		}
+		// A trip that runs until 25:30:00 = 25.5 h in nanoseconds since midnight.
+		pastMidnightNs := int64(25*time.Hour + 30*time.Minute)
+		expiry, err := latestAgencyExpiry(serviceDate, agencies, pastMidnightNs)
+		require.NoError(t, err)
+
+		loc, err := time.LoadLocation("America/Los_Angeles")
+		require.NoError(t, err)
+		midnight := time.Date(2025, 6, 15, 0, 0, 0, 0, loc)
+		expected := midnight.Add(time.Duration(pastMidnightNs))
 		assert.Equal(t, expected, expiry)
 	})
 }
@@ -791,7 +853,8 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		4: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
-		7: "20a5f4c81b81b48420bc3705a5b7a8ee0f662b69e201eff231a626941c420174",
+		7: "1a5f2f5129b604dfa0a9db349d9942861a2d127c52c98b892a8937902bddcadd",
+		8: "c714fa9d86be4b592bd6470755191c4ed8732b29596b2084e3081d398fc6119e",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -1118,23 +1181,45 @@ func TestDatabaseMigration_DropsRedundantPrefixIndexes(t *testing.T) {
 		assert.Zero(t, count, "expected index %s to be absent after migration", idx)
 	}
 
-	_, err = db.ExecContext(ctx, `CREATE INDEX idx_stop_times_trip_id ON stop_times (trip_id)`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `PRAGMA user_version = 6`)
+	createStmts := []string{
+		`CREATE INDEX idx_stop_times_trip_id ON stop_times (trip_id)`,
+		`CREATE INDEX idx_calendar_dates_service_id ON calendar_dates (service_id)`,
+		`CREATE INDEX idx_shapes_shape_id ON shapes (shape_id)`,
+		`CREATE INDEX idx_frequencies_trip_id ON frequencies (trip_id)`,
+	}
+	for _, stmt := range createStmts {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	for _, idx := range droppedIndexes {
+		var count int
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			idx,
+		).Scan(&count)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count, "expected index %s to exist before simulated v7 upgrade", idx)
+	}
+
+	_, err = db.ExecContext(ctx, `PRAGMA user_version = 7`)
 	require.NoError(t, err)
 
 	require.NoError(t, performDatabaseMigration(ctx, db))
 
-	var count int
-	err = db.QueryRowContext(
-		ctx,
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_stop_times_trip_id'`,
-	).Scan(&count)
-	require.NoError(t, err)
-	assert.Zero(t, count, "expected idx_stop_times_trip_id to be dropped on upgrade from v6")
+	for _, idx := range droppedIndexes {
+		var count int
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			idx,
+		).Scan(&count)
+		require.NoError(t, err)
+		assert.Zero(t, count, "expected index %s to be dropped on upgrade from v7", idx)
+	}
 
 	var version int
 	err = db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version)
 	require.NoError(t, err)
-	assert.Equal(t, schemaVersion, version)
+	assert.Equal(t, 8, version)
 }
