@@ -161,6 +161,11 @@ func TestAlertCreationTimeFetchFailure(t *testing.T) {
 		require.Equal(t, old, recovered[0].CreatedAt, "unchanged content keeps its timestamp")
 		require.Equal(t, got[1].CreatedAt, recovered[1].CreatedAt)
 	}
+	// The Windows clock can stand still for a whole poll, so wait for it to move
+	// past the first timestamp.
+	for !time.Now().After(old) {
+		time.Sleep(time.Millisecond)
+	}
 	edited := poll(makePayload(3, "Edited"))
 	require.Equal(t, "alert", edited[0].ID)
 	require.Equal(t, "Edited", edited[0].Header[0].Text)
