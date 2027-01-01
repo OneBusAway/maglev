@@ -854,6 +854,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		5: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		7: "1a5f2f5129b604dfa0a9db349d9942861a2d127c52c98b892a8937902bddcadd",
+		8: "c714fa9d86be4b592bd6470755191c4ed8732b29596b2084e3081d398fc6119e",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]
@@ -1149,4 +1150,76 @@ func TestMigrationClearsImportMetadataFromV2ThroughV4(t *testing.T) {
 			assert.Empty(t, fileHash)
 		})
 	}
+}
+
+func TestDatabaseMigration_DropsRedundantPrefixIndexes(t *testing.T) {
+	db, err := sql.Open(DriverName, ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("failed to close database: %v", err)
+		}
+	})
+
+	ctx := t.Context()
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	droppedIndexes := []string{
+		"idx_stop_times_trip_id",
+		"idx_calendar_dates_service_id",
+		"idx_shapes_shape_id",
+		"idx_frequencies_trip_id",
+	}
+	for _, idx := range droppedIndexes {
+		var count int
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			idx,
+		).Scan(&count)
+		require.NoError(t, err)
+		assert.Zero(t, count, "expected index %s to be absent after migration", idx)
+	}
+
+	createStmts := []string{
+		`CREATE INDEX idx_stop_times_trip_id ON stop_times (trip_id)`,
+		`CREATE INDEX idx_calendar_dates_service_id ON calendar_dates (service_id)`,
+		`CREATE INDEX idx_shapes_shape_id ON shapes (shape_id)`,
+		`CREATE INDEX idx_frequencies_trip_id ON frequencies (trip_id)`,
+	}
+	for _, stmt := range createStmts {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	for _, idx := range droppedIndexes {
+		var count int
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			idx,
+		).Scan(&count)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count, "expected index %s to exist before simulated v7 upgrade", idx)
+	}
+
+	_, err = db.ExecContext(ctx, `PRAGMA user_version = 7`)
+	require.NoError(t, err)
+
+	require.NoError(t, performDatabaseMigration(ctx, db))
+
+	for _, idx := range droppedIndexes {
+		var count int
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			idx,
+		).Scan(&count)
+		require.NoError(t, err)
+		assert.Zero(t, count, "expected index %s to be dropped on upgrade from v7", idx)
+	}
+
+	var version int
+	err = db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version)
+	require.NoError(t, err)
+	assert.Equal(t, 8, version)
 }

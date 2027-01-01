@@ -174,7 +174,8 @@ func createDB(config Config) (*sql.DB, error) {
 // Version 6 reimports cached feeds to restore explicit agency IDs.
 // Version 7 adds the feed_info table. The upgrade clears file_hash, so the
 // next startup re-imports the feed and fills the table.
-const schemaVersion = 7
+// Version 8 removes redundant PK-prefix indexes.
+const schemaVersion = 8
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)

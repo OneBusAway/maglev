@@ -479,8 +479,6 @@ CREATE INDEX IF NOT EXISTS idx_trips_service_id ON trips (service_id);
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stops_code ON stops (code);
 
-CREATE INDEX IF NOT EXISTS idx_stop_times_trip_id ON stop_times (trip_id);
-
 -- migrate
 DROP INDEX IF EXISTS idx_stop_times_stop_id;
 
@@ -489,9 +487,6 @@ CREATE INDEX IF NOT EXISTS idx_stop_times_stop_arrival ON stop_times (stop_id, a
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_stop_times_stop_id_trip_id ON stop_times (stop_id, trip_id);
-
--- migrate
-CREATE INDEX IF NOT EXISTS idx_calendar_dates_service_id ON calendar_dates (service_id);
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_block_trip_index_service_ids ON block_trip_index (service_ids);
@@ -543,12 +538,6 @@ CREATE INDEX IF NOT EXISTS idx_block_layover_block ON block_layover (block_id);
 
 -- migrate
 CREATE INDEX IF NOT EXISTS idx_trips_block_id ON trips (block_id);
-
--- migrate
-CREATE INDEX IF NOT EXISTS idx_shapes_shape_id ON shapes (shape_id);
-
--- migrate
-CREATE INDEX IF NOT EXISTS idx_frequencies_trip_id ON frequencies (trip_id);
 
 -- Problem reports for trips
 -- migrate
@@ -654,3 +643,15 @@ CREATE TABLE
         record_sub_id TEXT,
         field_value TEXT
     ) STRICT;
+
+-- migrate
+DROP INDEX IF EXISTS idx_stop_times_trip_id;
+
+-- migrate
+DROP INDEX IF EXISTS idx_calendar_dates_service_id;
+
+-- migrate
+DROP INDEX IF EXISTS idx_shapes_shape_id;
+
+-- migrate
+DROP INDEX IF EXISTS idx_frequencies_trip_id;
