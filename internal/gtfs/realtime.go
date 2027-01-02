@@ -1881,8 +1881,9 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 		logger.Warn("trip updates stale beyond threshold while sibling sub-feeds succeed, clearing trip data",
 			slog.String("feed", feedCfg.ID))
 	}
-	if hasNewData && manager.clearStaleAlerts(feedCfg.ID) {
-		logger.Warn("service alerts stale beyond 24h threshold while sibling sub-feeds succeed, clearing alert data", slog.String("feed", feedCfg.ID))
+	if manager.clearStaleAlerts(feedCfg.ID) {
+		logger.Warn("service alerts stale beyond 24h threshold, clearing alert data",
+			slog.String("feed", feedCfg.ID))
 	}
 	// Unguarded: when every sub-feed fails, the feed-wide clear can
 	// trail the vehicles' own clock by up to staleFeedThreshold.
