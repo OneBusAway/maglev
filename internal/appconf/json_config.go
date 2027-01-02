@@ -671,32 +671,64 @@ func IsHTTPURL(source string) bool {
 	return strings.HasPrefix(lowered, "http://") || strings.HasPrefix(lowered, "https://")
 }
 
-// validatePath checks a file path for security issues
+// validatePath checks a file path for security issues.
 func validatePath(path, fieldName string) error {
-	if path == "" {
+	if path == "" || path == ":memory:" {
 		return nil
 	}
 
-	// Special case: allow :memory: for SQLite
-	if path == ":memory:" {
-		return nil
+	// Only data-path is interpreted by SQLite, which treats opaque file: URIs as
+	// filesystem paths; decoding first prevents traversal via "file:../" or %2e%2e.
+	if fieldName == "data-path" && isOpaqueSQLiteFileURI(path) {
+		decoded, err := decodeSQLiteFileURIPath(path)
+		if err != nil {
+			return fmt.Errorf("%s has invalid file: URI: %w", fieldName, err)
+		}
+		path = decoded
+		if path == "" || path == ":memory:" {
+			return nil
+		}
 	}
 
-	// Normalize the path
 	cleanPath := filepath.Clean(path)
 
-	// Check if the cleaned path tries to escape using ..
-	if strings.HasPrefix(cleanPath, "..") {
+	// Match ".." as a path segment rather than a prefix so names like "..gtfs.db" stay valid.
+	if cleanPath == ".." || strings.HasPrefix(cleanPath, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("%s cannot start with '..' for security reasons", fieldName)
 	}
 
-	// Check for path traversal sequences in the middle of the path
+	// Check for path traversal sequences in the middle of the path.
 	if strings.Contains(cleanPath, string(filepath.Separator)+".."+string(filepath.Separator)) ||
 		strings.HasSuffix(cleanPath, string(filepath.Separator)+"..") {
 		return fmt.Errorf("%s cannot contain path traversal sequences for security reasons", fieldName)
 	}
 
 	return nil
+}
+
+// SQLite treats only a lowercase "file:" prefix as a URI; any other casing is
+// opened as a literal filename (matching databaseFile in internal/gtfs/feed_file.go).
+func isOpaqueSQLiteFileURI(path string) bool {
+	return strings.HasPrefix(path, "file:") && !strings.HasPrefix(path, "file://")
+}
+
+func decodeSQLiteFileURIPath(rawURI string) (string, error) {
+	uri, err := url.Parse(rawURI)
+	if err != nil {
+		return "", err
+	}
+	rawPath := uri.Path
+	if rawPath == "" {
+		// url.Parse already unescapes uri.Path, so only uri.Opaque needs decoding
+		// to avoid rejecting literal percent signs like "file:/tmp/100%25.db".
+		decoded, err := url.PathUnescape(uri.Opaque)
+		if err != nil {
+			return "", err
+		}
+		rawPath = decoded
+	}
+	// SQLite URIs always use '/' separators, even on Windows.
+	return filepath.FromSlash(rawPath), nil
 }
 
 // ToAppConfig converts JSONConfig to appconf.Config
