@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/OneBusAway/go-gtfs"
 	"github.com/stretchr/testify/assert"
@@ -98,8 +99,101 @@ func TestGtfsRealtimeExports_InvalidAgencyID(t *testing.T) {
 			t.Run(path+agencyID, func(t *testing.T) {
 				resp, _ := getRaw(t, api, exportURL(path, agencyID+".pb"), nil)
 				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+				assert.Equal(t, "no-cache, no-store, must-revalidate", resp.Header.Get("Cache-Control"))
+				assert.Empty(t, resp.Header.Get("ETag"))
 			})
 		}
+	}
+}
+
+func TestGtfsRealtimeExports_EmptyFeedsStayStableAcrossSnapshotRebuild(t *testing.T) {
+	api := newAlertsTestAPI(t)
+	responses := make(map[string][]byte, len(gtfsRealtimeExportPaths))
+	etags := make(map[string]string, len(gtfsRealtimeExportPaths))
+	for _, path := range gtfsRealtimeExportPaths {
+		url := exportURL(path, "nope.pb")
+		first, body := getRaw(t, api, url, nil)
+		require.Equal(t, http.StatusOK, first.StatusCode)
+		feed := decodeFeed(t, body)
+		require.Empty(t, feed.GetEntity())
+		require.NotNil(t, feed.GetHeader().Timestamp)
+		responses[path] = body
+		etags[path] = first.Header.Get("ETag")
+
+		second, secondBody := getRaw(t, api, url, nil)
+		assert.Equal(t, body, secondBody)
+		assert.Equal(t, etags[path], second.Header.Get("ETag"))
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+	api.GtfsManager.MockResetRealTimeData()
+	for _, path := range gtfsRealtimeExportPaths {
+		url := exportURL(path, "nope.pb")
+		rebuilt, body := getRaw(t, api, url, nil)
+		assert.Equal(t, responses[path], body)
+		assert.Equal(t, etags[path], rebuilt.Header.Get("ETag"))
+	}
+}
+
+func TestGtfsRealtimeExports_EmptyFeedTimestampDoesNotMoveBack(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		setData  func(*RestAPI)
+		setEmpty func(*RestAPI)
+	}{
+		{
+			name: "vehicle positions",
+			path: gtfsRealtimeExportPaths[0],
+			setData: func(api *RestAPI) {
+				api.GtfsManager.MockSetAgencyVehicles("_test", testdata.Raba.ID,
+					[]gtfs.Vehicle{positionedVehicle("V1", 47.6)})
+			},
+			setEmpty: func(api *RestAPI) {
+				api.GtfsManager.MockSetAgencyVehicles("_test", testdata.Raba.ID, nil)
+			},
+		},
+		{
+			name: "trip updates",
+			path: gtfsRealtimeExportPaths[2],
+			setData: func(api *RestAPI) {
+				api.GtfsManager.MockSetAgencyTripUpdates("_test", testdata.Raba.ID,
+					[]gtfs.Trip{predictedTrip("T1", "S1")})
+			},
+			setEmpty: func(api *RestAPI) {
+				api.GtfsManager.MockSetAgencyTripUpdates("_test", testdata.Raba.ID, nil)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newAlertsTestAPI(t)
+			url := exportURL(tt.path, testdata.Raba.ID+".pb")
+
+			time.Sleep(1100 * time.Millisecond)
+			tt.setData(api)
+			dataResponse, dataBody := getRaw(t, api, url, nil)
+			require.Equal(t, http.StatusOK, dataResponse.StatusCode)
+			dataFeed := decodeFeed(t, dataBody)
+			require.Len(t, dataFeed.GetEntity(), 1)
+			require.NotNil(t, dataFeed.GetHeader().Timestamp)
+
+			tt.setEmpty(api)
+			emptyResponse, emptyBody := getRaw(t, api, url, nil)
+			require.Equal(t, http.StatusOK, emptyResponse.StatusCode)
+			emptyFeed := decodeFeed(t, emptyBody)
+			require.Empty(t, emptyFeed.GetEntity())
+			require.NotNil(t, emptyFeed.GetHeader().Timestamp)
+			assert.GreaterOrEqual(t, emptyFeed.GetHeader().GetTimestamp(),
+				dataFeed.GetHeader().GetTimestamp(), "empty header must not predate the last data header")
+
+			tt.setEmpty(api)
+			rebuiltResponse, rebuiltBody := getRaw(t, api, url, nil)
+			assert.Equal(t, emptyBody, rebuiltBody)
+			assert.Equal(t, emptyResponse.Header.Get("ETag"), rebuiltResponse.Header.Get("ETag"))
+			assert.Equal(t, emptyFeed.GetHeader().GetTimestamp(), decodeFeed(t, rebuiltBody).GetHeader().GetTimestamp())
+		})
 	}
 }
 
@@ -116,10 +210,19 @@ func TestGtfsRealtimeExports_GzipKeepsTheETag(t *testing.T) {
 			identity, _ := getRaw(t, api, url, http.Header{"Accept-Encoding": {"identity"}})
 			require.Equal(t, "gzip", compressed.Header.Get("Content-Encoding"))
 			assert.Equal(t, identity.Header.Get("ETag"), compressed.Header.Get("ETag"))
+			assert.Equal(t, "Accept-Encoding", compressed.Header.Get("Vary"))
+			assert.Equal(t, "Accept-Encoding", identity.Header.Get("Vary"))
+
+			unchanged, _ := getRaw(t, api, url, http.Header{"Accept-Encoding": {"identity"}})
+			assert.Equal(t, identity.Header.Get("ETag"), unchanged.Header.Get("ETag"))
 
 			gzipped.Set("If-None-Match", compressed.Header.Get("ETag"))
-			notModified, _ := getRaw(t, api, url, gzipped)
+			notModified, body := getRaw(t, api, url, gzipped)
 			assert.Equal(t, http.StatusNotModified, notModified.StatusCode)
+			assert.Empty(t, body)
+			assert.Equal(t, compressed.Header.Get("ETag"), notModified.Header.Get("ETag"))
+			assert.Equal(t, "public, max-age=30", notModified.Header.Get("Cache-Control"))
+			assert.Equal(t, "Accept-Encoding", notModified.Header.Get("Vary"))
 		})
 	}
 }

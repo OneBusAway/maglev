@@ -75,8 +75,7 @@ type mergedRealtime struct {
 	alerts                   alertIndex
 	alertFeedsByAgency       map[string]agencyAlertFeed
 	tripUpdatesByAgency      map[string]AgencyTripUpdates
-	// alertsSince is the first snapshot's build time, the header time of an
-	// agency that has had no alerts since then.
+	// alertsSince is the first snapshot's build time, used for empty feeds.
 	alertsSince time.Time
 	builtAt     time.Time
 }
@@ -110,6 +109,112 @@ func (manager *Manager) mergedRealtime() *mergedRealtime {
 		return m
 	}
 	return emptyMergedRealtime
+}
+
+func (manager *Manager) realtimeFallbackTimestamp(merged *mergedRealtime) time.Time {
+	if !merged.alertsSince.IsZero() {
+		return merged.alertsSince
+	}
+	return manager.serverStartTime()
+}
+
+func (manager *Manager) serverStartTime() time.Time {
+	manager.startedAtOnce.Do(func() {
+		if manager.startedAt.IsZero() {
+			manager.startedAt = time.Now()
+		}
+	})
+	return manager.startedAt
+}
+
+type agencyFeedTimestampState struct {
+	timestamp  time.Time
+	snapshotAt time.Time
+	isEmpty    bool
+}
+
+type agencyFeedTimestampKind uint8
+
+const (
+	vehiclePositionTimestamp agencyFeedTimestampKind = iota
+	tripUpdateTimestamp
+)
+
+// stabilizeAgencyFeedTimestamp keeps headers monotonic for each agency and
+// export. An empty feed is dated when it becomes empty, then keeps that time
+// until data returns. A late reader of an older snapshot cannot roll state back.
+func (manager *Manager) stabilizeAgencyFeedTimestamp(
+	agencyID string,
+	timestamp time.Time,
+	isEmpty bool,
+	merged *mergedRealtime,
+	kind agencyFeedTimestampKind,
+) time.Time {
+	fallback := manager.realtimeFallbackTimestamp(merged)
+	if timestamp.IsZero() {
+		timestamp = fallback
+	}
+
+	manager.feedTimestampMutex.Lock()
+	defer manager.feedTimestampMutex.Unlock()
+
+	states := manager.vehiclePositionFeedTimes
+	if kind == tripUpdateTimestamp {
+		states = manager.tripUpdateFeedTimes
+	}
+	if states == nil {
+		states = make(map[string]agencyFeedTimestampState)
+		if kind == tripUpdateTimestamp {
+			manager.tripUpdateFeedTimes = states
+		} else {
+			manager.vehiclePositionFeedTimes = states
+		}
+	}
+
+	previous, found := states[agencyID]
+	if found && !previous.snapshotAt.IsZero() &&
+		(merged.builtAt.IsZero() || merged.builtAt.Before(previous.snapshotAt)) {
+		return maxFeedHeaderTimestamp(previous.timestamp, timestamp)
+	}
+
+	if isEmpty {
+		switch {
+		case !found:
+			timestamp = fallback
+		case previous.snapshotAt.IsZero() && !merged.builtAt.IsZero():
+			timestamp = maxFeedHeaderTimestamp(fallback, previous.timestamp)
+		case previous.isEmpty:
+			timestamp = previous.timestamp
+		default:
+			timestamp = strictlyNewerFeedHeader(merged.builtAt, previous.timestamp)
+		}
+	} else if found && previous.isEmpty {
+		timestamp = strictlyNewerFeedHeader(timestamp, previous.timestamp)
+	} else {
+		timestamp = maxFeedHeaderTimestamp(timestamp, previous.timestamp)
+	}
+
+	states[agencyID] = agencyFeedTimestampState{
+		timestamp:  timestamp,
+		snapshotAt: merged.builtAt,
+		isEmpty:    isEmpty,
+	}
+	return timestamp
+}
+
+func maxFeedHeaderTimestamp(candidate, previous time.Time) time.Time {
+	if previous.After(candidate) {
+		return previous
+	}
+	return candidate
+}
+
+func strictlyNewerFeedHeader(candidate, previous time.Time) time.Time {
+	minimum := previous.Add(time.Second)
+	if candidate.Before(minimum) {
+		return minimum
+	}
+	return candidate
 }
 
 // clone returns a shallow copy whose maps and slices can be mutated without
@@ -1797,7 +1902,7 @@ func (manager *Manager) rebuildMergedRealtimeLocked() {
 		vehiclePositionsByAgency: manager.buildVehiclePositionsByAgency(vehicleFeedIDs, builtAt),
 		alerts:                   idx,
 		alertFeedsByAgency:       manager.buildAlertFeedsByAgency(alertFeedIDs, previous, builtAt),
-		tripUpdatesByAgency:      manager.buildTripUpdatesByAgency(feedIDs, builtAt),
+		tripUpdatesByAgency:      manager.buildTripUpdatesByAgency(feedIDs),
 		alertsSince:              alertsSince,
 		builtAt:                  builtAt,
 	})

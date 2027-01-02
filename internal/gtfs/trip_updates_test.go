@@ -180,20 +180,75 @@ func TestTripUpdatesForAgency_Timestamps(t *testing.T) {
 		assert.True(t, newer.Equal(updates.Timestamp))
 	})
 
-	t.Run("an agency with no trip updates is dated at the snapshot", func(t *testing.T) {
+	t.Run("an agency with no trip updates uses the first snapshot time", func(t *testing.T) {
 		manager := newTripUpdatesTestManager("feed")
 		setFeedTrips(manager, "feed", older, map[string]string{"T1": "A"}, tripOnRoute("T1", "R1"))
 
 		updates := manager.TripUpdatesForAgency("nope")
 		assert.Empty(t, updates.TripUpdates)
-		assert.True(t, manager.mergedRealtime().builtAt.Equal(updates.Timestamp))
+		assert.NotZero(t, updates.Timestamp)
+		setFeedTrips(manager, "feed", older, map[string]string{"T1": "A"}, tripOnRoute("T1", "R1"))
+		assert.Equal(t, updates.Timestamp, manager.TripUpdatesForAgency("nope").Timestamp)
 	})
 
-	t.Run("a server without realtime feeds dates it now", func(t *testing.T) {
+	t.Run("trip updates with no stored data time use the first snapshot time", func(t *testing.T) {
+		manager := newTripUpdatesTestManager("feed")
+		setFeedTrips(manager, "feed", older, map[string]string{"T1": "A"}, tripOnRoute("T1", "R1"))
+		manager.realTimeMutex.Lock()
+		manager.feedTripDataTime["feed"] = time.Time{}
+		manager.rebuildMergedRealtimeLocked()
+		manager.realTimeMutex.Unlock()
+
+		updates := manager.TripUpdatesForAgency("A")
+		require.Len(t, updates.TripUpdates, 1)
+		assert.True(t, updates.TripUpdates[0].Timestamp.IsZero())
+		assert.Equal(t, manager.mergedRealtime().alertsSince, updates.Timestamp)
+		manager.realTimeMutex.Lock()
+		manager.rebuildMergedRealtimeLocked()
+		manager.realTimeMutex.Unlock()
+		assert.Equal(t, updates.Timestamp, manager.TripUpdatesForAgency("A").Timestamp)
+	})
+
+	t.Run("trip updates without a header time use the fetch time", func(t *testing.T) {
+		manager := newTripUpdatesTestManager("feed")
 		before := time.Now()
-		updates := newTestManager().TripUpdatesForAgency("A")
+		setFeedTrips(manager, "feed", time.Time{}, map[string]string{"T1": "A"}, tripOnRoute("T1", "R1"))
+
+		updates := manager.TripUpdatesForAgency("A")
+		require.Len(t, updates.TripUpdates, 1)
 		assert.False(t, updates.Timestamp.Before(before))
 	})
+}
+
+func TestTripUpdatesTimestampSurvivesStaleExpiryAndDataReturn(t *testing.T) {
+	now := time.Now()
+	dataTime := now.Add(10 * time.Minute)
+	manager := newTripUpdatesTestManager("feed")
+	setFeedTrips(manager, "feed", dataTime, map[string]string{"T1": "A"}, tripOnRoute("T1", "R1"))
+	manager.feedTripLastSuccess = map[string]time.Time{
+		"feed": now,
+	}
+
+	populated := manager.TripUpdatesForAgency("A")
+	require.Len(t, populated.TripUpdates, 1)
+	assert.Equal(t, dataTime, populated.Timestamp)
+
+	manager.feedTripLastSuccess["feed"] = now.Add(-staleFeedThreshold - time.Second)
+	require.True(t, manager.clearStaleTripUpdates("feed"))
+	empty := manager.TripUpdatesForAgency("A")
+	assert.Empty(t, empty.TripUpdates)
+	assert.GreaterOrEqual(t, empty.Timestamp, populated.Timestamp.Add(time.Second),
+		"producer clock is ahead of the manager; empty transition must still advance")
+
+	manager.realTimeMutex.Lock()
+	manager.rebuildMergedRealtimeLocked()
+	manager.realTimeMutex.Unlock()
+	assert.Equal(t, empty.Timestamp, manager.TripUpdatesForAgency("A").Timestamp)
+
+	setFeedTrips(manager, "feed", dataTime.Add(-time.Hour), map[string]string{"T2": "A"}, tripOnRoute("T2", "R1"))
+	returned := manager.TripUpdatesForAgency("A")
+	require.Len(t, returned.TripUpdates, 1)
+	assert.GreaterOrEqual(t, returned.Timestamp, empty.Timestamp.Add(time.Second))
 }
 
 func TestAgencyTripUpdatesEncoded(t *testing.T) {

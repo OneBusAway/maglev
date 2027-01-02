@@ -171,28 +171,20 @@ func TestVehiclePositionsForAgency_Timestamp(t *testing.T) {
 		assert.Equal(t, now.Add(-time.Minute), manager.VehiclePositionsForAgency("agency-A").Timestamp)
 	})
 
-	t.Run("no fresh vehicles uses the build time", func(t *testing.T) {
+	t.Run("no fresh vehicles use the first snapshot timestamp", func(t *testing.T) {
 		manager := newTestManager()
 		seedAgencyFeed(manager, "feed-a", "agency-A", now.Add(-time.Hour), now, exportVehicle("V1", now.Add(-time.Hour)))
-		before := time.Now()
 		rebuild(manager)
 
 		positions := manager.VehiclePositionsForAgency("agency-A")
 		assert.Empty(t, positions.Vehicles)
-		assert.False(t, positions.Timestamp.Before(before))
+		assert.NotZero(t, positions.Timestamp)
 		assert.Equal(t, positions.Timestamp, manager.VehiclePositionsForAgency("nope").Timestamp)
+		rebuild(manager)
+		assert.Equal(t, positions.Timestamp, manager.VehiclePositionsForAgency("agency-A").Timestamp)
 	})
 
-	t.Run("before the first snapshot", func(t *testing.T) {
-		manager := newTestManager()
-		before := time.Now()
-
-		positions := manager.VehiclePositionsForAgency("agency-A")
-		assert.Empty(t, positions.Vehicles)
-		assert.False(t, positions.Timestamp.Before(before), "a server without realtime feeds still sends a current header time")
-	})
-
-	t.Run("a cloned snapshot keeps its build time", func(t *testing.T) {
+	t.Run("a cloned snapshot keeps the first snapshot fallback", func(t *testing.T) {
 		manager := newTestManager()
 		rebuild(manager)
 		builtAt := manager.VehiclePositionsForAgency("agency-A").Timestamp
@@ -201,14 +193,89 @@ func TestVehiclePositionsForAgency_Timestamp(t *testing.T) {
 		assert.Equal(t, builtAt, manager.VehiclePositionsForAgency("agency-A").Timestamp)
 	})
 
-	t.Run("a feed without a data time uses the build time", func(t *testing.T) {
+	t.Run("a feed without a data time uses the first snapshot time", func(t *testing.T) {
 		manager := newTestManager()
 		seedAgencyFeed(manager, "feed-a", "agency-A", time.Time{}, now, exportVehicle("V1", now))
-		before := time.Now()
 		rebuild(manager)
 
-		assert.False(t, manager.VehiclePositionsForAgency("agency-A").Timestamp.Before(before))
+		positions := manager.VehiclePositionsForAgency("agency-A")
+		require.Len(t, positions.Vehicles, 1)
+		assert.Equal(t, manager.mergedRealtime().alertsSince, positions.Timestamp)
+		rebuild(manager)
+		assert.Equal(t, positions.Timestamp, manager.VehiclePositionsForAgency("agency-A").Timestamp)
 	})
+}
+
+func TestVehiclePositionsTimestampSurvivesStaleExpiryAndDataReturn(t *testing.T) {
+	now := time.Now()
+	dataTime := now.Add(10 * time.Minute)
+	manager := newTestManager()
+	seedAgencyFeed(manager, "feed-a", "agency-A", dataTime, now, exportVehicle("V1", now))
+	manager.feedVehicleLastSuccess = map[string]time.Time{
+		"feed-a": now,
+	}
+	rebuild(manager)
+
+	populated := manager.VehiclePositionsForAgency("agency-A")
+	require.Len(t, populated.Vehicles, 1)
+	assert.Equal(t, dataTime, populated.Timestamp)
+
+	staleReportedAt := now.Add(-vehiclePositionsMaxAge - time.Second)
+	manager.feedVehicles["feed-a"][0].Timestamp = &staleReportedAt
+	rebuild(manager)
+	expired := manager.VehiclePositionsForAgency("agency-A")
+	assert.Empty(t, expired.Vehicles)
+	assert.GreaterOrEqual(t, expired.Timestamp, populated.Timestamp.Add(time.Second),
+		"producer clock is ahead of the manager; empty transition must still advance")
+
+	rebuild(manager)
+	assert.Equal(t, expired.Timestamp, manager.VehiclePositionsForAgency("agency-A").Timestamp)
+
+	manager.feedVehicleLastSuccess["feed-a"] = now.Add(-staleFeedThreshold - time.Second)
+	require.True(t, manager.clearStaleVehicles("feed-a"))
+	empty := manager.VehiclePositionsForAgency("agency-A")
+	assert.Empty(t, empty.Vehicles)
+	assert.GreaterOrEqual(t, empty.Timestamp, expired.Timestamp)
+
+	rebuild(manager)
+	assert.Equal(t, empty.Timestamp, manager.VehiclePositionsForAgency("agency-A").Timestamp)
+
+	seedAgencyFeed(manager, "feed-a", "agency-A", dataTime.Add(-time.Hour), now, exportVehicle("V2", now))
+	rebuild(manager)
+	returned := manager.VehiclePositionsForAgency("agency-A")
+	require.Len(t, returned.Vehicles, 1)
+	assert.GreaterOrEqual(t, returned.Timestamp, empty.Timestamp.Add(time.Second))
+}
+
+func TestAgencyFeedHeadersSurviveFullFeedClear(t *testing.T) {
+	now := time.Now()
+	dataTime := now.Add(10 * time.Minute)
+	manager := newTestManager()
+	seedAgencyFeed(manager, "feed", "A", dataTime, now, exportVehicle("V1", now))
+	manager.realTimeMutex.Lock()
+	manager.storeFeedTrips("feed", tripAttribution{
+		kept:     []gtfs.Trip{tripOnRoute("T1", "R1")},
+		agencies: map[string]string{"T1": "A"},
+	}, dataTime)
+	manager.rebuildMergedRealtimeLocked()
+	manager.realTimeMutex.Unlock()
+
+	positions := manager.VehiclePositionsForAgency("A")
+	updates := manager.TripUpdatesForAgency("A")
+	require.Len(t, positions.Vehicles, 1)
+	require.Len(t, updates.TripUpdates, 1)
+
+	manager.clearFeedData("feed")
+	emptyPositions := manager.VehiclePositionsForAgency("A")
+	emptyUpdates := manager.TripUpdatesForAgency("A")
+	assert.Empty(t, emptyPositions.Vehicles)
+	assert.Empty(t, emptyUpdates.TripUpdates)
+	assert.GreaterOrEqual(t, emptyPositions.Timestamp, positions.Timestamp.Add(time.Second))
+	assert.GreaterOrEqual(t, emptyUpdates.Timestamp, updates.Timestamp.Add(time.Second))
+
+	rebuild(manager)
+	assert.Equal(t, emptyPositions.Timestamp, manager.VehiclePositionsForAgency("A").Timestamp)
+	assert.Equal(t, emptyUpdates.Timestamp, manager.TripUpdatesForAgency("A").Timestamp)
 }
 
 func TestVehicleDataTime(t *testing.T) {

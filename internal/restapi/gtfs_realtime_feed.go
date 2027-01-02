@@ -24,7 +24,7 @@ func newVehiclePositionsFeed(positions internalgtfs.AgencyVehiclePositions) *gtf
 	feed := &gtfsrt.FeedMessage{
 		Header: &gtfsrt.FeedHeader{
 			GtfsRealtimeVersion: proto.String(internalgtfs.GtfsRealtimeVersion),
-			Timestamp:           proto.Uint64(uint64(positions.Timestamp.Unix())),
+			Timestamp:           proto.Uint64(realtimeTimestampSeconds(positions.Timestamp)),
 		},
 		Entity: make([]*gtfsrt.FeedEntity, 0, len(positions.Vehicles)),
 	}
@@ -114,7 +114,7 @@ func newTripUpdatesFeed(updates internalgtfs.AgencyTripUpdates) *gtfsrt.FeedMess
 	feed := &gtfsrt.FeedMessage{
 		Header: &gtfsrt.FeedHeader{
 			GtfsRealtimeVersion: proto.String(internalgtfs.GtfsRealtimeVersion),
-			Timestamp:           proto.Uint64(uint64(updates.Timestamp.Unix())),
+			Timestamp:           proto.Uint64(realtimeTimestampSeconds(updates.Timestamp)),
 		},
 		Entity: make([]*gtfsrt.FeedEntity, 0, len(updates.TripUpdates)),
 	}
@@ -125,6 +125,13 @@ func newTripUpdatesFeed(updates internalgtfs.AgencyTripUpdates) *gtfsrt.FeedMess
 		})
 	}
 	return feed
+}
+
+func realtimeTimestampSeconds(timestamp time.Time) uint64 {
+	if timestamp.IsZero() {
+		return 0
+	}
+	return uint64(timestamp.Unix())
 }
 
 func exportTripUpdate(update internalgtfs.TripUpdate) *gtfsrt.TripUpdate {
