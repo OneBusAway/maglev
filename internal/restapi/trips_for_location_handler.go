@@ -819,9 +819,9 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	latestEnd := latestTripEnd(trips)
 
 	// Every entry needs its agency's resolver regardless of includeSchedule, and
-	// the block lookup below needs that same agency's query-day and previous-day
-	// service IDs — fetched once per agency here rather than the block lookup
-	// querying it again itself.
+	// the block lookup below reuses that same agency's service IDs across the
+	// lookback window so multi-day trips keep their block neighbors without
+	// querying the calendar again.
 	services := make(map[string]serviceIDsByDay, len(agencyIDs))
 	serviceDatesByAgency := make(map[string]*serviceDateResolver, len(agencyIDs))
 	for agencyID := range agencyIDs {
@@ -860,9 +860,17 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			}
 
 			agencyServices := services[agencyID]
-			serviceIDs := make([]string, 0, len(agencyServices.QueryDay)+len(agencyServices.PreviousDay))
+			totalServiceIDs := len(agencyServices.QueryDay) + len(agencyServices.PreviousDay)
+			for _, dayServices := range agencyServices.EarlierDays {
+				totalServiceIDs += len(dayServices)
+			}
+			serviceIDs := make([]string, 0, totalServiceIDs)
 			serviceIDs = append(serviceIDs, agencyServices.QueryDay...)
 			serviceIDs = append(serviceIDs, agencyServices.PreviousDay...)
+			// Include EarlierDays so trips running past 48:00:00 keep their block neighbors.
+			for _, dayServices := range agencyServices.EarlierDays {
+				serviceIDs = append(serviceIDs, dayServices...)
+			}
 			params := gtfsdb.GetTripsByBlockIDsParams{
 				BlockIds:   blockIDsNull,
 				ServiceIds: dedupeStrings(serviceIDs),

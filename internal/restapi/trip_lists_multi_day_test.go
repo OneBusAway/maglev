@@ -232,3 +232,60 @@ func TestRunningDayOffset_FailedLookupUsesTheFeedBound(t *testing.T) {
 	assert.Equal(t, -4, api.runningDayOffsetForStops(ctx, queryDay, time.UTC, now, []string{"bus-a"}), "stops")
 	assert.Equal(t, -4, api.runningDayOffsetForRoute(ctx, queryDay, time.UTC, now, "bus-route"), "route")
 }
+
+// TestTripsForLocation_MultiDayBlockNeighbors verifies that a trip running from
+// an earlier service day keeps its previous and next block neighbors when
+// includeSchedule=true, even while another service runs on the query day and
+// previous day.
+func TestTripsForLocation_MultiDayBlockNeighbors(t *testing.T) {
+	for _, scenario := range multiDayScenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			date := strings.ReplaceAll(scenario.serviceDate, "-", "")
+			files := multiDayFixtureFiles(scenario.timezone)
+			files["routes.txt"] += "other-route," + multiDayAgencyID + ",other-route,Other Route,2\n"
+			files["calendar.txt"] = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+				multiDayServiceID + ",1,1,1,1,1,1,1," + date + "," + date + "\n" +
+				"other-day-svc,1,1,1,1,1,1,1,20250101,20991231\n"
+			files["trips.txt"] = "route_id,service_id,trip_id,block_id,shape_id\n" +
+				multiDayRouteID + "," + multiDayServiceID + ",leg-1,multi-day-block,line\n" +
+				"other-route," + multiDayServiceID + ",leg-2,multi-day-block,line\n" +
+				multiDayRouteID + "," + multiDayServiceID + ",leg-3,multi-day-block,line\n" +
+				multiDayRouteID + ",other-day-svc,other-day-trip,multi-day-block,line\n"
+			files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon\n" +
+				"west,West,10.0,76.00\n" +
+				"east,East,10.0,76.04\n"
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"leg-1,10:00:00,10:00:00,west,1\nleg-1,30:00:00,30:00:00,east,2\n" +
+				"leg-2,31:00:00,31:00:00,east,1\nleg-2,58:00:00,58:00:00,west,2\n" +
+				"leg-3,58:10:00,58:10:00,west,1\nleg-3,60:00:00,60:00:00,east,2\n" +
+				"other-day-trip,12:00:00,12:00:00,west,1\nother-day-trip,12:30:00,12:30:00,east,2\n"
+			files["shapes.txt"] = "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" +
+				"line,10.0,76.00,1\nline,10.0,76.04,2\n"
+
+			serviceDayStart := scenario.serviceDayStart(t)
+			queryTime := serviceDayStart.Add(55 * time.Hour)
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime),
+				"trip-list-multiday-neighbors.zip", files)
+
+			resp, model := callAPIHandler[TripsForLocationResponse](t, api, fmt.Sprintf(
+				"/api/where/trips-for-location.json?lat=10.0&lon=76.02&latSpan=0.1&lonSpan=0.1&key=TEST&includeSchedule=true&time=%d",
+				queryTime.UnixMilli()))
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			gotIndex := -1
+			wantTripID := multiDayAgencyID + "_leg-2"
+			for i, entry := range model.Data.List {
+				if entry.TripId == wantTripID {
+					gotIndex = i
+					break
+				}
+			}
+			require.NotEqual(t, -1, gotIndex, "expected %s in trips-for-location response", wantTripID)
+			entry := model.Data.List[gotIndex]
+			assert.Equal(t, serviceDayStart.UnixMilli(), entry.ServiceDate)
+			require.NotNil(t, entry.Schedule)
+			assert.Equal(t, multiDayAgencyID+"_leg-1", entry.Schedule.PreviousTripId)
+			assert.Equal(t, multiDayAgencyID+"_leg-3", entry.Schedule.NextTripId)
+		})
+	}
+}
