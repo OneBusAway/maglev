@@ -1,12 +1,9 @@
 package restapi
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -17,7 +14,6 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
-	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -2424,66 +2420,6 @@ func TestSelectFrequency(t *testing.T) {
 		"a time before all windows falls back to the first row")
 }
 
-func TestBuildTripSchedule_ShapeLookupFailureLogsAndContinues(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
-
-	ctx := context.Background()
-
-	trips, err := api.GtfsManager.GetTrips(ctx, 100)
-	require.NoError(t, err)
-	require.NotEmpty(t, trips)
-
-	tripRow, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, trips[0].ID)
-	require.NoError(t, err)
-
-	agencies := mustGetAgencies(t, api)
-	require.NotEmpty(t, agencies)
-
-	agency := agencies[0]
-	loc, err := time.LoadLocation(agency.Timezone)
-	require.NoError(t, err)
-
-	originalQueries := api.GtfsManager.GtfsDB.Queries
-	t.Cleanup(func() { api.GtfsManager.GtfsDB.Queries = originalQueries })
-	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(&shapeFetchFailureDB{
-		DBTX:     api.GtfsManager.GtfsDB.DB,
-		failWith: errors.New("forced shape lookup failure"),
-	})
-
-	var logBuf bytes.Buffer
-	previousLogger := slog.Default()
-
-	slog.SetDefault(
-		logging.NewStructuredLogger(&logBuf, slog.LevelWarn),
-	)
-
-	t.Cleanup(func() {
-		slog.SetDefault(previousLogger)
-	})
-
-	now := time.Now().In(loc)
-	schedule, err := api.BuildTripSchedule(
-		ctx,
-		agency.ID,
-		now,
-		&tripRow,
-		loc,
-		now,
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, schedule)
-
-	assert.Contains(
-		t,
-		logBuf.String(),
-		"BuildTripSchedule: failed to get shape points",
-	)
-	assert.Contains(t, logBuf.String(), tripRow.ID)
-	assert.Contains(t, logBuf.String(), "forced shape lookup failure")
-}
-
 func TestAbsorbSlack(t *testing.T) {
 	clockSeconds := func(hour, minute int) int64 { return int64(hour*3600 + minute*60) }
 	// Trip A dwells 2 minutes at seq 1, 5 minutes at seq 2 and none at
@@ -2608,7 +2544,7 @@ func slackTestSnapshot(trips ...slackTestTrip) *scheduledBlockSnapshot {
 	snap := &scheduledBlockSnapshot{StopIndex: map[scheduledStopKey]int{}}
 	blockTrips := make([]blockTripData, len(trips))
 	for i, trip := range trips {
-		blockTrips[i] = blockTripData{id: trip.id, stopTimes: make([]gtfsdb.GetBlockStopTimesForTripIDsRow, len(trip.stops))}
+		blockTrips[i] = blockTripData{id: trip.id, stopTimes: make([]gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow, len(trip.stops))}
 		for k, times := range trip.stops {
 			snap.StopIndex[scheduledStopKey{TripID: trip.id, StopSequenceInTrip: k + 1}] = len(snap.Stops)
 			snap.Stops = append(snap.Stops, blockStopMetric{
@@ -2892,6 +2828,23 @@ func TestBuildTripStatus_ShapelessTripTotalDistance(t *testing.T) {
 			assert.InDelta(t, utils.Distance(37.7749, -122.4194, 37.7849, -122.4094), status.TotalDistanceAlongTrip, 0.01)
 		})
 	}
+}
+
+// A schedule reads its distances from the import, so a trip without a shape
+// must have them measured stop to stop there too.
+func TestBuildTripSchedule_ShapelessTripDistances(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 10, 0, 0, time.UTC)
+	serviceDate := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "shapeless.zip", agencyPrefixFiles())
+	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(t.Context(), "other-trip")
+	require.NoError(t, err)
+
+	schedule, err := api.BuildTripSchedule(t.Context(), "other", serviceDate, &trip, time.UTC, now)
+
+	require.NoError(t, err)
+	require.Len(t, schedule.StopTimes, 2)
+	assert.Zero(t, schedule.StopTimes[0].DistanceAlongTrip)
+	assert.InDelta(t, utils.Distance(37.7749, -122.4194, 37.7849, -122.4094), schedule.StopTimes[1].DistanceAlongTrip, 0.01)
 }
 
 // TestBuildTripStatus_ShapelessTripCrossesAntimeridian verifies that a
