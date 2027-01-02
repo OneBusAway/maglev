@@ -577,22 +577,10 @@ func logRealtimeFetchError(ctx context.Context, logger *slog.Logger, message str
 		slog.String("url", appconf.RedactURL(sourceURL)))
 }
 
-type feedUpdateResult int
-
-const (
-	feedUpdateFailed feedUpdateResult = iota
-	feedUpdateUnchanged
-	feedUpdateApplied
-)
-
-// updateFeedRealtime returns true if new data was successfully fetched and processed.
-func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedConfig) bool {
-	return manager.fetchAndApplyFeed(ctx, feedCfg) == feedUpdateApplied
-}
-
-// fetchAndApplyFeed fetches and processes realtime data for a single feed.
+// updateFeedRealtime fetches and processes realtime data for a single feed.
 // It updates the per-feed sub-maps and then calls rebuildMergedRealtimeLocked.
-func (manager *Manager) fetchAndApplyFeed(ctx context.Context, feedCfg RTFeedConfig) feedUpdateResult {
+// Returns true if new data was successfully fetched and processed.
+func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedConfig) bool {
 	logger := logging.ForComponent(ctx, "gtfs_realtime")
 	feedID := feedCfg.ID
 
@@ -636,7 +624,7 @@ func (manager *Manager) fetchAndApplyFeed(ctx context.Context, feedCfg RTFeedCon
 
 	// Check for context cancellation
 	if ctx.Err() != nil {
-		return feedUpdateFailed
+		return false
 	}
 
 	var tripFeedTime time.Time
@@ -689,7 +677,7 @@ func (manager *Manager) fetchAndApplyFeed(ctx context.Context, feedCfg RTFeedCon
 	}
 
 	if ctx.Err() != nil {
-		return feedUpdateFailed
+		return false
 	}
 
 	manager.realTimeMutex.Lock()
@@ -878,6 +866,7 @@ func (manager *Manager) fetchAndApplyFeed(ctx context.Context, feedCfg RTFeedCon
 		tripErr == nil && vehicleErr == nil && alertErr == nil &&
 		((feedCfg.TripUpdatesURL != "" && tripData != nil && !tripsUpdated) ||
 			(feedCfg.VehiclePositionsURL != "" && vehicleData != nil && !vehiclesUpdated))
+	manager.setFeedUnchangedLocked(feedID, skippedStalePayloadOnly)
 
 	// Logging based on partial vs total success
 	if hasNewData {
@@ -950,13 +939,25 @@ func (manager *Manager) fetchAndApplyFeed(ctx context.Context, feedCfg RTFeedCon
 		manager.feedVehicleLastSuccess[feedID] = time.Now()
 	}
 
-	if hasNewData {
-		return feedUpdateApplied
+	return hasNewData
+}
+
+func (manager *Manager) setFeedUnchangedLocked(feedID string, unchanged bool) {
+	if manager.feedUnchanged == nil {
+		manager.feedUnchanged = make(map[string]bool)
 	}
-	if skippedStalePayloadOnly {
-		return feedUpdateUnchanged
-	}
-	return feedUpdateFailed
+	manager.feedUnchanged[feedID] = unchanged
+}
+
+// takeFeedUnchanged also resets the mark, so that an update that is canceled
+// before setting it does not reuse the previous one.
+func (manager *Manager) takeFeedUnchanged(feedID string) bool {
+	manager.realTimeMutex.Lock()
+	defer manager.realTimeMutex.Unlock()
+
+	unchanged := manager.feedUnchanged[feedID]
+	delete(manager.feedUnchanged, feedID)
+	return unchanged
 }
 
 // dropTripsWithoutTripUpdate removes the trips go-gtfs makes up for vehicle and
@@ -1902,10 +1903,11 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 	logging.LogOperation(logger, "updating_gtfs_realtime_data",
 		slog.String("feed", feedCfg.ID))
 
-	result := manager.fetchAndApplyFeed(ctx, feedCfg)
+	hasNewData := manager.updateFeedRealtime(ctx, feedCfg)
+	unchanged := manager.takeFeedUnchanged(feedCfg.ID)
 	duration := time.Since(start)
 
-	if result == feedUpdateApplied && manager.clearStaleTripUpdates(feedCfg.ID) {
+	if hasNewData && manager.clearStaleTripUpdates(feedCfg.ID) {
 		logger.Warn("trip updates stale beyond threshold while sibling sub-feeds succeed, clearing trip data",
 			slog.String("feed", feedCfg.ID))
 	}
@@ -1920,13 +1922,13 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 		manager.Metrics.FeedFetchDuration.WithLabelValues(feedCfg.ID).Observe(duration.Seconds())
 	}
 
-	if result == feedUpdateApplied {
+	if hasNewData {
 		return manager.recordPollSuccess(feedCfg.ID, state)
 	}
 	if workerCtx.Err() != nil {
 		return state.baseInterval
 	}
-	if result == feedUpdateUnchanged {
+	if unchanged {
 		return manager.recordPollUnchanged(feedCfg.ID, logger, state)
 	}
 	return manager.recordPollFailure(feedCfg.ID, logger, state)
