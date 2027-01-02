@@ -1532,3 +1532,23 @@ func TestScheduleForStopHandlerCrossAgencyRouteAndTripIDs(t *testing.T) {
 	assert.Contains(t, agencyIDs, "TB",
 		"an agency owning a referenced route must itself be referenced")
 }
+
+func TestScheduleForStopReferencesRoutesSorted(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	endpoint := "/api/where/schedule-for-stop/25_1421.json?key=org.onebusaway.iphone&date=2025-06-12"
+	expectedIDs := []string{"25_159", "25_160", "25_15", "25_44X"}
+
+	for range 10 {
+		resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+		data, ok := model.Data.(map[string]any)
+		require.True(t, ok)
+		references, ok := data["references"].(map[string]any)
+		require.True(t, ok)
+		gotIDs := referenceIDs(t, references["routes"])
+		assert.Equal(t, expectedIDs, gotIDs, "references.routes must be sorted deterministically")
+	}
+}
