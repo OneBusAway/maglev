@@ -68,3 +68,44 @@ func TestLocationBlockDelayBeforeMaxCount(t *testing.T) {
 		})
 	}
 }
+
+func TestLocationArrivalsDiscardPredictionsOverOneHourLate(t *testing.T) {
+	tests := []struct {
+		name          string
+		delay         time.Duration
+		wantPredicted bool
+	}{
+		{"59 minutes late stays predicted", 59 * time.Minute, true},
+		{"61 minutes late is discarded", 61 * time.Minute, false},
+		{"3 hours late is discarded", 3 * time.Hour, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := nearbyIntervalFiles()
+			files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon\ns,Platform,37,-122\ny,Terminal,37.02,-122\n"
+			files["trips.txt"] = "route_id,service_id,trip_id,block_id\nbus,svc,A,one\n"
+			files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"A,12:02:00,12:02:00,s,1\nA,12:20:00,12:20:00,y,2\n"
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(nearbyIntervalClock), "stale-delay.zip", files)
+			delay := tt.delay
+			api.GtfsManager.MockAddTripUpdate("A", &delay, nil)
+
+			const query = "/api/where/arrivals-and-departures-for-location.json?key=TEST&lat=37&lon=-122&radius=20&time=1794225600000"
+			resp, model := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api, query)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.NotEmpty(t, model.Data.Entry.ArrivalsAndDepartures)
+
+			arrival := model.Data.Entry.ArrivalsAndDepartures[0]
+			assert.Equal(t, tt.wantPredicted, arrival.Predicted)
+			if tt.wantPredicted {
+				assert.False(t, arrival.PredictedArrivalTime.IsZero())
+			} else {
+				assert.True(t, arrival.PredictedArrivalTime.IsZero())
+				assert.True(t, arrival.PredictedDepartureTime.IsZero())
+			}
+			require.NotNil(t, arrival.TripStatus)
+			assert.Equal(t, arrival.Predicted, arrival.TripStatus.Predicted)
+		})
+	}
+}

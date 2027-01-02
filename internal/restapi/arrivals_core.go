@@ -686,13 +686,8 @@ func (api *RestAPI) applyLocationArrivalPredictions(ctx context.Context, arrival
 }
 
 // applyLocationArrivalPrediction fills one row's fallback prediction, or clears
-// a frequency row's prediction when its record is discarded.
+// its prediction when its record is discarded (more than one hour off schedule).
 func (api *RestAPI) applyLocationArrivalPrediction(ctx context.Context, pending *statusPendingArrival, samples deviationSampleCache) {
-	// A frequency row takes its scheduled time from the prediction, so its
-	// record is checked even when the stop already has a predicted time.
-	if pending.arrival.Predicted && len(pending.input.freqMap[pending.input.stopTime.TripID]) == 0 {
-		return
-	}
 	// Without a vehicle, only the trip's own update can supply a deviation.
 	if pending.vehicle == nil && len(api.GtfsManager.GetTripUpdatesForTrip(pending.input.stopTime.TripID)) == 0 {
 		return
