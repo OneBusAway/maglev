@@ -1987,3 +1987,88 @@ func TestVehiclesForAgency_ActiveTripIDResolvesWithWrongRouteID(t *testing.T) {
 	}
 	assert.Contains(t, tripIDs, vehicle.TripStatus.ActiveTripID)
 }
+
+// changeoverBlockFiles is a block of two trips on one route pair: T1 runs
+// S1 → S3 from 10:00 to 10:30 and T2 runs back S3 → S1 from 10:40 to 11:10.
+func changeoverBlockFiles() map[string]string {
+	return map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Agency A,http://example.com,America/Los_Angeles\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,A,1,Up,3\nR2,A,2,Down,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"daily,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"S1,Stop 1,40.00,-122.00\nS2,Stop 2,40.01,-122.00\nS3,Stop 3,40.02,-122.00\n",
+		"shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" +
+			"up,40.00,-122.00,1\nup,40.01,-122.00,2\nup,40.02,-122.00,3\n" +
+			"down,40.02,-122.00,1\ndown,40.01,-122.00,2\ndown,40.00,-122.00,3\n",
+		"trips.txt": "route_id,service_id,trip_id,direction_id,block_id,shape_id\n" +
+			"R1,daily,T1,0,B1,up\nR2,daily,T2,1,B1,down\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"T1,10:00:00,10:00:00,S1,1\nT1,10:15:00,10:15:00,S2,2\nT1,10:30:00,10:30:00,S3,3\n" +
+			"T2,10:40:00,10:40:00,S3,1\nT2,10:55:00,10:55:00,S2,2\nT2,11:10:00,11:10:00,S1,3\n",
+	}
+}
+
+// TestVehiclesForAgencyActiveTripFollowsDeviation covers a bus running off
+// schedule at a trip changeover. The clock is inside the other trip's scheduled
+// window, but the bus is still on (or already on) the trip it reports, so
+// vehicles-for-agency must name the same active trip as trip-for-vehicle (#2714).
+func TestVehiclesForAgencyActiveTripFollowsDeviation(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	tests := []struct {
+		name         string
+		now          time.Time
+		tripID       string
+		lat          float32
+		delay        time.Duration
+		wantActive   string
+		wantSequence int
+	}{
+		{
+			name:   "late on the first trip while the second is scheduled",
+			now:    time.Date(2025, 6, 13, 10, 42, 0, 0, loc),
+			tripID: "T1", lat: 40.015, delay: 15 * time.Minute,
+			wantActive: "A_T1", wantSequence: 0,
+		},
+		{
+			name:   "early on the second trip while the first is scheduled",
+			now:    time.Date(2025, 6, 13, 10, 28, 0, 0, loc),
+			tripID: "T2", lat: 40.017, delay: -15 * time.Minute,
+			wantActive: "A_T2", wantSequence: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tt.now), "changeover-block.zip", changeoverBlockFiles())
+			defer api.Shutdown()
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			now, lat, lon := tt.now, tt.lat, float32(-122)
+			api.GtfsManager.MockAddVehicleWithOptions("v1", tt.tripID, "R1", gtfs.MockVehicleOptions{
+				Timestamp: &now, Position: &gogtfs.Position{Latitude: &lat, Longitude: &lon},
+			})
+			api.GtfsManager.MockAddFullTripUpdate(gogtfs.Trip{
+				ID: gogtfs.TripID{ID: tt.tripID}, Timestamp: &now, Delay: &tt.delay,
+				Vehicle: &gogtfs.Vehicle{ID: &gogtfs.VehicleID{ID: "v1"}},
+			})
+
+			_, forVehicle := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-for-vehicle/A_v1.json?key=TEST&includeStatus=true")
+			require.NotNil(t, forVehicle.Data.Entry.Status)
+			assert.Equal(t, tt.wantActive, forVehicle.Data.Entry.Status.ActiveTripID, "trip-for-vehicle")
+
+			resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, "/api/where/vehicles-for-agency/A.json?key=TEST")
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			entry := findVehicleStatusByID(model.Data.List, "v1")
+			require.NotNil(t, entry)
+			require.NotNil(t, entry.TripStatus)
+			assert.Equal(t, "A_"+tt.tripID, entry.TripID)
+			assert.Equal(t, tt.wantActive, entry.TripStatus.ActiveTripID)
+			assert.Equal(t, tt.wantSequence, entry.TripStatus.BlockTripSequence)
+			assert.Equal(t, forVehicle.Data.Entry.Status.BlockTripSequence, entry.TripStatus.BlockTripSequence,
+				"both endpoints report the same block position")
+		})
+	}
+}

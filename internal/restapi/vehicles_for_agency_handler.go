@@ -197,6 +197,15 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			}
 
 			vehicleStatus.TripID = utils.FormCombinedID(id, vehicle.Trip.ID.ID)
+
+			// The builder places the vehicle on its block at the schedule time its
+			// deviation implies, as trip-for-vehicle does. activeTripID above
+			// comes from the scheduled windows alone, so a late or early bus at a
+			// trip changeover would be named after the other trip (#2714).
+			built, builtExtras := api.buildSharedTripStatus(ctx, id, vehicle.Trip.ID.ID, &vehicle,
+				serviceDateTime, referenceTime, freqMap)
+			activeTripID = sharedActiveTripID(builtExtras, activeTripID)
+
 			tripStatus := models.NewTripStatus()
 			tripStatus.ActiveTripID = utils.FormCombinedID(id, activeTripID)
 			// Resolve the block trip sequence for the active (not nominal) trip,
@@ -293,8 +302,7 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 
 			// The vehicle's StopID and CurrentStopSequence refer to its nominal
 			// trip, even if activeTripId is an interlined trip.
-			api.fillTripStatusFromSharedBuilder(ctx, tripStatus, id, vehicle.Trip.ID.ID, &vehicle,
-				serviceDateTime, referenceTime, freqMap)
+			fillTripStatusFromSharedBuilder(tripStatus, built, &vehicle)
 
 			statusStopIDs, err := referencedStopIDs(tripStatus, nil)
 			if err != nil {
@@ -374,6 +382,35 @@ func (api *RestAPI) agencyVehicleTripExpired(ctx context.Context, vehicle *gtfs.
 	return !lastUpdate.IsZero() && lastUpdate.Before(cutoff)
 }
 
+// buildSharedTripStatus runs BuildTripStatus for the vehicle's nominal trip.
+// A failure is logged and returns nil, so the entry degrades to the fields this
+// handler computes itself instead of the request failing.
+func (api *RestAPI) buildSharedTripStatus(
+	ctx context.Context,
+	agencyID, tripID string,
+	vehicle *gtfs.Vehicle,
+	serviceDate, currentTime time.Time,
+	freqMap map[string][]gtfsdb.Frequency,
+) (*models.TripStatus, *tripStatusExtras) {
+	built, extras, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
+	if err != nil || built == nil {
+		logging.ForComponent(ctx, "http_server").Warn("BuildTripStatus failed, leaving tripStatus spec fields unset",
+			"tripID", tripID, "error", err)
+		return nil, nil
+	}
+	return built, extras
+}
+
+// sharedActiveTripID returns the raw ID of the block trip the builder placed the
+// vehicle on, the trip trip-for-vehicle reports as active. When the builder did
+// not place the vehicle on its block, it returns fallback.
+func sharedActiveTripID(extras *tripStatusExtras, fallback string) string {
+	if extras == nil || !snapshotLocatesActiveTrip(extras.snapshot) {
+		return fallback
+	}
+	return extras.snapshot.ActiveTripID
+}
+
 // fillTripStatusFromSharedBuilder populates the tripStatus fields this handler
 // does not compute itself: the stop-relative fields, the distance fields,
 // scheduleDeviation, predicted and lastKnownLocation, plus orientation when the
@@ -381,30 +418,20 @@ func (api *RestAPI) agencyVehicleTripExpired(ctx context.Context, vehicle *gtfs.
 // BuildTripStatus; this one carried a reduced copy of the logic and left them at
 // their zero values (#1195).
 //
-// Only those fields are copied over. This endpoint resolves activeTripId,
-// blockTripSequence, status, phase, position, orientation and the update times
-// itself, and several of them deliberately differ from what the builder produces:
-// blockTripSequence reports -1 rather than 0 when it cannot be resolved, and
-// BuildVehicleStatus returns early for a vehicle it judges stale, which would
-// leave position at (0, 0) beside a real location at the top level. Copying the
-// whole status and then undoing the differences would leave this endpoint's
-// behaviour at the mercy of later changes to the builder, so the narrow direction
-// is deliberate.
+// Only those fields are copied over. The handler takes activeTripId from the
+// builder's block placement (sharedActiveTripID) but resolves blockTripSequence,
+// status, phase, position, orientation and the update times itself, and several
+// of them deliberately differ from what the builder produces: blockTripSequence
+// reports -1 rather than 0 when it cannot be resolved, and BuildVehicleStatus
+// returns early for a vehicle it judges stale, which would leave position at
+// (0, 0) beside a real location at the top level. Copying the whole status and
+// then undoing the differences would leave this endpoint's behaviour at the mercy
+// of later changes to the builder, so the narrow direction is deliberate.
 //
-// A failure leaves the fields at the zero values the endpoint emitted before, so
-// the entry degrades to its old shape instead of the request failing.
-func (api *RestAPI) fillTripStatusFromSharedBuilder(
-	ctx context.Context,
-	status *models.TripStatus,
-	agencyID, tripID string,
-	vehicle *gtfs.Vehicle,
-	serviceDate, currentTime time.Time,
-	freqMap map[string][]gtfsdb.Frequency,
-) {
-	built, _, err := api.BuildTripStatus(ctx, agencyID, tripID, vehicle, serviceDate, currentTime, freqMap)
-	if err != nil || built == nil {
-		logging.ForComponent(ctx, "http_server").Warn("BuildTripStatus failed, leaving tripStatus spec fields unset",
-			"tripID", tripID, "error", err)
+// A nil built status leaves the fields at the zero values the endpoint emitted
+// before.
+func fillTripStatusFromSharedBuilder(status, built *models.TripStatus, vehicle *gtfs.Vehicle) {
+	if built == nil {
 		return
 	}
 
