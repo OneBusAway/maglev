@@ -196,7 +196,7 @@ func (api *RestAPI) stopsForLocationHandler(w http.ResponseWriter, r *http.Reque
 		}
 
 		agencies := utils.FilterAgencies(allAgencies, agencyIDs)
-		routes, err := utils.FilterRoutes(api.GtfsManager.GtfsDB.Queries, ctx, routeIDs)
+		routes, err := api.routeReferencesByID(ctx, routeIDs)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return
@@ -257,12 +257,26 @@ func (api *RestAPI) parentStationReferences(
 	return parentStops, routesByStop, nil
 }
 
-// collectRouteReferenceIDs marks each route ID, and the agency that
+// routeReferencesByID builds the references for the given bare route IDs,
+// ordered by agency and then route ID.
+func (api *RestAPI) routeReferencesByID(ctx context.Context, routeIDs map[string]bool) ([]models.Route, error) {
+	ids := slices.Sorted(maps.Keys(routeIDs))
+	routes, err := utils.QueryInBatches(ctx, ids, api.GtfsManager.GtfsDB.Queries.GetRoutesByIDs)
+	if err != nil {
+		return nil, fmt.Errorf("get routes for references: %w", err)
+	}
+	slices.SortFunc(routes, func(a, b gtfsdb.Route) int {
+		return cmp.Or(cmp.Compare(a.AgencyID, b.AgencyID), cmp.Compare(a.ID, b.ID))
+	})
+	return buildRouteModels(ctx, "", routes)
+}
+
+// collectRouteReferenceIDs marks each bare route ID, and the agency that
 // owns it, for inclusion in the references block.
 func collectRouteReferenceIDs(routes []stopRoute, routeIDs, agencyIDs map[string]bool) {
 	for _, r := range routes {
 		agencyIDs[r.agencyID] = true
-		routeIDs[utils.FormCombinedID(r.agencyID, r.routeID)] = true
+		routeIDs[r.routeID] = true
 	}
 }
 

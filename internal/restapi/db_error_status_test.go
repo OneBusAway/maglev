@@ -172,7 +172,7 @@ func TestStopsForLocationRoutesQueryFailure(t *testing.T) {
 	api := createTestApiWithFeed(t, models.GetFixturePath(t, "raba.zip"))
 	api.Clock = clock.NewMockClock(time.Date(2025, 12, 26, 14, 0, 0, 0, time.UTC))
 
-	// Break ListRoutes by renaming a column it selects, leaving other queries operational.
+	// Break GetRoutesByIDs by renaming a column it selects, leaving other queries operational.
 	_, err := api.GtfsManager.GtfsDB.DB.ExecContext(t.Context(),
 		`ALTER TABLE routes RENAME COLUMN continuous_pickup TO continuous_pickup_broken`)
 	require.NoError(t, err)
