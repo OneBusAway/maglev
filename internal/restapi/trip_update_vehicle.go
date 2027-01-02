@@ -404,6 +404,38 @@ func (api *RestAPI) nearestScheduledRun(ctx context.Context, trip gtfsdb.Trip, a
 	return nearest, nil
 }
 
+// realtimeRunServiceDate returns the service date of trip's run at at, when
+// the trip's realtime data describes that run: its trip update, or the
+// position of a vehicle reporting the trip. The run at at is the one
+// undatedRunServiceDate picks: in service then, or else the nearest a day
+// either side. Expired data is ignored: a trip update past tripUpdateExpired,
+// and a position defaultStaleDetector finds stale at at. ok is false when the
+// trip has no unexpired realtime data or the data describes another run, such
+// as today's bus when at is days ahead. A trip with no unexpired realtime data
+// reads no database.
+func (api *RestAPI) realtimeRunServiceDate(ctx context.Context, trip gtfsdb.Trip, at time.Time, loc *time.Location) (date servicedate.Date, ok bool, err error) {
+	// GetTripUpdatesForTrip builds a new slice, so filtering it in place leaves
+	// the realtime snapshot untouched.
+	updates := slices.DeleteFunc(api.GtfsManager.GetTripUpdatesForTrip(trip.ID), api.tripUpdateExpired)
+	vehicle := api.GtfsManager.GetVehicleReportingTrip(trip.ID)
+	if defaultStaleDetector.Check(vehicle, at) {
+		vehicle = nil
+	}
+	if len(updates) == 0 && vehicle == nil {
+		return servicedate.Date{}, false, nil
+	}
+	runAt, err := api.undatedRunServiceDate(ctx, trip, at, loc)
+	if err != nil {
+		return servicedate.Date{}, false, err
+	}
+	serviceDate := runAt.Midnight(loc)
+	updateDescribesRun := slices.ContainsFunc(updates, func(update gtfs.Trip) bool {
+		return api.realtimeOnServiceDate(ctx, update, update.Timestamp, serviceDate)
+	})
+	vehicleDescribesRun := vehicle != nil && api.vehicleOnServiceDate(ctx, vehicle, serviceDate)
+	return runAt, updateDescribesRun || vehicleDescribesRun, nil
+}
+
 // gapToSpan returns how far at is from the span [start, end]: zero inside it.
 func gapToSpan(at, start, end time.Time) time.Duration {
 	if at.Before(start) {

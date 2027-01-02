@@ -798,10 +798,8 @@ func (manager *Manager) GetDuplicatedVehiclesForRoute(routeID string) []gtfs.Veh
 // It returns (nil, nil) when no vehicle serves the trip or its block, including
 // for an unknown trip, and an error only when the block lookup itself fails.
 func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*gtfs.Vehicle, error) {
-	merged := manager.mergedRealtime()
-	if index, exists := merged.vehicleLookupByTrip[tripID]; exists {
-		vehicle := merged.vehicles[index]
-		return &vehicle, nil
+	if vehicle := manager.GetVehicleReportingTrip(tripID); vehicle != nil {
+		return vehicle, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -837,6 +835,19 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 		}
 	}
 	return nil, nil
+}
+
+// GetVehicleReportingTrip returns the vehicle whose position reports tripID, or
+// nil. Unlike GetVehicleForTrip it does not look at the trip's block, so it
+// reads no database.
+func (manager *Manager) GetVehicleReportingTrip(tripID string) *gtfs.Vehicle {
+	merged := manager.mergedRealtime()
+	index, exists := merged.vehicleLookupByTrip[tripID]
+	if !exists {
+		return nil
+	}
+	vehicle := merged.vehicles[index]
+	return &vehicle
 }
 
 // GetVehicleByID returns the vehicle matching the exact agency and vehicle ID.

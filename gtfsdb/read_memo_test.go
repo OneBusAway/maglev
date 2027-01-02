@@ -228,3 +228,40 @@ func TestReadMemo_GetBlockTripSequenceServiceIDSet(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 	assert.Equal(t, 3, db.count)
 }
+
+func TestReadMemo_RememberFrequencies(t *testing.T) {
+	queries, db := newMemoTestQueries(t)
+	window := Frequency{TripID: "frequency-trip", StartTime: 3600, EndTime: 7200, HeadwaySecs: 600}
+	rowsByTrip := map[string][]Frequency{
+		"frequency-trip": append(make([]Frequency, 0, 4), window),
+		memoTestTripID:   nil,
+	}
+
+	t.Run("with a memo, remembered trips reach no database", func(t *testing.T) {
+		db.count = 0
+		ctx := WithReadMemo(context.Background())
+		queries.Memo(ctx).RememberFrequencies(rowsByTrip)
+
+		remembered, err := queries.Memo(ctx).GetFrequenciesForTrip(ctx, "frequency-trip")
+		require.NoError(t, err)
+		none, err := queries.Memo(ctx).GetFrequenciesForTrip(ctx, memoTestTripID)
+		require.NoError(t, err)
+
+		assert.Zero(t, db.count)
+		assert.Equal(t, []Frequency{window}, remembered)
+		assert.Equal(t, len(remembered), cap(remembered))
+		assert.Empty(t, none)
+	})
+
+	t.Run("without a memo, it does nothing", func(t *testing.T) {
+		db.count = 0
+		ctx := context.Background()
+		queries.Memo(ctx).RememberFrequencies(rowsByTrip)
+
+		rows, err := queries.Memo(ctx).GetFrequenciesForTrip(ctx, "frequency-trip")
+		require.NoError(t, err)
+
+		assert.Equal(t, 1, db.count)
+		assert.Empty(t, rows)
+	})
+}
