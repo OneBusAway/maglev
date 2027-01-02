@@ -83,6 +83,8 @@ Run the server with command-line flags:
 | `-service-alerts-url` | string | `""` | URL for a GTFS-RT service alerts feed |
 | `-realtime-auth-header-name` | string | `""` | Optional HTTP header name for GTFS-RT auth |
 | `-realtime-auth-header-value` | string | `""` | Optional HTTP header value for GTFS-RT auth |
+| `-gtfs-static-refresh-interval` | duration | `24h` | Time between remote static GTFS refreshes (minimum `1m`) |
+| `-gtfs-static-refresh-timeout` | duration | `""` (no timeout) | Time limit for one scheduled static GTFS refresh, such as `30m` |
 | `-data-path` | string | `"./gtfs.db"` | Path to the SQLite database containing GTFS data |
 | `-tls-cert-path` | string | `""` | Path to TLS certificate file (enables HTTPS when set with `-tls-key-path`) |
 | `-tls-key-path` | string | `""` | Path to TLS private key file (enables HTTPS when set with `-tls-cert-path`) |
@@ -253,7 +255,7 @@ All basic commands are managed by our Makefile:
 * `make update-openapi` - Fetch the latest upstream OpenAPI spec and overwrite `testdata/openapi.yml`.
 * `make check-openapi` - Check whether `testdata/openapi.yml` is in sync with upstream (exits 1 if out of date).
 
-CI checks that `testdata/openapi.yml` is in sync with [OneBusAway/sdk-config](https://github.com/OneBusAway/sdk-config/blob/main/stainless/openapi.yml) on every push and PR. If the upstream spec has changed, CI will fail with a message to run `make update-openapi` and commit the result. If you find issues in the upstream spec, open an issue at [OneBusAway/sdk-config](https://github.com/OneBusAway/sdk-config/issues).
+CI checks that `testdata/openapi.yml` is in sync with [OneBusAway/sdk-config](https://github.com/OneBusAway/sdk-config/blob/main/stainless/openapi.yml) on pull requests. If the upstream spec has changed, CI will fail with a message to run `make update-openapi` and commit the result. If you find issues in the upstream spec, open an issue at [OneBusAway/sdk-config](https://github.com/OneBusAway/sdk-config/issues).
 
 ### FTS5 (SQLite) builds and tests
 
