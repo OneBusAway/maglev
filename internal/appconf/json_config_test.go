@@ -403,6 +403,21 @@ func TestValidate_PathTraversalDataPath(t *testing.T) {
 	}{
 		{"traversal with dots", "../../../etc/passwd", true},
 		{"relative traversal", "../../data.db", true},
+		{"bare parent dir", "..", true},
+		{"leading double-dot filename", "..gtfs.db", false},
+		{"leading double-dot directory", "..data/gtfs.db", false},
+		{"file URI traversal", "file:../secret.db", true},
+		{"file URI traversal uppercase", "FILE:../secret.db", true},
+		{"file URI traversal with query", "file:../secret.db?cache=shared", true},
+		{"file URI traversal with fragment", "file:../secret.db#frag", true},
+		{"file URI nested traversal", "file:a/../../b.db", true},
+		{"file URI percent-encoded traversal", "file:%2e%2e%2fsecret.db", true},
+		{"file URI invalid percent escape", "file:bad%ZZ.db", true},
+		{"file URI normalized inside dir", "file:a/../b.db", false},
+		{"file URI relative", "file:./gtfs.db", false},
+		{"file URI double-dot filename", "file:..gtfs.db", false},
+		{"file URI escaped space", "file:transit%20data/feed.db?cache=private", false},
+		{"file URI memory", "file::memory:?cache=shared", false},
 		{"valid relative", "./gtfs.db", false},
 		{"valid absolute", "/data/gtfs.db", false},
 		{"valid current dir", "gtfs.db", false},
@@ -425,7 +440,7 @@ func TestValidate_PathTraversalDataPath(t *testing.T) {
 			}
 			err := config.Validate()
 			if tt.shouldErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				assert.Contains(t, err.Error(), "data-path")
 			} else {
 				assert.NoError(t, err)
@@ -476,6 +491,8 @@ func TestValidate_PathTraversalGtfsURL(t *testing.T) {
 		{"simple relative traversal", "../../secret.zip", true},
 		{"leading dots", "../secret.zip", true},
 		{"current dir with traversal", "./../../secret.zip", true},
+		{"leading double-dot filename", "..gtfs.zip", false},
+		{"leading double-dot directory", "..data/gtfs.zip", false},
 		{"valid absolute path", "/data/gtfs.zip", false},
 		{"valid relative path", "./data/gtfs.zip", false},
 		{"valid current dir", "gtfs.zip", false},
