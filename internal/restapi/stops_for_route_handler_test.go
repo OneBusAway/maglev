@@ -20,6 +20,7 @@ import (
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
+	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 )
 
@@ -448,10 +449,9 @@ func TestStopsForRouteNullDirectionID(t *testing.T) {
 		"the group must contain every stop served across all trips")
 }
 
-// TestStopsForRouteNameSkipsEmptyHeadsigns checks that trips without a headsign
-// don't leave their direction unnamed. In direction 0 of this RABA route, six
-// trips have no headsign and one has "Northbound".
-func TestStopsForRouteNameSkipsEmptyHeadsigns(t *testing.T) {
+// TestStopsForRouteNameUsesRouteLongName checks a direction where six of the
+// seven trips have no headsign and take the route's long name instead.
+func TestStopsForRouteNameUsesRouteLongName(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 
@@ -461,9 +461,18 @@ func TestStopsForRouteNameSkipsEmptyHeadsigns(t *testing.T) {
 	require.Len(t, model.Data.Entry.StopGroupings, 1)
 	groups := model.Data.Entry.StopGroupings[0].StopGroups
 	require.Len(t, groups, 2)
-	assert.Equal(t, "Northbound", groups[0].Name.Name)
-	assert.Equal(t, []string{"Northbound"}, groups[0].Name.Names)
+	assert.Equal(t, "Route 9", groups[0].Name.Name)
+	assert.Equal(t, []string{"Route 9"}, groups[0].Name.Names)
 	assert.Equal(t, "Southbound", groups[1].Name.Name)
+}
+
+func TestCountHeadsignsSkipsEmpty(t *testing.T) {
+	counts := countHeadsigns([]gtfsdb.Trip{
+		{TripHeadsign: nulls.String("")},
+		{TripHeadsign: nulls.String("")},
+		{TripHeadsign: nulls.String("Northbound")},
+	})
+	assert.Equal(t, map[string]int{"Northbound": 1}, counts)
 }
 
 func TestDisambiguateGroupNames(t *testing.T) {
