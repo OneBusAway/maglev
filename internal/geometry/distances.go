@@ -64,3 +64,12 @@ func HaversineStopDistances(stopIDs []string, stopByID map[string]StopCoord) ([]
 	}
 	return distances, cumulative
 }
+
+// AppendDistinctShapePoint appends a point to points unless it repeats the last
+// one. A repeated point adds a zero-length segment, which has no direction.
+func AppendDistinctShapePoint(points []gtfs.ShapePoint, lat, lon float64) []gtfs.ShapePoint {
+	if n := len(points); n > 0 && points[n-1].Latitude == lat && points[n-1].Longitude == lon {
+		return points
+	}
+	return append(points, gtfs.ShapePoint{Latitude: lat, Longitude: lon})
+}
