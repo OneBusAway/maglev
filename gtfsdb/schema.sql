@@ -676,6 +676,7 @@ CREATE TABLE
 -- Derived ordered per-stop-visit distances along each trip in metres, computed at import.
 -- Keyed by (trip_id, stop_sequence) to preserve repeated-stop and loop-route visits.
 -- Kept separate from publisher-supplied stop_times.shape_dist_traveled.
+-- WITHOUT ROWID keeps the key in the table alone, not again in an index.
 CREATE TABLE
     IF NOT EXISTS trip_stop_distances (
         trip_id TEXT NOT NULL,
@@ -683,4 +684,4 @@ CREATE TABLE
         distance_along_trip_m REAL NOT NULL CHECK (distance_along_trip_m >= 0),
         PRIMARY KEY (trip_id, stop_sequence),
         FOREIGN KEY (trip_id) REFERENCES trips (id)
-    ) STRICT;
+    ) STRICT, WITHOUT ROWID;
