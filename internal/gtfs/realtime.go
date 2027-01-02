@@ -171,7 +171,7 @@ func (m *mergedRealtime) clone() *mergedRealtime {
 // staleVehicleTimeout is the duration after which a vehicle is considered stale
 const staleVehicleTimeout = 15 * time.Minute
 
-// staleFeedThreshold is the duration after which feed data is cleared if fetches keep failing
+// staleFeedThreshold is the duration after which feed data is cleared if no new data is stored
 const staleFeedThreshold = 5 * time.Minute
 
 // maxFeedFutureSkew is how far a feed header (vehicle or trip-updates) may sit
@@ -866,6 +866,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 		tripErr == nil && vehicleErr == nil && alertErr == nil &&
 		((feedCfg.TripUpdatesURL != "" && tripData != nil && !tripsUpdated) ||
 			(feedCfg.VehiclePositionsURL != "" && vehicleData != nil && !vehiclesUpdated))
+	manager.setFeedUnchangedLocked(feedID, skippedStalePayloadOnly)
 
 	// Logging based on partial vs total success
 	if hasNewData {
@@ -939,6 +940,24 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 	}
 
 	return hasNewData
+}
+
+func (manager *Manager) setFeedUnchangedLocked(feedID string, unchanged bool) {
+	if manager.feedUnchanged == nil {
+		manager.feedUnchanged = make(map[string]bool)
+	}
+	manager.feedUnchanged[feedID] = unchanged
+}
+
+// takeFeedUnchanged also resets the mark, so that an update that is canceled
+// before setting it does not reuse the previous one.
+func (manager *Manager) takeFeedUnchanged(feedID string) bool {
+	manager.realTimeMutex.Lock()
+	defer manager.realTimeMutex.Unlock()
+
+	unchanged := manager.feedUnchanged[feedID]
+	delete(manager.feedUnchanged, feedID)
+	return unchanged
 }
 
 // dropTripsWithoutTripUpdate removes the trips go-gtfs makes up for vehicle and
@@ -1885,6 +1904,7 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 		slog.String("feed", feedCfg.ID))
 
 	hasNewData := manager.updateFeedRealtime(ctx, feedCfg)
+	unchanged := manager.takeFeedUnchanged(feedCfg.ID)
 	duration := time.Since(start)
 
 	if hasNewData && manager.clearStaleTripUpdates(feedCfg.ID) {
@@ -1908,6 +1928,9 @@ func (manager *Manager) pollFeedTick(workerCtx context.Context, feedCfg RTFeedCo
 	if workerCtx.Err() != nil {
 		return state.baseInterval
 	}
+	if unchanged {
+		return manager.recordPollUnchanged(feedCfg.ID, logger, state)
+	}
 	return manager.recordPollFailure(feedCfg.ID, logger, state)
 }
 
@@ -1924,6 +1947,20 @@ func (manager *Manager) recordPollSuccess(feedID string, state *feedPollState) t
 	return state.baseInterval
 }
 
+// recordPollUnchanged leaves lastSuccessfulFetch alone so that a frozen feed
+// is still cleared after staleFeedThreshold.
+func (manager *Manager) recordPollUnchanged(feedID string, logger *slog.Logger, state *feedPollState) time.Duration {
+	state.consecutiveErrors = 0
+
+	if manager.Metrics != nil {
+		manager.Metrics.FeedConsecutiveErrors.WithLabelValues(feedID).Set(0)
+	}
+
+	manager.clearFeedIfStale(feedID, logger, state)
+
+	return state.baseInterval
+}
+
 func (manager *Manager) recordPollFailure(feedID string, logger *slog.Logger, state *feedPollState) time.Duration {
 	state.consecutiveErrors++
 
@@ -1931,15 +1968,7 @@ func (manager *Manager) recordPollFailure(feedID string, logger *slog.Logger, st
 		manager.Metrics.FeedConsecutiveErrors.WithLabelValues(feedID).Set(float64(state.consecutiveErrors))
 	}
 
-	// Circuit Breaker / Staleness Protection
-	staleness := time.Since(state.lastSuccessfulFetch)
-	if staleness > staleFeedThreshold && !state.feedCleared {
-		logger.Warn("feed data is stale due to consecutive failures, clearing",
-			slog.String("feed", feedID),
-			slog.Float64("staleness_ms", float64(staleness)/float64(time.Millisecond)))
-		manager.clearFeedData(feedID)
-		state.feedCleared = true
-	}
+	manager.clearFeedIfStale(feedID, logger, state)
 
 	// Use extracted, testable backoff function
 	nextInterval := calculateBackoff(state.baseInterval, state.consecutiveErrors, state.maxInterval)
@@ -1950,6 +1979,17 @@ func (manager *Manager) recordPollFailure(feedID string, logger *slog.Logger, st
 		slog.Float64("next_interval_ms", float64(nextInterval)/float64(time.Millisecond)))
 
 	return nextInterval
+}
+
+func (manager *Manager) clearFeedIfStale(feedID string, logger *slog.Logger, state *feedPollState) {
+	staleness := time.Since(state.lastSuccessfulFetch)
+	if staleness > staleFeedThreshold && !state.feedCleared {
+		logger.Warn("feed data is stale, clearing",
+			slog.String("feed", feedID),
+			slog.Float64("staleness_ms", float64(staleness)/float64(time.Millisecond)))
+		manager.clearFeedData(feedID)
+		state.feedCleared = true
+	}
 }
 
 // GetAlertsForRoute returns alerts matching the given route ID.

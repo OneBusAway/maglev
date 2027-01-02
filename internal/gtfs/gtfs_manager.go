@@ -122,6 +122,10 @@ type Manager struct {
 	// Tracks the last stored vehicle-positions payload per feed, so vehicles
 	// age out on their own clock while sibling sub-feeds keep succeeding.
 	feedVehicleLastSuccess map[string]time.Time
+
+	// feedUnchanged marks feeds whose latest update downloaded fine but had
+	// nothing new, which is not a failed poll. Protected by realTimeMutex.
+	feedUnchanged map[string]bool
 }
 
 // clearFeedData removes stale data for a specific feed when the staleness threshold is crossed

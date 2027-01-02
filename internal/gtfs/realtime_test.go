@@ -2892,3 +2892,18 @@ func TestUpdateFeedRealtime_AttributionFailurePreservesOtherSubFeed(t *testing.T
 		assert.Equal(t, "V2", vehicles[0].ID.ID)
 	})
 }
+
+func TestTakeFeedUnchanged_CanceledUpdate(t *testing.T) {
+	manager := newTestManager()
+	feed := serveVehicleFeed(t, time.Unix(1_700_000_000, 0), nil)
+
+	require.True(t, manager.updateFeedRealtime(context.Background(), feed))
+	assert.False(t, manager.takeFeedUnchanged(feed.ID))
+	require.False(t, manager.updateFeedRealtime(context.Background(), feed))
+	assert.True(t, manager.takeFeedUnchanged(feed.ID))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.False(t, manager.updateFeedRealtime(ctx, feed))
+	assert.False(t, manager.takeFeedUnchanged(feed.ID))
+}
