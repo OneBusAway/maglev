@@ -256,6 +256,8 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 		return nil, err
 	}
 
+	utils.SortModelRoutesByName(references.Routes)
+
 	return references, nil
 }
 
