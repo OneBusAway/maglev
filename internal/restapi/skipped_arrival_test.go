@@ -179,3 +179,87 @@ func TestGetPredictedTimes_UndatedSkipOnOvernightTrip(t *testing.T) {
 		scheduledTimes{arrival: nextScheduled, departure: nextScheduled}, predictionClock{queryTime: now, serviceDate: serviceDate.AddDate(0, 0, 1)})
 	assert.False(t, skipped)
 }
+
+func TestGetPredictedTimes_UndatedSkipFollowsRealtimeServiceDate(t *testing.T) {
+	dec15 := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	dec16 := dec15.AddDate(0, 0, 1)
+
+	tests := []struct {
+		name        string
+		stopTimes   string
+		frequencies string
+		updateTime  time.Time
+		schedOffset time.Duration
+		wantDec15   bool
+		wantDec16   bool
+	}{
+		{
+			name: "late past scheduled end",
+			stopTimes: "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t,23:30:00,23:30:00,a,10\nt,23:45:00,23:45:00,b,20\nt,23:55:00,23:55:00,c,30\n",
+			updateTime:  dec16.Add(30 * time.Minute),
+			schedOffset: 23*time.Hour + 45*time.Minute,
+			wantDec15:   true,
+			wantDec16:   false,
+		},
+		{
+			name: "early before scheduled start",
+			stopTimes: "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t,00:15:00,00:15:00,a,10\nt,00:30:00,00:30:00,b,20\nt,00:45:00,00:45:00,c,30\n",
+			updateTime:  dec15.Add(23*time.Hour + 55*time.Minute),
+			schedOffset: 30 * time.Minute,
+			wantDec15:   false,
+			wantDec16:   true,
+		},
+		{
+			name: "frequency template outside window",
+			stopTimes: "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+				"t,00:00:00,00:00:00,a,10\nt,00:15:00,00:15:00,b,20\nt,00:30:00,00:30:00,c,30\n",
+			frequencies: "trip_id,start_time,end_time,headway_secs\nt,06:00:00,26:00:00,600\n",
+			updateTime:  dec16.Add(1 * time.Hour),
+			schedOffset: 25 * time.Hour,
+			wantDec15:   true,
+			wantDec16:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := skippedStopFixtureFiles()
+			fixture["stop_times.txt"] = tc.stopTimes
+			if tc.frequencies != "" {
+				fixture["frequencies.txt"] = tc.frequencies
+			}
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tc.updateTime), "skipped-adj.zip", fixture)
+			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+				ID:        gtfs.TripID{ID: "t"},
+				Timestamp: &tc.updateTime,
+				StopTimeUpdates: []gtfs.StopTimeUpdate{{
+					StopSequence:         proto.Uint32(20),
+					ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+				}},
+			}})
+
+			for _, day := range []struct {
+				label string
+				date  time.Time
+				want  bool
+			}{
+				{label: "Dec 15", date: dec15, want: tc.wantDec15},
+				{label: "Dec 16", date: dec16, want: tc.wantDec16},
+			} {
+				scheduled := day.date.Add(tc.schedOffset)
+				_, _, predicted, gotSkipped := api.getPredictedTimes(
+					t.Context(),
+					"t",
+					"b",
+					20,
+					scheduledTimes{arrival: scheduled, departure: scheduled},
+					predictionClock{queryTime: tc.updateTime, serviceDate: day.date},
+				)
+				assert.False(t, predicted, "getPredictedTimes(%s, update=%s) predicted = true, want false", day.label, tc.updateTime.Format(time.RFC3339))
+				assert.Equal(t, day.want, gotSkipped, "getPredictedTimes(%s, update=%s) skipped = %t, want %t", day.label, tc.updateTime.Format(time.RFC3339), gotSkipped, day.want)
+			}
+		})
+	}
+}
