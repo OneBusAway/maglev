@@ -11,7 +11,6 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
-	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -260,11 +259,11 @@ func lookupCachedSnapshot(
 // mirrors Java's per-shift BlockConfigurationEntry split for feeds that
 // reuse one block_id across every bus in a day.
 func (api *RestAPI) loadShiftTrips(ctx context.Context, targetTripID string, serviceDate time.Time) []blockTripData {
-	blockTrips := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
-	if len(blockTrips) == 0 {
+	tripIDs := api.blockTripIDsForServiceDate(ctx, targetTripID, serviceDate)
+	if len(tripIDs) == 0 {
 		return nil
 	}
-	trips := api.loadBlockTripData(ctx, blockTrips)
+	trips := api.loadBlockTripData(ctx, tripIDs)
 	if len(trips) == 0 {
 		return nil
 	}
@@ -711,37 +710,38 @@ func (api *RestAPI) tripScheduleStopTimes(ctx context.Context, tripID, agencyID 
 	}
 	stopTimes := make([]models.StopTime, len(rows))
 	for i, row := range rows {
-		stopTimes[i] = models.StopTime{
-			StopID:            utils.FormCombinedID(agencyID, row.StopID),
-			ArrivalTime:       models.NewModelDuration(time.Duration(row.ArrivalTime)),
-			DepartureTime:     models.NewModelDuration(time.Duration(row.DepartureTime)),
-			StopHeadsign:      nulls.StringOrEmpty(row.StopHeadsign),
-			DistanceAlongTrip: row.DistanceAlongTripM,
-		}
+		stopTimes[i] = scheduleStopTime(row, agencyID)
 	}
 	return stopTimes, nil
 }
 
-// scheduledTripPosition projects a trip's schedule onto its shape at
-// currentTime: where along the shape the trip should be, its orientation
-// there, and the distance along the trip that position represents.
-// cumulativeDistances is precalculated by the caller since some callers need
-// it for more than this one projection.
-func scheduledTripPosition(
-	stopTimes []gtfsdb.StopTime,
-	stopByID map[string]gtfsdb.Stop,
-	shapePoints []gtfs.ShapePoint,
-	cumulativeDistances []float64,
-	currentTime time.Time,
-	serviceDate time.Time,
-) (position *models.Location, orientation float64, distanceAlongTrip float64) {
-	stopDistances := projectStopsInSequence(stopIDsOf(stopTimes), stopByID, shapePoints, cumulativeDistances)
+// scheduleStopTimesByTrip is tripScheduleStopTimes for many trips, keyed by
+// trip ID. agencyIDByTrip maps each trip to the agency its stop IDs are
+// prefixed with.
+func (api *RestAPI) scheduleStopTimesByTrip(ctx context.Context, tripIDs []string, agencyIDByTrip map[string]string) (map[string][]models.StopTime, error) {
+	rows, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesWithDistanceForTripIDs)
+	if err != nil {
+		return nil, err
+	}
+	byTrip := make(map[string][]models.StopTime, len(tripIDs))
+	for _, tripID := range tripIDs {
+		byTrip[tripID] = []models.StopTime{}
+	}
+	for _, row := range rows {
+		stopTime := scheduleStopTime(gtfsdb.GetStopTimesWithDistanceForTripRow(row), agencyIDByTrip[row.TripID])
+		byTrip[row.TripID] = append(byTrip[row.TripID], stopTime)
+	}
+	return byTrip, nil
+}
 
-	currentSeconds := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate)
-	distanceAlongTrip = interpolateDistanceAtScheduledTime(currentSeconds, stopTimes, stopDistances)
-
-	position, orientation = positionAndOrientationAtDistance(shapePoints, cumulativeDistances, distanceAlongTrip)
-	return position, orientation, distanceAlongTrip
+func scheduleStopTime(row gtfsdb.GetStopTimesWithDistanceForTripRow, agencyID string) models.StopTime {
+	return models.StopTime{
+		StopID:            utils.FormCombinedID(agencyID, row.StopID),
+		ArrivalTime:       models.NewModelDuration(time.Duration(row.ArrivalTime)),
+		DepartureTime:     models.NewModelDuration(time.Duration(row.DepartureTime)),
+		StopHeadsign:      nulls.StringOrEmpty(row.StopHeadsign),
+		DistanceAlongTrip: row.DistanceAlongTripM,
+	}
 }
 
 // keepShiftContainingTrip splits the time-sorted block trips at temporal
@@ -782,13 +782,6 @@ func keepShiftContainingTrip(trips []blockTripData, targetTripID string) []block
 	return trips[start:end]
 }
 
-// blockTripRef names one block trip and the shape it runs, which is all the
-// block snapshot needs before loading stop times and shapes.
-type blockTripRef struct {
-	id      string
-	shapeID string
-}
-
 // blockTripIDsForServiceDate returns the IDs of trips that share targetTripID's
 // block and are active on serviceDate. For a blockless trip, it looks up the
 // block named after its own ID. Falls back to [targetTripID] when block lookup fails
@@ -798,22 +791,6 @@ func (api *RestAPI) blockTripIDsForServiceDate(
 	targetTripID string,
 	serviceDate time.Time,
 ) []string {
-	blockTrips := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
-	ids := make([]string, len(blockTrips))
-	for i, blockTrip := range blockTrips {
-		ids[i] = blockTrip.id
-	}
-	return ids
-}
-
-// blockTripsForServiceDate is blockTripIDsForServiceDate with each trip's
-// shape ID, read from the same rows, so loading the block's shapes needs no
-// further trip lookup.
-func (api *RestAPI) blockTripsForServiceDate(
-	ctx context.Context,
-	targetTripID string,
-	serviceDate time.Time,
-) []blockTripRef {
 	// Distinguish "this trip legitimately has no block" (sql.ErrNoRows + invalid
 	// nullable) from "DB blip" so that infrastructure problems don't silently
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
@@ -821,13 +798,13 @@ func (api *RestAPI) blockTripsForServiceDate(
 	// reached on real DB errors without a warning.
 	q := api.GtfsManager.GtfsDB.Queries.Memo(ctx)
 
+	fallback := []string{targetTripID}
 	trip, err := q.GetTrip(ctx, targetTripID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
-		return []blockTripRef{{id: targetTripID}}
+		return fallback
 	}
-	fallback := []blockTripRef{{id: targetTripID, shapeID: nulls.StringOrEmpty(trip.ShapeID)}}
 	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
 	blockTrips, err := q.GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
@@ -848,10 +825,10 @@ func (api *RestAPI) blockTripsForServiceDate(
 	for _, id := range activeServiceIDs {
 		activeSet[id] = struct{}{}
 	}
-	active := make([]blockTripRef, 0, len(blockTrips))
+	active := make([]string, 0, len(blockTrips))
 	for _, bt := range blockTrips {
 		if _, ok := activeSet[bt.ServiceID]; ok {
-			active = append(active, blockTripRef{id: bt.ID, shapeID: nulls.StringOrEmpty(bt.ShapeID)})
+			active = append(active, bt.ID)
 		}
 	}
 	if len(active) == 0 {
@@ -861,18 +838,14 @@ func (api *RestAPI) blockTripsForServiceDate(
 }
 
 // loadBlockTripData fetches the stop times and stored geometry of every trip in
-// blockTrips in batched queries instead of per trip, so the round-trip count
+// tripIDs in batched queries instead of per trip, so the round-trip count
 // does not grow with the size of the block. It reads only the columns the
 // snapshot uses.
 //
 // Trips with no stop_times are skipped.
-func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTripRef) []blockTripData {
-	if len(blockTrips) == 0 {
+func (api *RestAPI) loadBlockTripData(ctx context.Context, tripIDs []string) []blockTripData {
+	if len(tripIDs) == 0 {
 		return nil
-	}
-	tripIDs := make([]string, len(blockTrips))
-	for i, blockTrip := range blockTrips {
-		tripIDs[i] = blockTrip.id
 	}
 
 	rows, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetBlockStopTimesWithDistanceForTripIDs)
@@ -981,26 +954,6 @@ func stopIDsOf(stopTimes []gtfsdb.StopTime) []string {
 		stopIDs[i] = stopTime.StopID
 	}
 	return stopIDs
-}
-
-// haversineStopDistances is the fallback used when a trip has no shape
-// polyline (missing shape_id, GetShapePointsByTripID error, or fewer than
-// two shape points). It accumulates the great-circle distance between
-// consecutive stops using their static lat/lon and returns per-stop
-// cumulative distances plus the trip's total length.
-//
-// Mirrors Java's StopTimeEntriesFactory.ensureStopTimesHaveShapeDistance
-// TraveledSet:266-280, which does the same "make do without" cumulative
-// haversine when shape data is unavailable. Without this fallback,
-// shapeless trips collapse to a per-stop distance of zero and their
-// entire length disappears from the block cursor — every later trip in
-// the block is then short by the missing trip's length.
-//
-// Returns a zero-filled slice and length 0 only when a stop's static
-// coordinates cannot be resolved (unknown stop_id in stopByID); at that
-// point we can't do any better than the pre-fix behaviour.
-func haversineStopDistances(stopIDs []string, stopByID map[string]gtfsdb.Stop) ([]float64, float64) {
-	return geometry.HaversineStopDistances(stopIDs, stopCoordsFromDB(stopIDs, stopByID))
 }
 
 // stopsAreMonotonic reports whether every stop's EffectiveStopSeconds is

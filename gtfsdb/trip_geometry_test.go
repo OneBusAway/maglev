@@ -200,6 +200,37 @@ func TestBuildTripGeometry_EdgeCases(t *testing.T) {
 }
 
 func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {
+	tests := []struct {
+		name      string
+		downgrade string
+	}{
+		{"version 7, before the geometry tables", `
+			DROP TABLE trip_stop_distances;
+			DROP TABLE trip_geometry;
+			PRAGMA user_version = 7;
+		`},
+		{"version 8, with a rowid table of stop distances", `
+			DROP TABLE trip_stop_distances;
+			CREATE TABLE trip_stop_distances (
+				trip_id TEXT NOT NULL,
+				stop_sequence INTEGER NOT NULL CHECK (stop_sequence >= 0),
+				distance_along_trip_m REAL NOT NULL CHECK (distance_along_trip_m >= 0),
+				PRIMARY KEY (trip_id, stop_sequence),
+				FOREIGN KEY (trip_id) REFERENCES trips (id)
+			) STRICT;
+			INSERT INTO trip_stop_distances VALUES ('T1', 1, 0), ('T1', 2, 1);
+			PRAGMA user_version = 8;
+		`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { testTripGeometryUpgrade(t, tt.downgrade) })
+	}
+}
+
+// testTripGeometryUpgrade imports a feed, runs downgrade to give the database
+// an older schema, then reopens it and stores the same feed again.
+func testTripGeometryUpgrade(t *testing.T, downgrade string) {
+	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "upgrade.db")
 	client, err := NewClient(Config{DBPath: dbPath, Env: appconf.Development})
 	require.NoError(t, err)
@@ -217,12 +248,7 @@ func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {
 	})
 	storeZip(t, client, gtfsZip, "feed.zip")
 
-	// Simulate a database from schema version 7, before the geometry tables.
-	_, err = client.DB.ExecContext(ctx, `
-		DROP TABLE trip_stop_distances;
-		DROP TABLE trip_geometry;
-		PRAGMA user_version = 7;
-	`)
+	_, err = client.DB.ExecContext(ctx, downgrade)
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 
@@ -245,6 +271,11 @@ func TestTripGeometry_UnchangedFeedIsReimportedAfterUpgrade(t *testing.T) {
 	assert.Equal(t, schemaVersion, userVersion)
 	assert.Equal(t, 1, tripCount)
 	assert.Equal(t, 2, stopDistCount)
+
+	var withoutRowid bool
+	require.NoError(t, reopened.DB.QueryRowContext(ctx,
+		`SELECT wr FROM pragma_table_list('trip_stop_distances')`).Scan(&withoutRowid))
+	assert.True(t, withoutRowid, "the upgrade must rebuild the table in its new layout")
 }
 
 func TestBuildTripGeometry_ReloadReplacesDerivedRowsWithoutOrphans(t *testing.T) {

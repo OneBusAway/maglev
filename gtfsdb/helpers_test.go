@@ -855,6 +855,7 @@ func TestSchemaVersion_MatchesSchemaHash(t *testing.T) {
 		6: "fd3f4cbf4a2c8f7152b192d19895aa0eb12441cd0193e4f3ad992fb28cc7ac83",
 		7: "1a5f2f5129b604dfa0a9db349d9942861a2d127c52c98b892a8937902bddcadd",
 		8: "db9203ebc0e21cdcfd048f91ccb53ef2e3b6b57067fce42b1e29cd8c1899e79c",
+		9: "b80f8211628b2ca229698e07aee4984e187bec1f902b9c43d49eed447c62bdfc",
 	}
 
 	expectedHash, ok := knownHashes[schemaVersion]

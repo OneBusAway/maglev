@@ -4932,6 +4932,73 @@ func (q *Queries) GetStopTimesWithDistanceForTrip(ctx context.Context, tripID st
 	return items, nil
 }
 
+const getStopTimesWithDistanceForTripIDs = `-- name: GetStopTimesWithDistanceForTripIDs :many
+SELECT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+WHERE st.trip_id IN (/*SLICE:trip_ids*/?)
+ORDER BY st.trip_id ASC, st.stop_sequence ASC
+`
+
+type GetStopTimesWithDistanceForTripIDsRow struct {
+	TripID             string
+	ArrivalTime        int64
+	DepartureTime      int64
+	StopID             string
+	StopSequence       int64
+	StopHeadsign       sql.NullString
+	DistanceAlongTripM float64
+}
+
+func (q *Queries) GetStopTimesWithDistanceForTripIDs(ctx context.Context, tripIds []string) ([]GetStopTimesWithDistanceForTripIDsRow, error) {
+	query := getStopTimesWithDistanceForTripIDs
+	var queryParams []interface{}
+	if len(tripIds) > 0 {
+		for _, v := range tripIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", strings.Repeat(",?", len(tripIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:trip_ids*/?", "NULL", 1)
+	}
+	rows, err := q.query(ctx, nil, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetStopTimesWithDistanceForTripIDsRow
+	for rows.Next() {
+		var i GetStopTimesWithDistanceForTripIDsRow
+		if err := rows.Scan(
+			&i.TripID,
+			&i.ArrivalTime,
+			&i.DepartureTime,
+			&i.StopID,
+			&i.StopSequence,
+			&i.StopHeadsign,
+			&i.DistanceAlongTripM,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getStopsByCode = `-- name: GetStopsByCode :many
 SELECT
     id,

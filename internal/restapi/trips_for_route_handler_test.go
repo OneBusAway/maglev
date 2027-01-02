@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,7 +23,6 @@ import (
 	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/clock"
 	internalgtfs "maglev.onebusaway.org/internal/gtfs"
-	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/utils"
@@ -3108,7 +3106,7 @@ func (f *shapeFetchFailureDB) QueryContext(
 	return f.DBTX.QueryContext(ctx, query, args...)
 }
 
-func TestTripsForRouteHandler_ShapeLookupFailureDegradesGracefully(t *testing.T) {
+func TestTripsForRouteHandler_ScheduleNeedsNoShapeLookup(t *testing.T) {
 	api := createTestApiWithGTFSFixture(
 		t,
 		clock.NewMockClock(tripsForRouteTestClock),
@@ -3119,17 +3117,6 @@ func TestTripsForRouteHandler_ShapeLookupFailureDegradesGracefully(t *testing.T)
 	api.GtfsManager.GtfsDB.Queries = gtfsdb.New(&shapeFetchFailureDB{
 		DBTX:     api.GtfsManager.GtfsDB.DB,
 		failWith: errors.New("forced shape lookup failure"),
-	})
-
-	var logBuf bytes.Buffer
-	previousLogger := slog.Default()
-
-	slog.SetDefault(
-		logging.NewStructuredLogger(&logBuf, slog.LevelWarn),
-	)
-
-	t.Cleanup(func() {
-		slog.SetDefault(previousLogger)
 	})
 
 	combinedRouteID := utils.FormCombinedID(
@@ -3153,19 +3140,7 @@ func TestTripsForRouteHandler_ShapeLookupFailureDegradesGracefully(t *testing.T)
 
 	stopTimes := model.Data.List[0].Schedule.StopTimes
 	assert.Zero(t, stopTimes[0].DistanceAlongTrip)
-	assert.Positive(t, stopTimes[1].DistanceAlongTrip, "distances fall back to stop to stop")
-
-	assert.Contains(
-		t,
-		logBuf.String(),
-		"failed to get shape points for schedule",
-	)
-
-	assert.Contains(
-		t,
-		logBuf.String(),
-		"forced shape lookup failure",
-	)
+	assert.Positive(t, stopTimes[1].DistanceAlongTrip, "the distances are stored, so the schedule needs no shape")
 }
 
 func shapedTripsForRouteFiles() map[string]string {

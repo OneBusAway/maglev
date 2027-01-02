@@ -381,6 +381,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getStopTimesWithDistanceForTripStmt, err = db.PrepareContext(ctx, getStopTimesWithDistanceForTrip); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopTimesWithDistanceForTrip: %w", err)
 	}
+	if q.getStopTimesWithDistanceForTripIDsStmt, err = db.PrepareContext(ctx, getStopTimesWithDistanceForTripIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStopTimesWithDistanceForTripIDs: %w", err)
+	}
 	if q.getStopsByCodeStmt, err = db.PrepareContext(ctx, getStopsByCode); err != nil {
 		return nil, fmt.Errorf("error preparing query GetStopsByCode: %w", err)
 	}
@@ -1080,6 +1083,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getStopTimesWithDistanceForTripStmt: %w", cerr)
 		}
 	}
+	if q.getStopTimesWithDistanceForTripIDsStmt != nil {
+		if cerr := q.getStopTimesWithDistanceForTripIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStopTimesWithDistanceForTripIDsStmt: %w", cerr)
+		}
+	}
 	if q.getStopsByCodeStmt != nil {
 		if cerr := q.getStopsByCodeStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getStopsByCodeStmt: %w", cerr)
@@ -1403,6 +1411,7 @@ type Queries struct {
 	getStopTimesForTripStmt                     *sql.Stmt
 	getStopTimesForTripIDsStmt                  *sql.Stmt
 	getStopTimesWithDistanceForTripStmt         *sql.Stmt
+	getStopTimesWithDistanceForTripIDsStmt      *sql.Stmt
 	getStopsByCodeStmt                          *sql.Stmt
 	getStopsByIDsStmt                           *sql.Stmt
 	getStopsForRouteStmt                        *sql.Stmt
@@ -1561,6 +1570,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getStopTimesForTripStmt:                     q.getStopTimesForTripStmt,
 		getStopTimesForTripIDsStmt:                  q.getStopTimesForTripIDsStmt,
 		getStopTimesWithDistanceForTripStmt:         q.getStopTimesWithDistanceForTripStmt,
+		getStopTimesWithDistanceForTripIDsStmt:      q.getStopTimesWithDistanceForTripIDsStmt,
 		getStopsByCodeStmt:                          q.getStopsByCodeStmt,
 		getStopsByIDsStmt:                           q.getStopsByIDsStmt,
 		getStopsForRouteStmt:                        q.getStopsForRouteStmt,

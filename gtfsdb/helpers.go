@@ -176,7 +176,8 @@ func createDB(config Config) (*sql.DB, error) {
 // next startup re-imports the feed and fills the table.
 // Version 8 adds the derived trip geometry tables, which the same re-import
 // fills.
-const schemaVersion = 8
+// Version 9 rebuilds trip_stop_distances as a WITHOUT ROWID table.
+const schemaVersion = 9
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -212,6 +213,14 @@ func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 		}
 		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS routes_fts; DROP TABLE IF EXISTS stops_fts`); err != nil {
 			return fmt.Errorf("failed to drop search indexes: %w", err)
+		}
+
+		// CREATE ... IF NOT EXISTS would keep the old layout. The rows are
+		// derived, and the re-import this upgrade forces fills them again.
+		if currentVersion < 9 {
+			if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS trip_stop_distances`); err != nil {
+				return fmt.Errorf("failed to drop trip_stop_distances: %w", err)
+			}
 		}
 
 		statements := strings.Split(ddl, "-- migrate")

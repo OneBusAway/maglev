@@ -40,7 +40,7 @@ func TestTripDetailsQueryBudget(t *testing.T) {
 		{name: "long block", tripID: benchTripLongBlock, maxQueries: 20},
 		{name: "vehicle", tripID: benchTripManyStops, withVehicle: true, maxQueries: 20},
 		{name: "no schedule", tripID: benchTripManyStops, query: "&includeSchedule=false", maxQueries: 18},
-		{name: "no status", tripID: benchTripManyStops, query: "&includeStatus=false", maxQueries: 13},
+		{name: "no status", tripID: benchTripManyStops, query: "&includeStatus=false", maxQueries: 11},
 		{name: "no references", tripID: benchTripManyStops, query: "&includeReferences=false", maxQueries: 15},
 		{name: "service date", tripID: benchTripManyStops, query: "&serviceDate=" + arrivalsTestClock.Format(serviceDateLayout), maxQueries: 20},
 	}

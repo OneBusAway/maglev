@@ -772,7 +772,7 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 		return nil, err
 	}
 
-	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
+	nextTripID, previousTripID, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
@@ -798,7 +798,7 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 	}, nil
 }
 
-func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, stopTimes []gtfsdb.StopTime, err error) {
+func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, err error) {
 	effectiveBlockID := gtfsdb.EffectiveBlockID(*trip)
 
 	navResult, err := api.GtfsManager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
@@ -809,15 +809,10 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			// Real DB error (timeout, connection failure, etc.) — propagate it.
-			return "", "", nil, err
+			return "", "", err
 		}
-		// ErrNoRows: trip not in block for this service date — no prev/next, but
-		// still fetch stop times so callers get the schedule for the trip itself.
-		stopTimes, stopErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
+		// ErrNoRows: trip not in block for this service date — no prev/next.
+		return "", "", nil
 	}
 
 	// LAG/LEAD return interface{} (nullable); type-switch to handle both string and []byte
@@ -855,12 +850,7 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 			slog.String("trip_id", trip.ID))
 	}
 
-	stopTimes, err = api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-	if err != nil {
-		return nextTripID, previousTripID, nil, err
-	}
-
-	return nextTripID, previousTripID, stopTimes, nil
+	return nextTripID, previousTripID, nil
 }
 
 func (api *RestAPI) fillStopsFromSchedule(ctx context.Context, status *models.TripStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {
@@ -1338,67 +1328,6 @@ func (api *RestAPI) findNextStopAfter(
 	}
 
 	return "", 0
-}
-
-// calculateBatchStopDistances builds a per-stop models.StopTime slice for the
-// trip response, filling DistanceAlongTrip via projectStopsInSequence — the
-// same sequence-aware projection the block-level path uses. Sharing that
-// projection keeps distanceAlongTrip in trip-details stopTimes consistent
-// with distanceFromStop in arrivals responses (they used to drift because
-// each path had its own copy of the projection loop, and only one of the
-// copies had the loop-route cursor advance).
-func (api *RestAPI) calculateBatchStopDistances(
-	timeStops []gtfsdb.StopTime,
-	shapePoints []gtfs.ShapePoint,
-	stopCoords map[string]struct{ lat, lon float64 },
-	agencyID string,
-) []models.StopTime {
-	stopTimesList := make([]models.StopTime, 0, len(timeStops))
-
-	stopByID := stopByIDFromCoords(timeStops, stopCoords)
-	var distances []float64
-	if len(shapePoints) >= 2 {
-		cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
-		distances = projectStopsInSequence(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
-	} else {
-		// Without a usable shape, measure stop to stop as the import does.
-		distances, _ = haversineStopDistances(stopIDsOf(timeStops), stopByID)
-	}
-
-	for i, stopTime := range timeStops {
-		stopTimesList = append(stopTimesList, models.StopTime{
-			StopID:              utils.FormCombinedID(agencyID, stopTime.StopID),
-			ArrivalTime:         models.NewModelDuration(time.Duration(stopTime.ArrivalTime)),
-			DepartureTime:       models.NewModelDuration(time.Duration(stopTime.DepartureTime)),
-			StopHeadsign:        nulls.StringOrEmpty(stopTime.StopHeadsign),
-			DistanceAlongTrip:   distances[i],
-			HistoricalOccupancy: "",
-		})
-	}
-	return stopTimesList
-}
-
-// stopByIDFromCoords bridges calculateBatchStopDistances's stopCoords map
-// (its callers pass an untyped {lat, lon} pair) to the gtfsdb.Stop shape
-// projectStopsInSequence expects. Only the stops referenced in timeStops
-// are added, and any stop whose coords are missing is left out — matching
-// projectStopsInSequence's own "unknown stop → distance 0" branch.
-func stopByIDFromCoords(
-	timeStops []gtfsdb.StopTime,
-	stopCoords map[string]struct{ lat, lon float64 },
-) map[string]gtfsdb.Stop {
-	out := make(map[string]gtfsdb.Stop, len(stopCoords))
-	for _, st := range timeStops {
-		if _, done := out[st.StopID]; done {
-			continue
-		}
-		coords, ok := stopCoords[st.StopID]
-		if !ok {
-			continue
-		}
-		out[st.StopID] = gtfsdb.Stop{ID: st.StopID, Lat: coords.lat, Lon: coords.lon}
-	}
-	return out
 }
 
 func (api *RestAPI) findStopsByScheduleDeviation(
@@ -1946,31 +1875,25 @@ func serviceIDSlice(services map[string]struct{}) []string {
 // scheduledPositionAtTime interpolates where a trip is along its shape at
 // currentTime using its schedule alone. This is the no-real-time-vehicle
 // equivalent of a GTFS-RT position; it returns nil when the trip has no usable
-// shape or stop times, or when stopsByID is missing any stop the trip serves.
-//
-// Failing closed on a missing stop matters here specifically: this result
-// feeds a bounds-membership test deciding whether a trip is included in the
-// response. projectStopsInSequence defaults a missing stop's distance to 0,
-// which would place the trip at the start of its shape and risk a false
-// positive rather than simply a wrong displayed position.
-func (api *RestAPI) scheduledPositionAtTime(
-	stopTimes []gtfsdb.StopTime,
+// shape or stop times.
+func scheduledPositionAtTime(
+	rows []gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow,
 	shapePoints []gtfs.ShapePoint,
-	stopsByID map[string]gtfsdb.Stop,
 	currentTime time.Time,
 	serviceDate time.Time,
 ) *models.Location {
-	if len(stopTimes) == 0 || len(shapePoints) < 2 {
+	if len(rows) == 0 || len(shapePoints) < 2 {
 		return nil
 	}
-	for _, st := range stopTimes {
-		if _, ok := stopsByID[st.StopID]; !ok {
-			return nil
-		}
+	stopTimes := make([]gtfsdb.StopTime, len(rows))
+	stopDistances := make([]float64, len(rows))
+	for i, row := range rows {
+		stopTimes[i] = gtfsdb.StopTime{ArrivalTime: row.ArrivalTime, DepartureTime: row.DepartureTime}
+		stopDistances[i] = row.DistanceAlongTripM
 	}
 
-	cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
-	position, _, _ := scheduledTripPosition(
-		stopTimes, stopsByID, shapePoints, cumulativeDistances, currentTime, serviceDate)
+	distance := interpolateDistanceAtScheduledTime(
+		utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate), stopTimes, stopDistances)
+	position, _ := positionAndOrientationAtDistance(shapePoints, preCalculateCumulativeDistances(shapePoints), distance)
 	return position
 }

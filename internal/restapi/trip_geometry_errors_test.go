@@ -52,7 +52,7 @@ func TestLoadBlockTripData_LogsFailedLookup(t *testing.T) {
 		t.Run(tt.query, func(t *testing.T) {
 			api := createTestApi(t)
 			defer api.Shutdown()
-			refs := blockTripRefsFor(t, api, findTripWithBlockAndShape(t, api))
+			tripIDs := []string{findTripWithBlockAndShape(t, api)}
 			db := failQuery(t, api, tt.query)
 
 			var logs bytes.Buffer
@@ -60,7 +60,7 @@ func TestLoadBlockTripData_LogsFailedLookup(t *testing.T) {
 			slog.SetDefault(logging.NewStructuredLogger(&logs, slog.LevelDebug))
 			t.Cleanup(func() { slog.SetDefault(originalLogger) })
 
-			assert.Empty(t, api.loadBlockTripData(t.Context(), refs))
+			assert.Empty(t, api.loadBlockTripData(t.Context(), tripIDs))
 			require.Equal(t, 1, db.failures)
 			assert.Contains(t, logs.String(), tt.wantLog)
 			assert.Contains(t, logs.String(), "injected "+tt.query+" failure")
