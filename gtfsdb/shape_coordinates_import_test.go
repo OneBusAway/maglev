@@ -82,7 +82,7 @@ func TestStoreGtfsDataLogsSkippedShapePoints(t *testing.T) {
 		"routes.txt":     "route_id,agency_id,route_type\nr,a,3\n",
 		"calendar.txt":   "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\ns,1,1,1,1,1,0,0,20240101,20251231\n",
 		"stops.txt":      "stop_id,stop_name,stop_lat,stop_lon\nst1,One,47.6,-122.3\nst2,Two,47.7,-122.4\n",
-		"shapes.txt":     "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nsh1,47.6,-122.3,1\nsh1,NaN,-122.4,2\nsh1,95.0,-122.4,3\n",
+		"shapes.txt":     "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" + "sh1,47.6,-122.3,1\nsh1,47.6,185.0,2\nsh1,95.0,-122.4,3\n",
 		"trips.txt":      "route_id,service_id,trip_id,shape_id\nr,s,t1,sh1\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,08:00:00,08:00:00,st1,1\nt1,08:10:00,08:10:00,st2,2\n",
 	})

@@ -5,6 +5,9 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/OneBusAway/go-gtfs"
 )
 
 // A frequency row the frequencies table cannot store must not vanish without a
@@ -24,8 +27,7 @@ func TestFrequencyRowTheTableCannotStoreIsReported(t *testing.T) {
 		"trips.txt":      "route_id,service_id,trip_id\nr,s,t1\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,06:00:00,06:00:00,st1,1\nt1,06:20:00,06:20:00,st2,2\n",
 		"frequencies.txt": "trip_id,start_time,end_time,headway_secs\n" +
-			"t1,06:00:00,09:00:00,600\n" +
-			"t1,10:00:00,12:00:00,0\n",
+			"t1,06:00:00,09:00:00,600\n",
 	}
 
 	feed := zipFiles(t, files)
@@ -33,6 +35,8 @@ func TestFrequencyRowTheTableCannotStoreIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+
+	appendUnstorableFrequency(t, data)
 
 	client := newTestClient(t)
 	if _, err := client.StoreGtfsData(t.Context(), data); err != nil {
@@ -75,14 +79,24 @@ func TestFrequencySkipSummaryIsVisibleAtDefaultLevel(t *testing.T) {
 		"trips.txt":      "route_id,service_id,trip_id\nr,s,t1\n",
 		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,06:00:00,06:00:00,st1,1\nt1,06:20:00,06:20:00,st2,2\n",
 		"frequencies.txt": "trip_id,start_time,end_time,headway_secs\n" +
-			"t1,06:00:00,09:00:00,600\n" +
-			"t1,10:00:00,12:00:00,0\n",
+			"t1,06:00:00,09:00:00,600\n",
 	}
 
 	feed := zipFiles(t, files)
 	data, err := ParseGtfsStream(bytes.NewReader(feed), int64(len(feed)), FeedIdentity{Hash: strings.Repeat("7", 64), Source: "source"})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
+	}
+
+	appendUnstorableFrequency(t, data)
+
+	// Verify the test setup before importing.
+	frequencyCount := 0
+	for _, trip := range data.Static.Trips {
+		frequencyCount += len(trip.Frequencies)
+	}
+	if frequencyCount != 2 {
+		t.Fatalf("got %d frequencies after injection, want 2", frequencyCount)
 	}
 
 	client := newTestClient(t)
@@ -97,4 +111,26 @@ func TestFrequencySkipSummaryIsVisibleAtDefaultLevel(t *testing.T) {
 	if !strings.Contains(out, `"count":1`) {
 		t.Fatalf("the warning did not carry the count; logs:\n%s", out)
 	}
+}
+
+// appendUnstorableFrequency adds an invalid frequency after parsing so the
+// tests exercise Maglev's storage validation independently of go-gtfs parsing.
+func appendUnstorableFrequency(t *testing.T, data *GtfsData) {
+	t.Helper()
+
+	for i := range data.Static.Trips {
+		trip := &data.Static.Trips[i]
+		if trip.ID != "t1" {
+			continue
+		}
+
+		trip.Frequencies = append(trip.Frequencies, gtfs.Frequency{
+			StartTime: 10 * time.Hour,
+			EndTime:   12 * time.Hour,
+			Headway:   0,
+		})
+		return
+	}
+
+	t.Fatal("trip t1 not found")
 }
