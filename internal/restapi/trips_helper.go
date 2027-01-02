@@ -772,7 +772,7 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 		return nil, err
 	}
 
-	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
+	nextTripID, previousTripID, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
@@ -798,7 +798,7 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 	}, nil
 }
 
-func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, stopTimes []gtfsdb.StopTime, err error) {
+func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, err error) {
 	effectiveBlockID := gtfsdb.EffectiveBlockID(*trip)
 
 	navResult, err := api.GtfsManager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
@@ -809,15 +809,10 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			// Real DB error (timeout, connection failure, etc.) — propagate it.
-			return "", "", nil, err
+			return "", "", err
 		}
-		// ErrNoRows: trip not in block for this service date — no prev/next, but
-		// still fetch stop times so callers get the schedule for the trip itself.
-		stopTimes, stopErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
+		// ErrNoRows: trip not in block for this service date — no prev/next.
+		return "", "", nil
 	}
 
 	// LAG/LEAD return interface{} (nullable); type-switch to handle both string and []byte
@@ -855,12 +850,7 @@ func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.
 			slog.String("trip_id", trip.ID))
 	}
 
-	stopTimes, err = api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-	if err != nil {
-		return nextTripID, previousTripID, nil, err
-	}
-
-	return nextTripID, previousTripID, stopTimes, nil
+	return nextTripID, previousTripID, nil
 }
 
 func (api *RestAPI) fillStopsFromSchedule(ctx context.Context, status *models.TripStatus, tripID string, currentTime time.Time, serviceDate time.Time, agencyID string, preloaded []gtfsdb.StopTime) {

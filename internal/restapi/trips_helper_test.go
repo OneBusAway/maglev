@@ -1880,7 +1880,7 @@ func TestGetNextAndPreviousTripIDs_SingleTripBlock(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	next, prev, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	next, prev, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	require.NoError(t, err)
 	assert.Empty(t, next)
 	assert.Empty(t, prev)
@@ -1911,7 +1911,7 @@ func TestGetNextAndPreviousTripIDs_TripNotInBlockOnDate(t *testing.T) {
 	trip, err := queries.GetTrip(ctx, tripID)
 	require.NoError(t, err)
 
-	next, prev, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	next, prev, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	require.NoError(t, err)
 	assert.Empty(t, next)
 	assert.Empty(t, prev)
@@ -2000,13 +2000,13 @@ func TestGetNextAndPreviousTripIDs_BlocklessTripSharesID(t *testing.T) {
 			require.NoError(t, err)
 
 			// Test GetNextAndPreviousTripIDs for blockless trip
-			next1, prev1, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip1, agencyID, serviceDate)
+			next1, prev1, err := api.GetNextAndPreviousTripIDs(ctx, &trip1, agencyID, serviceDate)
 			require.NoError(t, err)
 			assert.Equal(t, utils.FormCombinedID(agencyID, "trip_blocked"), next1)
 			assert.Empty(t, prev1)
 
 			// Test GetNextAndPreviousTripIDs for blocked trip
-			next2, prev2, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip2, agencyID, serviceDate)
+			next2, prev2, err := api.GetNextAndPreviousTripIDs(ctx, &trip2, agencyID, serviceDate)
 			require.NoError(t, err)
 			assert.Empty(t, next2)
 			assert.Equal(t, utils.FormCombinedID(agencyID, "shared_block"), prev2)

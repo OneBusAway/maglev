@@ -1012,7 +1012,7 @@ func (api *RestAPI) buildScheduleForTrip(
 		return nil, err
 	}
 
-	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	nextTripID, previousTripID, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
