@@ -893,8 +893,8 @@ func (api *RestAPI) getPredictedTimes(
 	}
 	if target != nil {
 		if target.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
-			skipsVisit := realTimeTrip.ID.HasStartDate || api.undatedSkipMatchesServiceDate(ctx, *realTimeTrip, tripID, clock.serviceDate)
-			return time.Time{}, time.Time{}, false, skipsVisit
+			// realtimeOnServiceDate already matched this update to clock.serviceDate above.
+			return time.Time{}, time.Time{}, false, true
 		}
 		foundTarget = true
 		if target.Arrival != nil {
@@ -997,22 +997,6 @@ func (api *RestAPI) getPredictedTimes(
 	predictedDeparture := scheduled.departure.Add(*departureOffset)
 
 	return predictedArrival, predictedDeparture, true, false
-}
-
-// Resolve an undated skip to the trip's running service date, including trips
-// that continue past midnight, before removing a scheduled visit.
-func (api *RestAPI) undatedSkipMatchesServiceDate(ctx context.Context, update gtfs.Trip, tripID string, serviceDate time.Time) bool {
-	trip, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetTrip(ctx, tripID)
-	if err != nil {
-		return false
-	}
-	at := api.Clock.Now()
-	if update.Timestamp != nil {
-		at = *update.Timestamp
-	}
-	location := serviceDate.Location()
-	runningDate, err := api.runningServiceDateForTrip(ctx, trip, at, location)
-	return err == nil && runningDate.Midnight(location).Equal(serviceDate)
 }
 
 // findStopTimeForTripStop locates the stop_time row for stopCode within an
