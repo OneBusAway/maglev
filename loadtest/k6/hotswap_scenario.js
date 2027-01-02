@@ -44,6 +44,8 @@ const routeIds = new SharedArray('route_ids', function () {
 
 // Configuration for hot-swap testing
 export const options = {
+    // k6 leaves p(99) out of the summary unless it is listed here.
+    summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
     scenarios: {
         // Steady baseline load
         steady_load: {
