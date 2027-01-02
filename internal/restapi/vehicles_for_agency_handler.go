@@ -1,8 +1,10 @@
 package restapi
 
 import (
+	"cmp"
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -317,6 +319,9 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 	for _, tripRef := range tripRefs {
 		tripRefList = append(tripRefList, tripRef)
 	}
+	slices.SortFunc(tripRefList, func(a, b models.Trip) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 
 	// Omit references entirely when includeReferences=false.
 	references := models.NewEmptyReferences()
@@ -347,6 +352,8 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		for _, routeRef := range routeRefs {
 			routeRefList = append(routeRefList, routeRef)
 		}
+		utils.SortModelRoutesByName(routeRefList)
+		utils.SortAgencyReferencesByID(references.Agencies)
 
 		references.Routes = routeRefList
 		references.Trips = tripRefList

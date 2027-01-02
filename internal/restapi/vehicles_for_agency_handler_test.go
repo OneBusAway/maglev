@@ -1987,3 +1987,71 @@ func TestVehiclesForAgency_ActiveTripIDResolvesWithWrongRouteID(t *testing.T) {
 	}
 	assert.Contains(t, tripIDs, vehicle.TripStatus.ActiveTripID)
 }
+
+func TestVehiclesForAgency_ReferencesAreDeterministicallySorted(t *testing.T) {
+	now := time.Date(2025, 6, 12, 8, 5, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "vehicles-ref-sort.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A,Agency A,http://example.com,UTC\n" +
+			"B,Agency B,http://example.com,UTC\n" +
+			"C,Agency C,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r10,A,10,Route 10,3\n" +
+			"r2,A,2,Route 2,3\n" +
+			"r1,A,1,Route 1,3\n" +
+			"rb,B,B1,Route B,3\n" +
+			"rc,C,C1,Route C,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r10,svc,t4\n" +
+			"r2,svc,t2\n" +
+			"r1,svc,t1\n" +
+			"r1,svc,t3\n" +
+			"rb,svc,tb\n" +
+			"rc,svc,tc\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"s1,Shared Stop,47.60,-122.33\n" +
+			"s2,End Stop,47.61,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:00:00,08:00:00,s1,1\nt1,08:10:00,08:10:00,s2,2\n" +
+			"t2,08:00:00,08:00:00,s1,1\nt2,08:10:00,08:10:00,s2,2\n" +
+			"t3,08:00:00,08:00:00,s1,1\nt3,08:10:00,08:10:00,s2,2\n" +
+			"t4,08:00:00,08:00:00,s1,1\nt4,08:10:00,08:10:00,s2,2\n" +
+			"tb,08:00:00,08:00:00,s1,1\ntb,08:10:00,08:10:00,s2,2\n" +
+			"tc,08:00:00,08:00:00,s1,1\ntc,08:10:00,08:10:00,s2,2\n",
+	})
+
+	api.GtfsManager.MockSetAgencyVehicles("_test", "A", []gogtfs.Vehicle{
+		{ID: &gogtfs.VehicleID{ID: "v1"}, Trip: &gogtfs.Trip{ID: gogtfs.TripID{ID: "t4", RouteID: "r10"}}, Timestamp: &now},
+		{ID: &gogtfs.VehicleID{ID: "v2"}, Trip: &gogtfs.Trip{ID: gogtfs.TripID{ID: "t2", RouteID: "r2"}}, Timestamp: &now},
+		{ID: &gogtfs.VehicleID{ID: "v3"}, Trip: &gogtfs.Trip{ID: gogtfs.TripID{ID: "t1", RouteID: "r1"}}, Timestamp: &now},
+		{ID: &gogtfs.VehicleID{ID: "v4"}, Trip: &gogtfs.Trip{ID: gogtfs.TripID{ID: "t3", RouteID: "r1"}}, Timestamp: &now},
+	})
+
+	wantRoutes := []string{"A_r1", "A_r2", "A_r10", "B_rb", "C_rc"}
+	wantTrips := []string{"A_t1", "A_t2", "A_t3", "A_t4"}
+	wantAgencies := []string{"A", "B", "C"}
+
+	for i := range 20 {
+		resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("A"))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		gotRoutes := make([]string, len(model.Data.References.Routes))
+		for j, r := range model.Data.References.Routes {
+			gotRoutes[j] = r.ID
+		}
+		gotTrips := make([]string, len(model.Data.References.Trips))
+		for j, tr := range model.Data.References.Trips {
+			gotTrips[j] = tr.ID
+		}
+		gotAgencies := make([]string, len(model.Data.References.Agencies))
+		for j, a := range model.Data.References.Agencies {
+			gotAgencies[j] = a.ID
+		}
+
+		require.Equalf(t, wantRoutes, gotRoutes, "iteration %d: references.routes order", i)
+		require.Equalf(t, wantTrips, gotTrips, "iteration %d: references.trips order", i)
+		require.Equalf(t, wantAgencies, gotAgencies, "iteration %d: references.agencies order", i)
+	}
+}
