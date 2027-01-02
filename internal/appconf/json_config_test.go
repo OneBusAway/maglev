@@ -1,6 +1,7 @@
 package appconf
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1266,6 +1267,32 @@ func TestLoadStaticRefreshInterval(t *testing.T) {
 			data, err := cfg.ToGtfsConfigData()
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, data.StaticRefreshInterval)
+		})
+	}
+}
+
+// The schema rejects unknown top-level keys, so it must list every key the
+// example configs use.
+func TestConfigSchema_ListsExampleConfigKeys(t *testing.T) {
+	readJSON := func(path string, v any) {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(data, v))
+	}
+
+	var schema struct {
+		Properties map[string]any `json:"properties"`
+	}
+	readJSON("../../config.schema.json", &schema)
+
+	for _, name := range []string{"config.example.json", "config.docker.example.json"} {
+		t.Run(name, func(t *testing.T) {
+			var config map[string]any
+			readJSON("../../"+name, &config)
+			for key := range config {
+				_, ok := schema.Properties[key]
+				assert.True(t, ok, "%s is not in config.schema.json", key)
+			}
 		})
 	}
 }
