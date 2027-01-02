@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"maglev.onebusaway.org/internal/buildinfo"
 	"maglev.onebusaway.org/internal/clock"
 )
 
@@ -267,6 +268,39 @@ func TestETagMiddleware_StaticFeedHash(t *testing.T) {
 			}
 			assert.Equal(t, etag, resp.Header.Get("ETag"))
 			assert.Equal(t, "public, max-age=300", resp.Header.Get("Cache-Control"))
+		})
+	}
+}
+
+// TestETag_ChangesWithBuildCommit checks that an upgrade makes clients download
+// the response again even when the feed is the same.
+func TestETag_ChangesWithBuildCommit(t *testing.T) {
+	originalCommit := buildinfo.CommitHash
+	t.Cleanup(func() { buildinfo.CommitHash = originalCommit })
+
+	now := time.Date(2025, time.June, 13, 12, 0, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(now))
+
+	for _, path := range []string{
+		"/api/where/agencies-with-coverage.json?key=org.onebusaway.iphone",
+		"/api/where/schedule-for-stop/25_1033.json?key=org.onebusaway.iphone",
+		"/api/where/schedule-for-stop/25_1033.json?key=org.onebusaway.iphone&date=2025-06-13",
+		"/api/where/schedule-for-route/25_151.json?key=org.onebusaway.iphone",
+		"/api/where/schedule-for-route/25_151.json?key=org.onebusaway.iphone&date=2025-06-13",
+	} {
+		t.Run(path, func(t *testing.T) {
+			buildinfo.CommitHash = "aaaaaaa"
+			first, _ := getRaw(t, api, path, nil)
+			require.Equal(t, http.StatusOK, first.StatusCode)
+			oldETag := http.Header{"If-None-Match": {first.Header.Get("ETag")}}
+
+			same, _ := getRaw(t, api, path, oldETag)
+			assert.Equal(t, http.StatusNotModified, same.StatusCode, "same commit")
+
+			buildinfo.CommitHash = "bbbbbbb"
+			upgraded, body := getRaw(t, api, path, oldETag)
+			assert.Equal(t, http.StatusOK, upgraded.StatusCode, "new commit")
+			assert.NotEmpty(t, body)
 		})
 	}
 }

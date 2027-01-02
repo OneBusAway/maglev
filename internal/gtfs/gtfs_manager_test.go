@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
+	"maglev.onebusaway.org/internal/buildinfo"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -729,8 +730,23 @@ func TestManager_GetSystemETag(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, metadata.FileHash)
 
-	etag := manager.GetSystemETag(context.Background())
-	assert.Equal(t, `W/"`+metadata.FileHash+`"`, etag, "system ETag must match stored FileHash formatted as a weak quoted entity tag")
+	originalCommit := buildinfo.CommitHash
+	t.Cleanup(func() { buildinfo.CommitHash = originalCommit })
+
+	for _, tt := range []struct {
+		name   string
+		commit string
+		want   string
+	}{
+		{"known commit", "abc1234", `W/"` + metadata.FileHash + `-abc1234"`},
+		{"unknown commit", "unknown", `W/"` + metadata.FileHash + `"`},
+		{"empty commit", "", `W/"` + metadata.FileHash + `"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			buildinfo.CommitHash = tt.commit
+			assert.Equal(t, tt.want, manager.GetSystemETag(t.Context()))
+		})
+	}
 }
 
 // createTestManagerWithGTFSFiles creates an in-memory GTFS Manager loaded from a synthetic GTFS zip.
