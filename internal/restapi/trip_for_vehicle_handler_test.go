@@ -1020,3 +1020,118 @@ func TestTripForVehicleHandler_SharedVehicleAcrossAgencies(t *testing.T) {
 	resp3, _ := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(utils.FormCombinedID(agency3, vehicleID)))
 	assert.Equal(t, http.StatusNotFound, resp3.StatusCode)
 }
+
+func TestTripForVehicleHandler_RouteReferencesSorted(t *testing.T) {
+	api := createTestApi(t)
+	t.Cleanup(api.Shutdown)
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	baseTrip := mustGetTrip(t, api)
+	agencyID := testdata.Raba.ID
+
+	const (
+		routeLinkedID = "SORT_TEST_ROUTE_1"
+		routeMapAID   = "SORT_TEST_ROUTE_2"
+		routeMapBID   = "SORT_TEST_ROUTE_10"
+		routeMapCID   = "SORT_TEST_ROUTE_20"
+
+		stopPrimaryID = "SORT_TEST_STOP_1"
+		stopLinkedID  = "SORT_TEST_STOP_2"
+
+		tripActiveID = "SORT_TEST_TRIP_ACTIVE"
+		tripNextID   = "SORT_TEST_TRIP_NEXT"
+		blockID      = "SORT_TEST_BLOCK"
+		vehicleID    = "SORT_TEST_VEHICLE"
+	)
+
+	api.GtfsManager.MockAddRoute(routeLinkedID, agencyID, "1")
+	api.GtfsManager.MockAddRoute(routeMapAID, agencyID, "2")
+	api.GtfsManager.MockAddRoute(routeMapBID, agencyID, "10")
+	api.GtfsManager.MockAddRoute(routeMapCID, agencyID, "20")
+
+	ctx := context.Background()
+	db := api.GtfsManager.GtfsDB.DB
+
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM stop_times WHERE trip_id IN (?, ?)`, tripActiveID, tripNextID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM trips WHERE id IN (?, ?)`, tripActiveID, tripNextID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM stop_routes WHERE stop_id IN (?, ?)`, stopPrimaryID, stopLinkedID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM stop_agencies WHERE stop_id IN (?, ?)`, stopPrimaryID, stopLinkedID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM stops WHERE id IN (?, ?)`, stopPrimaryID, stopLinkedID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM routes WHERE id IN (?, ?, ?, ?)`, routeLinkedID, routeMapAID, routeMapBID, routeMapCID)
+	})
+
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO stops (id, name, lat, lon) VALUES (?, 'Sort Stop 1', 40.58, -122.39), (?, 'Sort Stop 2', 40.59, -122.38)`,
+		stopPrimaryID, stopLinkedID)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO stop_agencies (stop_id, agency_id) VALUES (?, ?), (?, ?)`,
+		stopPrimaryID, agencyID, stopLinkedID, agencyID)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO stop_routes (stop_id, route_id) VALUES (?, ?), (?, ?), (?, ?), (?, ?)`,
+		stopPrimaryID, routeMapAID,
+		stopPrimaryID, routeMapBID,
+		stopPrimaryID, routeMapCID,
+		stopLinkedID, routeLinkedID)
+	require.NoError(t, err)
+
+	activeStart := int64(9 * time.Hour)
+	activeEnd := int64(9*time.Hour + 10*time.Minute)
+	nextStart := int64(10 * time.Hour)
+	nextEnd := int64(10*time.Hour + 10*time.Minute)
+
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO trips (id, route_id, service_id, block_id, min_arrival_time, max_departure_time)
+		 VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)`,
+		tripActiveID, routeMapCID, baseTrip.ServiceID, blockID, activeStart, activeEnd,
+		tripNextID, routeLinkedID, baseTrip.ServiceID, blockID, nextStart, nextEnd)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO stop_times (trip_id, arrival_time, departure_time, stop_id, stop_sequence)
+		 VALUES (?, ?, ?, ?, 1), (?, ?, ?, ?, 1)`,
+		tripActiveID, activeStart, activeStart, stopPrimaryID,
+		tripNextID, nextStart, nextStart, stopLinkedID)
+	require.NoError(t, err)
+
+	api.GtfsManager.MockSetAgencyVehicles("_test", agencyID, []gtfs.Vehicle{{
+		ID:   &gtfs.VehicleID{ID: vehicleID},
+		Trip: &gtfs.Trip{ID: gtfs.TripID{ID: tripActiveID, RouteID: routeMapCID}},
+	}})
+
+	loc, err := time.LoadLocation(testdata.Raba.Timezone)
+	require.NoError(t, err)
+	queryTime := time.Date(2025, 1, 1, 9, 5, 0, 0, loc)
+	reqURL := tripForVehicleURL(
+		utils.FormCombinedID(agencyID, vehicleID),
+		url.Values{
+			"includeSchedule": {"true"},
+			"time":            {fmt.Sprintf("%d", queryTime.UnixMilli())},
+		},
+	)
+
+	expectedRouteIDs := []string{
+		utils.FormCombinedID(agencyID, routeLinkedID),
+		utils.FormCombinedID(agencyID, routeMapAID),
+		utils.FormCombinedID(agencyID, routeMapBID),
+		utils.FormCombinedID(agencyID, routeMapCID),
+	}
+
+	for attempt := 0; attempt < 5; attempt++ {
+		resp, model := callAPIHandler[TripDetailsResponse](t, api, reqURL)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, http.StatusOK, model.Code)
+		require.NotNil(t, model.Data.Entry.Schedule)
+		require.Equal(t, utils.FormCombinedID(agencyID, tripNextID), model.Data.Entry.Schedule.NextTripID)
+
+		gotRouteIDs := make([]string, len(model.Data.References.Routes))
+		for i, r := range model.Data.References.Routes {
+			gotRouteIDs[i] = r.ID
+		}
+		require.Equal(t, expectedRouteIDs, gotRouteIDs, "attempt %d: references.routes must be deterministically sorted", attempt+1)
+	}
+}
