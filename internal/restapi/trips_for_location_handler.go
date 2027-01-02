@@ -266,6 +266,10 @@ func (api *RestAPI) scheduledTripIDsInBounds(
 		return nil, nil
 	}
 
+	// Trips that share a shift, such as a block found on both the query day and
+	// the previous day near midnight, share its snapshot and vehicle lookups.
+	ctx = WithSnapshotCache(ctx, newSnapshotCache())
+
 	// Blocked trips are found separately, anchored on the block's whole span
 	// rather than any one trip's own — see blockedScheduledTripIDsInBounds.
 	blockVisible, err := api.blockedScheduledTripIDsInBounds(ctx, stopIDs, bounds, serviceDates, currentTime, positionedTripIDs)
@@ -344,8 +348,9 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 }
 
 // blocklessTripVisibleAt reports whether a trip with no block_id is running and
-// inside bounds. A trip with a live vehicle counts as running outside its
-// scheduled span, since it can be late or early.
+// inside bounds. A trip update's deviation places it on its schedule. A trip with
+// a live vehicle counts as running outside its scheduled span, since it can be
+// late or early.
 func (api *RestAPI) blocklessTripVisibleAt(
 	ctx context.Context,
 	trip gtfsdb.Trip,
@@ -357,6 +362,11 @@ func (api *RestAPI) blocklessTripVisibleAt(
 	bounds utils.CoordinateBounds,
 ) bool {
 	serviceDate := serviceDates.Resolve(trip)
+	if snap := api.tripUpdateSnapshot(ctx, trip.ID, serviceDate, currentTime); snap != nil {
+		position, _ := snap.scheduledPosition()
+		return position != nil && utils.BoundsContain(bounds, position.Lat, position.Lon)
+	}
+
 	sinceStartNs := utils.CalculateSecondsSinceServiceDate(currentTime, serviceDate) * int64(time.Second)
 	if !scheduledSpanCovers(trip.MinArrivalTime, trip.MaxDepartureTime, sinceStartNs) &&
 		!api.hasVehicleForTrip(ctx, trip.ID) {
@@ -519,16 +529,12 @@ func (api *RestAPI) blockedScheduledTripIDsInBounds(
 	currentTime time.Time,
 	positionedTripIDs map[string]struct{},
 ) ([]string, error) {
-	// One cache across every anchor snapshot computed below, so two anchors
-	// landing in the same shift (e.g. the same block found on both the query
-	// day and the previous day near midnight) share one computation.
 	scan := &blockCandidateScan{
 		bounds:            bounds,
 		currentTime:       currentTime,
 		positionedTripIDs: positionedTripIDs,
 		seenActiveTrip:    make(map[string]struct{}),
 	}
-	ctx = WithSnapshotCache(ctx, newSnapshotCache())
 
 	var visible []string
 	for _, day := range serviceDates.ServiceDays() {
@@ -625,6 +631,40 @@ func (api *RestAPI) tripSpansForBlocksServingStops(
 		})
 }
 
+// tripUpdateSnapshot places tripID's block where its trip updates say it is: on the
+// schedule, shifted by their deviation, as BuildTripStatus does. It returns nil when
+// no fresh update gives a deviation, or when the shifted time is past the block's
+// end, and the caller then places the block by its schedule alone.
+func (api *RestAPI) tripUpdateSnapshot(ctx context.Context, tripID string, serviceDate, currentTime time.Time) *scheduledBlockSnapshot {
+	if len(api.GtfsManager.GetAllTripUpdates()) == 0 {
+		return nil
+	}
+	vehicle, err := api.vehicleForTrip(ctx, tripID, serviceDate)
+	if err != nil {
+		logQueryError(logging.ForComponent(ctx, "http_server").With("tripID", tripID),
+			"vehicle lookup failed", err)
+		return nil
+	}
+	if isCanceledVehicle(vehicle) || runsOwnSchedule(vehicle) {
+		return nil
+	}
+
+	input := tripStatusInput{
+		tripID: tripID, dbTripID: tripID, vehicle: vehicle, serviceDate: serviceDate, currentTime: currentTime,
+	}
+	shiftTripIDs := api.blockShiftTripIDsSortedByStartTime(ctx, tripID, serviceDate)
+	_, deviation, found, _ := api.statusRecordDeviation(ctx, input, shiftTripIDs)
+	if !found {
+		return nil
+	}
+	record := api.resolveVehicleRecord(ctx, vehicle, shiftTripIDs, serviceDate)
+	snap := api.statusBlockSnapshot(ctx, nil, input, record, deviation)
+	if !snapshotLocatesActiveTrip(snap) {
+		return nil
+	}
+	return snap
+}
+
 // activeTripInBoundsForAnchor interpolates the anchor's block and reports the
 // shift's active trip when it is running now, has not already been emitted,
 // is not already placed by a live vehicle, and sits inside the search box.
@@ -634,7 +674,10 @@ func (api *RestAPI) activeTripInBoundsForAnchor(
 	serviceDate time.Time,
 	scan *blockCandidateScan,
 ) (string, bool) {
-	snap := api.computeScheduledBlockSnapshot(ctx, anchorTripID, scan.currentTime, serviceDate)
+	snap := api.tripUpdateSnapshot(ctx, anchorTripID, serviceDate, scan.currentTime)
+	if snap == nil {
+		snap = api.computeScheduledBlockSnapshot(ctx, anchorTripID, scan.currentTime, serviceDate)
+	}
 	if snap == nil || snap.ActiveTripID == "" || !snap.InRange {
 		return "", false
 	}
