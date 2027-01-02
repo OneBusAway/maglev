@@ -2365,7 +2365,7 @@ func TestPluralArrivals_TimeOnlyPriorWithoutScheduleKeepsEarlierDelay(t *testing
 }
 
 // findRABAStopWithNeighbour returns a RABA stop that has at least one other
-// stop within getNearbyStopIDs's 100m radius. Skips the test if none exist
+// stop with routes within getNearbyStopIDs's 100m radius. Skips the test if none exist
 // in the test fixture (RABA stops can be sparser than that).
 func findRABAStopWithNeighbour(t *testing.T, api *RestAPI, ctx context.Context) gtfsdb.Stop {
 	t.Helper()
@@ -2376,14 +2376,36 @@ func findRABAStopWithNeighbour(t *testing.T, api *RestAPI, ctx context.Context) 
 	require.NoError(t, err)
 	require.NotEmpty(t, candidates, "precondition: RABA should have stops near Redding")
 	for _, c := range candidates {
-		nearby, _, _, err := getNearbyStopIDs(api, ctx, c.Lat, c.Lon, c.ID, "fallback")
+		_, nearby, _, err := getNearbyStopIDs(api, ctx, c.Lat, c.Lon, c.ID, "fallback")
 		require.NoError(t, err)
-		if len(nearby) > 0 {
+		routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, nearby)
+		require.NoError(t, err)
+		if len(routes) > 0 {
 			return c
 		}
 	}
 	t.Skip("no RABA stop has another stop within 100m — test fixture too sparse")
 	return gtfsdb.Stop{}
+}
+
+func TestArrivalsAndDeparturesForStopNearbyStopsIncludeStopsWithoutStopTimes(t *testing.T) {
+	files := blockSequenceFiles()
+	files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+		tripsForRouteStop1ID + ",Stop One,37.7749,-122.4194,0,station\n" +
+		tripsForRouteStop2ID + ",Stop Two,37.7849,-122.4094,0,\n" +
+		"station,Station,37.7750,-122.4195,1,\n" +
+		"entrance,Entrance,37.7748,-122.4193,2,station\n" +
+		"far-entrance,Far Entrance,37.7800,-122.4194,2,station\n"
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(blockSequenceClock), "nearby-without-stop-times.zip", files)
+
+	stopID := utils.FormCombinedID(tripsForRouteAgencyID, tripsForRouteStop1ID)
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		"/api/where/arrivals-and-departures-for-stop/"+stopID+".json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.ElementsMatch(t, []string{
+		utils.FormCombinedID(tripsForRouteAgencyID, "station"),
+		utils.FormCombinedID(tripsForRouteAgencyID, "entrance"),
+	}, model.Data.Entry.NearbyStopIDs)
 }
 
 func TestGetNearbyStopIDs_UsesResolvedAgency(t *testing.T) {
@@ -2399,12 +2421,23 @@ func TestGetNearbyStopIDs_UsesResolvedAgency(t *testing.T) {
 
 	require.NotEmpty(t, result, "expected ≥1 nearby stop within 100m")
 	require.Equal(t, len(result), len(bareIDs))
+	routes, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, bareIDs)
+	require.NoError(t, err)
+	hasRoutes := map[string]bool{}
+	for _, route := range routes {
+		hasRoutes[route.StopID] = true
+	}
+	require.NotEmpty(t, hasRoutes)
 	for i, combinedID := range result {
 		agencyID, codeID, err := utils.ExtractAgencyIDAndCodeID(combinedID)
 		require.NoError(t, err, "combined ID should be parseable: %s", combinedID)
-		assert.NotEqual(t, "WrongFallbackAgency", agencyID)
-		assert.Equal(t, agencyID, stopAgencies[codeID])
 		assert.Equal(t, codeID, bareIDs[i])
+		if hasRoutes[codeID] {
+			assert.NotEqual(t, "WrongFallbackAgency", agencyID)
+			assert.Equal(t, stopAgencies[codeID], agencyID)
+		} else {
+			assert.Equal(t, "WrongFallbackAgency", agencyID, "stop %s has no routes, so it keeps the fallback agency", codeID)
+		}
 	}
 }
 
@@ -3057,7 +3090,6 @@ func TestArrivalsAndDeparturesForStopHandler_NearbyStopsAreReferenced(t *testing
 		if !ok {
 			continue
 		}
-		assert.NotEmpty(t, stop.RouteIDs, "nearby stop %s must have route IDs", nearbyID)
 		for _, routeID := range stop.RouteIDs {
 			nearbyRoutesFound++
 			assert.True(t, referencedRoutes[routeID], "route %s for nearby stop %s must resolve in references.routes", routeID, nearbyID)
