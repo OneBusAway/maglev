@@ -278,6 +278,37 @@ func TestToGtfsConfigData_NoFeeds(t *testing.T) {
 	assert.Empty(t, gtfsConfig.RTFeeds)
 }
 
+func TestToGtfsConfigData_RealtimeHeadersMapOverridesLegacyAuth(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    map[string]string
+	}{
+		{"same case", map[string]string{"Authorization": "Bearer map"}, map[string]string{"Authorization": "Bearer map"}},
+		{"different case", map[string]string{"authorization": "Bearer map"}, map[string]string{"authorization": "Bearer map"}},
+		{"other header", map[string]string{"X-Client": "maglev"}, map[string]string{"X-Client": "maglev", "Authorization": "Bearer legacy"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jsonConfig := &JSONConfig{
+				GtfsStaticFeeds: []GtfsStaticFeed{{URL: "https://example.com/gtfs.zip"}},
+				GtfsRtFeeds: []GtfsRtFeed{{
+					TripUpdatesURL:          "https://example.com/tu",
+					RealTimeAuthHeaderName:  "Authorization",
+					RealTimeAuthHeaderValue: "Bearer legacy",
+					Headers:                 tt.headers,
+				}},
+			}
+
+			gtfsConfig, err := jsonConfig.ToGtfsConfigData()
+
+			require.NoError(t, err)
+			require.Len(t, gtfsConfig.RTFeeds, 1)
+			assert.Equal(t, tt.want, gtfsConfig.RTFeeds[0].Headers)
+		})
+	}
+}
+
 func TestToGtfsConfigData_WithMultipleFeeds(t *testing.T) {
 	jsonConfig := &JSONConfig{
 		Port: 4000,
