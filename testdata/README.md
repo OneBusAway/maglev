@@ -12,8 +12,11 @@ Some benchmarks use a larger GTFS feed to measure behavior under load. That data
   ./scripts/download-perf-data.sh
   ```
 - **Where it goes**: `testdata/perf/trimet.zip` (TriMet). The `testdata/perf/` directory is gitignored.
-- **Run benchmarks**: Use the `perftest` build tag so that the large-dataset benchmarks are compiled and run:
+- **Run benchmarks**: Include the `perftest` build tag alongside the SQLite build tags so the large-dataset benchmarks compile and run:
   ```bash
-  go test -tags=perftest -bench=. ./internal/restapi/ -benchmem
+  # CGO (default)
+  CGO_ENABLED=1 go test -tags "sqlite_fts5 sqlite_math_functions perftest" -bench=. ./internal/restapi/ -benchmem
+  # Pure Go (no C compiler)
+  CGO_ENABLED=0 go test -tags "purego perftest" -bench=. ./internal/restapi/ -benchmem
   ```
-  Without the tag, those benchmarks are not built and the rest of the tests are unchanged.
+  Without the `perftest` tag, those benchmarks are not built and the rest of the tests are unchanged.
