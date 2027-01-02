@@ -1343,6 +1343,67 @@ func TestScheduleForStopExactTimesWithFirstStopWait(t *testing.T) {
 	})
 }
 
+// TestScheduleForStopFrequencyStopHeadsign checks that headway windows publish the
+// feed's stop_headsign like fixed stop times do, and omit the key when it is blank.
+func TestScheduleForStopFrequencyStopHeadsign(t *testing.T) {
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"sign-agency,Sign Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"sign-route,sign-agency,SR,Sign Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sign-svc,1,1,1,1,1,1,1,20240101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"sign-stop-1,First Stop,37.7749,-122.4194\n" +
+			"sign-stop-2,Second Stop,37.7849,-122.4094\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"sign-route,sign-svc,sign-fixed-trip,Downtown,0\n" +
+			"sign-route,sign-svc,sign-headway-trip,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign\n" +
+			"sign-fixed-trip,06:00:00,06:00:00,sign-stop-1,1,Express\n" +
+			"sign-fixed-trip,06:10:00,06:10:00,sign-stop-2,2,\n" +
+			"sign-headway-trip,06:00:00,06:00:00,sign-stop-1,1,Express\n" +
+			"sign-headway-trip,06:10:00,06:10:00,sign-stop-2,2,\n",
+		"frequencies.txt": "trip_id,start_time,end_time,headway_secs,exact_times\n" +
+			"sign-headway-trip,08:00:00,09:00:00,600,0\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(frequencyFixtureClock), "frequency-headsign-fixture.zip", files)
+	defer api.Shutdown()
+
+	// getEntries returns the stop's single fixed stop time and single headway window.
+	getEntries := func(t *testing.T, stopID string) (stopTime, frequency map[string]any) {
+		t.Helper()
+		endpoint := "/api/where/schedule-for-stop/sign-agency_" + stopID + ".json?key=TEST&date=2025-06-12"
+		resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		entry := model.Data.(map[string]any)["entry"].(map[string]any)
+		schedules := entry["stopRouteSchedules"].([]any)
+		require.Len(t, schedules, 1)
+		dirSchedules := schedules[0].(map[string]any)["stopRouteDirectionSchedules"].([]any)
+		require.Len(t, dirSchedules, 1)
+		dirSchedule := dirSchedules[0].(map[string]any)
+		stopTimes := dirSchedule["scheduleStopTimes"].([]any)
+		require.Len(t, stopTimes, 1)
+		frequencies := dirSchedule["scheduleFrequencies"].([]any)
+		require.Len(t, frequencies, 1)
+		return stopTimes[0].(map[string]any), frequencies[0].(map[string]any)
+	}
+
+	t.Run("publishes the feed override", func(t *testing.T) {
+		stopTime, frequency := getEntries(t, "sign-stop-1")
+		assert.Equal(t, "Express", stopTime["stopHeadsign"])
+		assert.Equal(t, "Express", frequency["stopHeadsign"])
+	})
+
+	t.Run("omits the key when the feed has no override", func(t *testing.T) {
+		stopTime, frequency := getEntries(t, "sign-stop-2")
+		assert.Equal(t, "", stopTime["stopHeadsign"])
+		assert.NotContains(t, frequency, "stopHeadsign")
+	})
+}
+
 // TestBlockBoundariesUsesStopSequenceForTiedTimes checks that stops sharing the trip's
 // first or last time are not treated as block boundaries; only the trip's first and
 // last stop sequences are (matching Java's block-position rule).
@@ -1384,4 +1445,91 @@ func TestBlockBoundariesUsesStopSequenceForTiedTimes(t *testing.T) {
 			assert.Equal(t, tt.wantLast, gotLast, "isLastInBlock")
 		})
 	}
+}
+
+func TestScheduleForStopHandlerCrossAgencyRouteAndTripIDs(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	now := time.Date(2025, 6, 2, 12, 0, 0, 0, loc)
+	// P3 is served by TA's R1/T1 and TB's R2/T2 (sharedStopTwoAgencyFiles).
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now),
+		"shared-stop-two-agency.zip", sharedStopTwoAgencyFiles())
+	defer api.Shutdown()
+
+	resp, body := callAPIHandler[map[string]any](t, api,
+		"/api/where/schedule-for-stop/TA_P3.json?key=TEST&date=2025-06-02")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	data, ok := body["data"].(map[string]any)
+	require.True(t, ok)
+	entry, ok := data["entry"].(map[string]any)
+	require.True(t, ok)
+
+	routeSchedules, ok := entry["stopRouteSchedules"].([]any)
+	require.True(t, ok)
+
+	// The TB route must be filed under its own agency, not the requested TA.
+	var tbSchedule map[string]any
+	routeIDs := make([]string, 0, len(routeSchedules))
+	for _, rsAny := range routeSchedules {
+		rs, ok := rsAny.(map[string]any)
+		require.True(t, ok)
+		routeID := rs["routeId"].(string)
+		routeIDs = append(routeIDs, routeID)
+		if routeID == "TB_R2" {
+			tbSchedule = rs
+		}
+	}
+	assert.Contains(t, routeIDs, "TA_R1")
+	assert.Contains(t, routeIDs, "TB_R2", "TB's route must keep its own agency in the entry")
+	assert.NotContains(t, routeIDs, "TA_R2", "TB's route must not be filed under the requested agency")
+	require.NotNil(t, tbSchedule, "entry must contain a TB_R2 route schedule")
+
+	dirSchedules, ok := tbSchedule["stopRouteDirectionSchedules"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, dirSchedules)
+	stopTimes, ok := dirSchedules[0].(map[string]any)["scheduleStopTimes"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, stopTimes)
+	firstStopTime, ok := stopTimes[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "TB_T2", firstStopTime["tripId"],
+		"trip IDs must keep the trip's own route agency namespace")
+	// Per the #2174 decision, serviceId intentionally keeps the requested
+	// agency (Java names services after the feed's default agency).
+	assert.Equal(t, "TA_WD", firstStopTime["serviceId"],
+		"serviceId must keep the requested agency per the #2174 decision")
+
+	references, ok := data["references"].(map[string]any)
+	require.True(t, ok)
+
+	routesRef, ok := references["routes"].([]any)
+	require.True(t, ok)
+	var tbRoute map[string]any
+	for _, rAny := range routesRef {
+		r, ok := rAny.(map[string]any)
+		require.True(t, ok)
+		if r["id"] == "TB_R2" {
+			tbRoute = r
+		}
+	}
+	require.NotNil(t, tbRoute, "references.routes must contain TB_R2")
+	assert.Equal(t, "TB", tbRoute["agencyId"])
+
+	stopsRef, ok := references["stops"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, stopsRef)
+	queriedStop, ok := stopsRef[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "TA_P3", queriedStop["id"])
+	queriedRouteIDs, ok := queriedStop["routeIds"].([]any)
+	require.True(t, ok)
+	assert.Contains(t, queriedRouteIDs, "TB_R2",
+		"the stop's routeIds must name TB's route under its own agency")
+	assert.NotContains(t, queriedRouteIDs, "TA_R2")
+
+	agencyIDs := referenceIDs(t, references["agencies"])
+	assert.Contains(t, agencyIDs, "TA")
+	assert.Contains(t, agencyIDs, "TB",
+		"an agency owning a referenced route must itself be referenced")
 }

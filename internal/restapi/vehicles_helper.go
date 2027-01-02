@@ -172,11 +172,10 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 
 	loc := referenceTime.Location()
 
-	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, nominalTrip.RouteID)
+	block, err := api.blockKeyOf(ctx, nominalTrip)
 	if err != nil {
 		return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
 	}
-	block := blockTripsKey{agencyID: route.AgencyID, blockID: nulls.StringOrEmpty(gtfsdb.EffectiveBlockID(nominalTrip))}
 
 	// Check the current service day, then the previous day for trips whose windows
 	// run past 24:00 (GTFS allows e.g. 25:30:00). Each day's offset is measured from
@@ -194,6 +193,31 @@ func (api *RestAPI) resolveActiveTripID(ctx context.Context, nominalTripID strin
 	return nominalTripID, api.nominalTripServiceDate(ctx, nominalTrip, referenceTime)
 }
 
+// resolveVehicleActiveTrip is resolveActiveTripID for a vehicle's reported
+// trip. A trip with a start_date names its own service day, as
+// vehicleServiceDate does for trip-for-vehicle, so only that day's block is
+// searched for the trip running at referenceTime. Without a start_date the
+// day is inferred from the schedule.
+func (api *RestAPI) resolveVehicleActiveTrip(ctx context.Context, tripID gtfs.TripID, referenceTime time.Time) (string, servicedate.Date) {
+	if !tripID.HasStartDate {
+		return api.resolveActiveTripID(ctx, tripID.ID, referenceTime)
+	}
+	serviceDay := servicedate.Of(tripID.StartDate)
+	nominalTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID.ID)
+	if err != nil {
+		return tripID.ID, serviceDay
+	}
+	block, err := api.blockKeyOf(ctx, nominalTrip)
+	if err != nil {
+		return tripID.ID, serviceDay
+	}
+	offset := int64(referenceTime.Sub(serviceDay.Start(referenceTime.Location())))
+	if activeTripID, ok := api.activeTripInBlockAt(ctx, block, serviceDay, offset); ok {
+		return activeTripID, serviceDay
+	}
+	return tripID.ID, serviceDay
+}
+
 // nominalTripServiceDate returns the calendar date of the
 // instance of trip running at referenceTime, or referenceTime's date when the
 // calendar can't be read.
@@ -203,6 +227,16 @@ func (api *RestAPI) nominalTripServiceDate(ctx context.Context, trip gtfsdb.Trip
 		return servicedate.Of(referenceTime)
 	}
 	return date
+}
+
+// blockKeyOf returns the key of trip's block: the agency of its route and its
+// effective block ID.
+func (api *RestAPI) blockKeyOf(ctx context.Context, trip gtfsdb.Trip) (blockTripsKey, error) {
+	route, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetRoute(ctx, trip.RouteID)
+	if err != nil {
+		return blockTripsKey{}, err
+	}
+	return blockTripsKey{agencyID: route.AgencyID, blockID: nulls.StringOrEmpty(gtfsdb.EffectiveBlockID(trip))}, nil
 }
 
 // activeTripInBlockAt returns the block trip whose scheduled window contains

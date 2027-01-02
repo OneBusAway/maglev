@@ -216,6 +216,15 @@ func TestSharedBlockID_ResolveActiveTrip(t *testing.T) {
 
 	tripID, _ = api.resolveActiveTripID(context.Background(), "b2", at)
 	assert.Equal(t, "b1", tripID)
+
+	// A start_date takes its own path to the block.
+	dated := gogtfs.TripID{ID: "a1", HasStartDate: true, StartDate: sharedBlockServiceDate}
+	tripID, _ = api.resolveVehicleActiveTrip(context.Background(), dated, at)
+	assert.Equal(t, "a1", tripID)
+
+	dated.ID = "b2"
+	tripID, _ = api.resolveVehicleActiveTrip(context.Background(), dated, at)
+	assert.Equal(t, "b1", tripID)
 }
 
 // TestSharedBlockID_TripListsKeepCrossAgencyLayover verifies that trips-for-route

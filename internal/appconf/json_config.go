@@ -33,6 +33,17 @@ func parseStaticRefreshInterval(value string) (time.Duration, error) {
 	return interval, nil
 }
 
+func parseStaticRefreshTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+	timeout, err := time.ParseDuration(value)
+	if err != nil || timeout < 0 {
+		return 0, fmt.Errorf("gtfs-static-refresh-timeout must be a duration of 0 or more, got %q", value)
+	}
+	return timeout, nil
+}
+
 // GtfsStaticFeed represents one static GTFS feed configuration
 type GtfsStaticFeed struct {
 	ID               string            `json:"id,omitempty"`
@@ -325,6 +336,7 @@ type JSONConfig struct {
 	TLSKeyPath      string       `json:"tls-key-path"`
 
 	StaticRefreshInterval string `json:"gtfs-static-refresh-interval,omitempty"`
+	StaticRefreshTimeout  string `json:"gtfs-static-refresh-timeout,omitempty"`
 
 	// staticFeedsKey names the key GtfsStaticFeeds came from, for errors.
 	staticFeedsKey string
@@ -542,6 +554,9 @@ func (j *JSONConfig) Validate() error {
 	if _, err := parseStaticRefreshInterval(j.StaticRefreshInterval); err != nil {
 		return err
 	}
+	if _, err := parseStaticRefreshTimeout(j.StaticRefreshTimeout); err != nil {
+		return err
+	}
 
 	// Validate DataPath for path traversal attempts
 	if err := validatePath(j.DataPath, "data-path"); err != nil {
@@ -727,6 +742,7 @@ type GtfsConfigData struct {
 	Env             Environment
 
 	StaticRefreshInterval time.Duration
+	StaticRefreshTimeout  time.Duration
 }
 
 // UseStaticFeeds replaces the static feed list, as manifest mode does once
@@ -746,9 +762,14 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 	if err != nil {
 		return GtfsConfigData{}, err
 	}
+	refreshTimeout, err := parseStaticRefreshTimeout(j.StaticRefreshTimeout)
+	if err != nil {
+		return GtfsConfigData{}, err
+	}
 
 	cfg := GtfsConfigData{
 		StaticRefreshInterval: refreshInterval,
+		StaticRefreshTimeout:  refreshTimeout,
 		StaticFeeds:           j.GtfsStaticFeeds,
 		BundleInputsURL:       j.BundleInputsURL,
 		GTFSDataPath:          j.DataPath,
@@ -777,7 +798,7 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 		}
 		// Validate rejects a half-set legacy pair, so it is complete or empty.
 		if feed.RealTimeAuthHeaderName != "" && feed.RealTimeAuthHeaderValue != "" {
-			if _, exists := headers[feed.RealTimeAuthHeaderName]; !exists {
+			if !hasHeader(headers, feed.RealTimeAuthHeaderName) {
 				headers[feed.RealTimeAuthHeaderName] = feed.RealTimeAuthHeaderValue
 			} else {
 				slog.Warn("Legacy auth header key conflicts with headers map; legacy value discarded",
@@ -812,6 +833,17 @@ func (j *JSONConfig) ToGtfsConfigData() (GtfsConfigData, error) {
 	}
 
 	return cfg, nil
+}
+
+// hasHeader reports whether headers sets name. Header names are
+// case-insensitive, so "authorization" and "Authorization" are the same one.
+func hasHeader(headers map[string]string, name string) bool {
+	for key := range headers {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // warnIgnoredStaticFeeds logs the static feeds after the first, which the

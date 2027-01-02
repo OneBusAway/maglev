@@ -653,6 +653,43 @@ DELETE FROM routes;
 -- name: ClearAgencies :exec
 DELETE FROM agencies;
 
+-- name: CreateFeedInfo :exec
+INSERT
+OR REPLACE INTO feed_info (
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+)
+VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ListFeedInfo :many
+SELECT
+    feed_id,
+    publisher_name,
+    publisher_url,
+    lang,
+    default_lang,
+    start_date,
+    end_date,
+    version,
+    contact_email,
+    contact_url
+FROM
+    feed_info
+ORDER BY
+    feed_id ASC;
+
+-- name: ClearFeedInfo :exec
+DELETE FROM feed_info WHERE TRUE;
+
 
 -- Batch queries to solve N+1 problems
 
@@ -1145,6 +1182,40 @@ SELECT CAST(COALESCE(MAX(departure_time), 0) AS INTEGER) AS latest_departure_nan
 FROM stop_times
 WHERE stop_id IN (sqlc.slice('stop_ids'));
 
+-- name: GetLatestRunningEndForStops :one
+-- The latest end, as an offset from the service day, among the trips ending
+-- at or after min_end that serve one of the stops or share a block with a
+-- trip that does. trips-for-location offers a trip for as long as it or its
+-- block runs, not only until it leaves these stops, so this end rather than
+-- the departures here decides how many service days back to look.
+--
+-- The search starts from the few trips that end late enough and reads their
+-- own stop times, so its cost follows the number of multi-day trips and not
+-- the number of stop times in the area. The unary plus keeps SQLite off the
+-- (stop_id, trip_id) index, which it would probe once per listed stop for
+-- each of those trips.
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.max_departure_time >= sqlc.arg('min_end')
+  AND EXISTS (
+    SELECT 1
+    FROM trips mate
+        JOIN stop_times st ON st.trip_id = mate.id
+    WHERE (mate.id = t.id OR mate.block_id = t.block_id)
+      AND +st.stop_id IN (sqlc.slice('stop_ids'))
+  );
+
+-- name: GetLatestRunningEndForRoute :one
+-- The latest end, as an offset from the service day, among the route's trips
+-- and the trips that share a block with one. trips-for-route offers a block
+-- for as long as it runs, whichever route its current trip is on.
+SELECT CAST(COALESCE(MAX(t.max_departure_time), 0) AS INTEGER) AS latest_departure_nanos
+FROM trips t
+WHERE t.route_id = sqlc.arg('route_id')
+   OR t.block_id IN (
+    SELECT route_trip.block_id FROM trips route_trip WHERE route_trip.route_id = sqlc.arg('route_id')
+  );
+
 -- name: GetStopTimesForStopsInWindow :many
 SELECT
     st.trip_id,
@@ -1402,6 +1473,90 @@ ORDER BY trip_id, stop_sequence;
 SELECT trip_id, stop_id, stop_sequence, arrival_time, departure_time FROM stop_times
 WHERE trip_id IN (sqlc.slice('trip_ids'))
 ORDER BY trip_id ASC, stop_sequence ASC;
+
+-- name: GetBlockStopTimesWithDistanceForTripIDs :many
+-- Every imported trip has geometry rows. The outer joins keep a trip's schedule,
+-- with zero distances, if they are ever missing.
+SELECT
+    st.trip_id,
+    st.stop_id,
+    st.stop_sequence,
+    st.arrival_time,
+    st.departure_time,
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+WHERE st.trip_id IN (sqlc.slice('trip_ids'))
+ORDER BY st.trip_id ASC, st.stop_sequence ASC;
+
+-- name: GetTripGeometryForTripIDs :many
+-- Kept apart from GetBlockStopTimesWithDistanceForTripIDs so that each trip's
+-- geometry is read once, not once per stop time.
+SELECT
+    trip_id,
+    total_distance_m,
+    has_shape,
+    shape_start_lat,
+    shape_start_lon,
+    shape_end_lat,
+    shape_end_lon
+FROM trip_geometry
+WHERE trip_id IN (sqlc.slice('trip_ids'));
+
+-- name: GetStopTimesWithDistanceForTrip :many
+SELECT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+WHERE st.trip_id = ?
+ORDER BY st.stop_sequence ASC;
+
+-- name: GetTripStopDistancesForTrip :many
+SELECT
+    stop_sequence,
+    distance_along_trip_m
+FROM trip_stop_distances
+WHERE trip_id = ?
+ORDER BY stop_sequence ASC;
+
+-- name: ClearTripGeometry :exec
+DELETE FROM trip_geometry WHERE TRUE;
+
+-- name: ClearTripStopDistances :exec
+DELETE FROM trip_stop_distances WHERE TRUE;
+
+-- name: CreateTripGeometry :exec
+INSERT INTO trip_geometry (
+    trip_id,
+    total_distance_m,
+    has_shape,
+    shape_start_lat,
+    shape_start_lon,
+    shape_end_lat,
+    shape_end_lon
+)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateTripStopDistance :exec
+INSERT INTO trip_stop_distances (trip_id, stop_sequence, distance_along_trip_m)
+VALUES (?, ?, ?);
+
+-- name: ListStopCoordinates :many
+SELECT id, lat, lon FROM stops;
+
+-- name: ListTripShapeIDs :many
+SELECT id, shape_id FROM trips ORDER BY id ASC;
+
+-- name: ListShapeIDs :many
+SELECT DISTINCT shape_id FROM shapes ORDER BY shape_id ASC;
 
 -- name: GetStopIDsForTripIDs :many
 SELECT trip_id, stop_id FROM stop_times
