@@ -123,9 +123,16 @@ type Manager struct {
 	// Tracks the last stored vehicle-positions payload per feed, so vehicles
 	// age out on their own clock while sibling sub-feeds keep succeeding.
 	feedVehicleLastSuccess map[string]time.Time
+
+	// Tracks the last successful service-alerts fetch per feed, so a failing
+	// service-alerts sub-feed ages out on its own clock even while sibling
+	// sub-feeds keep resetting the feed-wide staleness timer.
+	feedAlertLastSuccess map[string]time.Time
 }
 
-// clearFeedData removes stale data for a specific feed when the staleness threshold is crossed
+// clearFeedData removes stale trip and vehicle data for a specific feed when the
+// feed-wide staleness threshold is crossed. Service alerts have their own 24h
+// expiry (clearStaleAlerts) and are preserved across shorter feed-wide outages.
 func (manager *Manager) clearFeedData(feedID string) {
 	manager.realTimeMutex.Lock()
 	defer manager.realTimeMutex.Unlock()
@@ -136,8 +143,6 @@ func (manager *Manager) clearFeedData(feedID string) {
 	delete(manager.feedTripDataTime, feedID)
 	delete(manager.feedTripUpdateSeen, feedID)
 	manager.feedVehicles[feedID] = nil
-	manager.feedAlerts[feedID] = nil
-	delete(manager.feedAlertCreatedAt, feedID)
 
 	// Keep the last applied vehicle timestamp. Dropping it lets the next poll
 	// of the same frozen payload look new and reset the circuit breaker.
@@ -151,6 +156,12 @@ func (manager *Manager) clearFeedData(feedID string) {
 	manager.rebuildMergedRealtimeLocked()
 }
 
+// subFeedStale reports whether a sub-feed has not succeeded within threshold.
+func subFeedStale(lastSuccess map[string]time.Time, feedID string, threshold time.Duration) bool {
+	last, ok := lastSuccess[feedID]
+	return ok && time.Since(last) > threshold
+}
+
 // clearStaleTripUpdates clears a feed's stored trip updates when its
 // trip-updates sub-feed has kept failing for longer than staleFeedThreshold
 // while a sibling sub-feed keeps succeeding. A partial success resets the
@@ -161,8 +172,7 @@ func (manager *Manager) clearStaleTripUpdates(feedID string) bool {
 	manager.realTimeMutex.Lock()
 	defer manager.realTimeMutex.Unlock()
 
-	last, ok := manager.feedTripLastSuccess[feedID]
-	if !ok || time.Since(last) <= staleFeedThreshold || (len(manager.feedTrips[feedID]) == 0 && len(manager.feedUnattributedTrips[feedID]) == 0) {
+	if !subFeedStale(manager.feedTripLastSuccess, feedID, staleFeedThreshold) || (len(manager.feedTrips[feedID]) == 0 && len(manager.feedUnattributedTrips[feedID]) == 0) {
 		return false
 	}
 
@@ -196,6 +206,26 @@ func (manager *Manager) clearStaleVehicles(feedID string) bool {
 	delete(manager.feedVehicleAgency, feedID)
 	delete(manager.feedVehicleDataTime, feedID)
 	delete(manager.feedRetainedVehicles, feedID)
+	manager.rebuildMergedRealtimeLocked()
+	return true
+}
+
+// clearStaleAlerts clears a feed's stored service alerts when its
+// service-alerts sub-feed has kept failing for longer than
+// staleAlertsThreshold (24h), whether a sibling sub-feed keeps succeeding or
+// the entire feed is failing. Without this, the last good alerts — including
+// ones the agency cancelled — would be served forever. Returns true when alert
+// data was cleared.
+func (manager *Manager) clearStaleAlerts(feedID string) bool {
+	manager.realTimeMutex.Lock()
+	defer manager.realTimeMutex.Unlock()
+
+	if !subFeedStale(manager.feedAlertLastSuccess, feedID, staleAlertsThreshold) || len(manager.feedAlerts[feedID]) == 0 {
+		return false
+	}
+
+	manager.feedAlerts[feedID] = nil
+	delete(manager.feedAlertCreatedAt, feedID)
 	manager.rebuildMergedRealtimeLocked()
 	return true
 }
@@ -251,6 +281,8 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedAlerts:           make(map[string][]gtfs.Alert),
 		feedAlertCreatedAt:   make(map[string]map[string]time.Time),
 		feedLastUpdate:       make(map[string]time.Time),
+		feedTripLastSuccess:  make(map[string]time.Time),
+		feedAlertLastSuccess: make(map[string]time.Time),
 		feedAgencyFilter:     config.feedAgencyFilters(),
 		feedVehicleLastSeen:  make(map[string]map[vehicleKey]time.Time),
 		feedVehicleAgency:    make(map[string]map[vehicleKey]string),
