@@ -313,22 +313,25 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		api.dbErrorResponse(w, r, vehicleErr)
 		return
 	}
-	if params.VehicleID != "" && vehicle == nil {
-		api.sendNotFound(w, r)
-		return
-	}
+	// Like Java, a vehicleId that doesn't match still gets the scheduled
+	// arrival, with no vehicle, prediction or trip status.
+	unmatchedVehicle := params.VehicleID != "" && vehicle == nil
 
 	// Java returns no arrival for a canceled trip by default (hideCanceledTrips,
 	// ArrivalsAndDeparturesBeanServiceImpl.java:267), as the wiki's SD-03 adopts.
-	if api.arrivalCanceled(ctx, tripID, vehicle, serviceMidnight) {
+	if !unmatchedVehicle && api.arrivalCanceled(ctx, tripID, vehicle, serviceMidnight) {
 		api.sendNotFound(w, r)
 		return
 	}
 
-	predictedArrival, predictedDeparture, isPredicted, skipped := api.getPredictedTimes(
-		ctx, tripID, stopCode, matchedStopTime.StopSequence,
-		scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
-		predictionClock{queryTime: currentTime, serviceDate: serviceMidnight})
+	var predictedArrival, predictedDeparture time.Time
+	var isPredicted, skipped bool
+	if !unmatchedVehicle {
+		predictedArrival, predictedDeparture, isPredicted, skipped = api.getPredictedTimes(
+			ctx, tripID, stopCode, matchedStopTime.StopSequence,
+			scheduledTimes{arrival: scheduledArrivalTime, departure: scheduledDepartureTime},
+			predictionClock{queryTime: currentTime, serviceDate: serviceMidnight})
+	}
 	if skipped {
 		api.sendNotFound(w, r)
 		return
@@ -362,10 +365,18 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	// carry a wall-clock time portion) for all schedule math — matches Java's
 	// BlockInstance contract ("midnight time relative to stop times"; see
 	// BlockInstance.java:69-72) and the plural handler's convention.
-	status, statusExtras, statusErr := api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, freqMap)
-	if statusErr != nil {
-		reqLogger.Warn("BuildTripStatus failed",
-			"tripID", tripID, "error", statusErr)
+	var status *models.TripStatus
+	var statusExtras *tripStatusExtras
+	if unmatchedVehicle {
+		// The trip's alerts still apply without a status.
+		statusExtras = &tripStatusExtras{situations: api.situationRefsForTrip(ctx, tripID)}
+	} else {
+		var statusErr error
+		status, statusExtras, statusErr = api.buildTripStatusForVehicle(ctx, route.AgencyID, tripID, vehicle, serviceMidnight, currentTime, freqMap)
+		if statusErr != nil {
+			reqLogger.Warn("BuildTripStatus failed",
+				"tripID", tripID, "error", statusErr)
+		}
 	}
 
 	var predictedArrivalTime, predictedDepartureTime time.Time

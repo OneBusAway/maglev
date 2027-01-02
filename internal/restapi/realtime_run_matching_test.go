@@ -401,8 +401,10 @@ func TestRealtimeReachesOnlyItsRun(t *testing.T) {
 			if tt.canceled {
 				return
 			}
-			status, _ = singular(runDay.AddDays(1), "&vehicleId="+freqAgencyID+"_"+runVehicleID)
-			assert.Equal(t, http.StatusNotFound, status, "the vehicle is not on the next day's run")
+			status, arrival = singular(runDay.AddDays(1), "&vehicleId="+freqAgencyID+"_"+runVehicleID)
+			require.Equal(t, http.StatusOK, status, "the vehicle is not on the next day's run")
+			assert.Empty(t, arrival.VehicleID)
+			assertScheduled(t, arrival)
 			rows := pluralArrivals(t, api, freqNormalTripD, freqStopBID, fmt.Sprintf("time=%d&minutesBefore=1440&minutesAfter=30", now.UnixMilli()))
 			require.Len(t, rows, 2, "guard: both days' runs are listed")
 			assert.True(t, rows[runDay.Midnight(time.UTC).UnixMilli()].Predicted, "the run on %s", runDay)
@@ -418,8 +420,10 @@ func TestRealtimeReachesOnlyItsRun(t *testing.T) {
 		vehicleQuery := "&vehicleId=" + freqAgencyID + "_" + runVehicleID
 		status, _ := singularArrival(t, api, freqNormalTripD, freqStopBID, runDay, time.UTC, vehicleQuery)
 		assert.Equal(t, http.StatusOK, status, "the vehicle is on today's run")
-		status, _ = singularArrival(t, api, freqNormalTripD, freqStopBID, runDay.AddDays(1), time.UTC, vehicleQuery)
-		assert.Equal(t, http.StatusNotFound, status, "the vehicle is not on tomorrow's run")
+		status, arrival := singularArrival(t, api, freqNormalTripD, freqStopBID, runDay.AddDays(1), time.UTC, vehicleQuery)
+		require.Equal(t, http.StatusOK, status, "the vehicle is not on tomorrow's run")
+		assert.Empty(t, arrival.VehicleID)
+		assertScheduled(t, arrival)
 	})
 }
 

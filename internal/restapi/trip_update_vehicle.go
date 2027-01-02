@@ -452,13 +452,24 @@ func (api *RestAPI) requestedVehicleForTrip(ctx context.Context, requestedID, ag
 	if err != nil {
 		return nil, err
 	}
-	if vehicle == nil || vehicle.ID == nil || vehicle.Trip == nil || responseVehicleID(agencyID, vehicle) != requestedID {
+	if vehicle == nil || vehicle.ID == nil || vehicle.Trip == nil || responseVehicleID(agencyID, vehicle) != requestedID ||
+		(!isTripUpdateVehicle(vehicle) && !api.attributedToAgencyOrNone(vehicle, agencyID)) {
 		return api.requestedPositionVehicle(ctx, requestedID, agencyID, tripID, serviceDate), nil
 	}
 	if !isTripUpdateVehicle(vehicle) && !api.positionMatchesRequestedTrip(ctx, vehicle, tripID, serviceDate) {
 		return nil, nil
 	}
 	return vehicle, nil
+}
+
+// attributedToAgencyOrNone reports whether this very vehicle, not merely one
+// sharing its ID, is attributed to agencyID or to no agency. Snapshot copies
+// share their ID pointer, which tells two feeds' vehicles apart.
+func (api *RestAPI) attributedToAgencyOrNone(vehicle *gtfs.Vehicle, agencyID string) bool {
+	return slices.ContainsFunc([]string{agencyID, ""}, func(candidate string) bool {
+		found, err := api.GtfsManager.GetVehicleByID(candidate, vehicle.ID.ID)
+		return err == nil && found.ID == vehicle.ID
+	})
 }
 
 // requestedPositionVehicle finds an eligible position vehicle by its
