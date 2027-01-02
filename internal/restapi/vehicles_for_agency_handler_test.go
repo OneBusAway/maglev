@@ -1129,6 +1129,7 @@ func findInterliningScenario(t *testing.T, api *RestAPI) (string, string, time.T
 		seen[row.BlockID.String] = true
 		ordered, err := api.GtfsManager.GtfsDB.Queries.GetTripsByBlockIDOrdered(ctx, gtfsdb.GetTripsByBlockIDOrderedParams{
 			BlockID:    row.BlockID,
+			AgencyID:   testdata.Raba.ID,
 			ServiceIds: serviceIDs,
 		})
 		if err != nil || len(ordered) < 2 {
@@ -1947,26 +1948,40 @@ func TestVehiclesForAgencyStartDateBlocklessTripSharesBlockID(t *testing.T) {
 	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli())
 }
 
+// TestVehiclesForAgency_ActiveTripIDUsesRouteAgency checks that the active trip
+// comes from the block of the vehicle's own trip, and that its ID uses its
+// route's agency. Agencies A and B share block 100, where a1 and b2 are running.
 func TestVehiclesForAgency_ActiveTripIDUsesRouteAgency(t *testing.T) {
-	now := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC)
-	api := createTestApiWithFeedAndClock(t, models.GetFixturePath(t, "two-agency-block.zip"), clock.NewMockClock(now))
-
-	// The vehicle reports Y's tB, but its block is still serving X's tA.
-	api.GtfsManager.MockAddVehicleWithOptions("v1", "tB", "RY", gtfs.MockVehicleOptions{Timestamp: &now})
-	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("Y"))
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	vehicle := findVehicleStatusByID(model.Data.List, "v1")
-	require.NotNil(t, vehicle)
-	require.NotNil(t, vehicle.TripStatus)
-	assert.Equal(t, "X_tA", vehicle.TripStatus.ActiveTripID)
-
-	for _, trip := range model.Data.References.Trips {
-		if trip.ID == "X_tA" {
-			assert.Equal(t, "X_RX", trip.RouteID)
-			return
-		}
+	tests := []struct {
+		name            string
+		tripID          string
+		wantActiveTrip  string
+		wantActiveRoute string
+	}{
+		{"another agency's running trip is not in the block", "b3", "B_b2", "B_rb"},
+		// The feed names B's route for A's trip, so B lists the vehicle.
+		{"active trip belongs to another agency than requested", "a2", "A_a1", "A_ra"},
 	}
-	t.Fatal("references.trips is missing X_tA")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := sharedBlockNow
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "shared-block-id.zip", sharedBlockIDFiles())
+			api.GtfsManager.MockAddVehicleWithOptions("v1", tt.tripID, "rb", gtfs.MockVehicleOptions{Timestamp: &now})
+
+			resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("B"))
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			vehicle := findVehicleStatusByID(model.Data.List, "v1")
+			require.NotNil(t, vehicle)
+			require.NotNil(t, vehicle.TripStatus)
+			assert.Equal(t, tt.wantActiveTrip, vehicle.TripStatus.ActiveTripID)
+
+			routeByTripID := make(map[string]string)
+			for _, trip := range model.Data.References.Trips {
+				routeByTripID[trip.ID] = trip.RouteID
+			}
+			assert.Equal(t, tt.wantActiveRoute, routeByTripID[tt.wantActiveTrip], "references.trips must hold the active trip")
+		})
+	}
 }
 
 // A vehicle on its nominal trip keeps one ID for it, even when the feed's
