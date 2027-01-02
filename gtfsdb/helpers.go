@@ -174,7 +174,9 @@ func createDB(config Config) (*sql.DB, error) {
 // Version 6 reimports cached feeds to restore explicit agency IDs.
 // Version 7 adds the feed_info table. The upgrade clears file_hash, so the
 // next startup re-imports the feed and fills the table.
-const schemaVersion = 7
+// Version 8 adds the derived trip geometry tables, which the same re-import
+// fills.
+const schemaVersion = 8
 
 func performDatabaseMigration(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -814,6 +816,13 @@ func (c *Client) StoreGtfsData(ctx context.Context, data *GtfsData) (bool, error
 	}
 	logging.LogOperation(logger, "block_layover_index_built")
 
+	logging.LogOperation(logger, "building_trip_geometry")
+	if err := c.buildTripGeometry(ctx, tx); err != nil {
+		logging.LogError(logger, "Unable to build trip geometry", err)
+		return false, fmt.Errorf("unable to build trip geometry: %w", err)
+	}
+	logging.LogOperation(logger, "trip_geometry_built")
+
 	// Persist feed_expires_at inside the same transaction so it's atomic with
 	// the calendar data it was derived from.
 	if err := updateFeedExpiresAtFromCalendar(ctx, qtx); err != nil {
@@ -1043,6 +1052,9 @@ func feedInfoDate(date *time.Time) sql.NullString {
 // clearAllGTFSDataWithQueries clears all GTFS data using the given Queries (e.g. transaction-scoped).
 // Delete order respects foreign key constraints.
 func (c *Client) clearAllGTFSDataWithQueries(ctx context.Context, q *Queries) error {
+	if err := clearTripGeometryTables(ctx, q); err != nil {
+		return err
+	}
 	steps := []struct {
 		name  string
 		clear func(context.Context) error
