@@ -1180,3 +1180,129 @@ func TestArrivalFrequencyPredictedOutsideIntervals(t *testing.T) {
 		})
 	}
 }
+
+func TestArrivalWindowBlockDelay(t *testing.T) {
+	lateQuery := nearbyIntervalClock.Add(10 * time.Minute)
+	earlyQuery := nearbyIntervalClock.Add(-36 * time.Minute)
+	for _, tc := range []struct {
+		name       string
+		query      time.Time
+		updateTrip string
+		delay      time.Duration
+		want       string
+	}{
+		{"late inherited", lateQuery, "prior", 15 * time.Minute, "12:17"},
+		{"early inherited", earlyQuery, "prior", -6 * time.Minute, "11:56"},
+		{"late direct", lateQuery, "A", 15 * time.Minute, "12:17"},
+		{"early direct", earlyQuery, "A", -6 * time.Minute, "11:56"},
+		{"before window without update", lateQuery, "", 0, ""},
+		{"after window without update", earlyQuery, "", 0, ""},
+		{"inherited outside window", lateQuery, "prior", time.Minute, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(tc.query), "block-window.zip", blockWindowFiles("12:00:00"))
+			if tc.updateTrip != "" {
+				api.GtfsManager.MockAddTripUpdate(tc.updateTrip, &tc.delay, nil)
+			}
+			assertBlockWindowArrival(t, api, tc.query, "", tc.want)
+		})
+	}
+}
+
+// TestArrivalWindowBlockDelaySlack covers a layover that shortens the inherited
+// delay: 12:02 plus 25 minutes is past the window's 12:20 end, but the bus makes
+// up ten of them between the trips.
+func TestArrivalWindowBlockDelaySlack(t *testing.T) {
+	query := nearbyIntervalClock.Add(10 * time.Minute)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(query), "block-window-slack.zip", blockWindowFiles("11:50:00"))
+	delay := 25 * time.Minute
+	api.GtfsManager.MockAddTripUpdate("prior", &delay, nil)
+	assertBlockWindowArrival(t, api, query, "&minutesBefore=0&minutesAfter=10", "12:17")
+}
+
+// TestArrivalWindowBlockDelayLaterTrip covers blocks where another trip also has
+// an update, whose deviation is the block's but not the one that applies here.
+func TestArrivalWindowBlockDelayLaterTrip(t *testing.T) {
+	query := nearbyIntervalClock.Add(10 * time.Minute)
+	late, nearlyOnTime, onTime := 15*time.Minute, time.Minute, time.Duration(0)
+	update := func(tripID, vehicleID string, delay *time.Duration, updates ...gtfs.StopTimeUpdate) gtfs.Trip {
+		trip := gtfs.Trip{ID: gtfs.TripID{ID: tripID}, Delay: delay, StopTimeUpdates: updates, IsEntityInMessage: true}
+		if vehicleID != "" {
+			trip.Vehicle = &gtfs.Vehicle{ID: &gtfs.VehicleID{ID: vehicleID}}
+		}
+		return trip
+	}
+	stopDelay := func(stopID string, delay *time.Duration) gtfs.StopTimeUpdate {
+		return gtfs.StopTimeUpdate{StopID: &stopID, Arrival: &gtfs.StopTimeEvent{Delay: delay}}
+	}
+	yesterday := func(trip gtfs.Trip) gtfs.Trip {
+		trip.ID.HasStartDate, trip.ID.StartDate = true, query.AddDate(0, 0, -1)
+		return trip
+	}
+	for _, tc := range []struct {
+		name    string
+		updates []gtfs.Trip
+		want    string
+	}{
+		{"another vehicle on time", []gtfs.Trip{update("prior", "bus1", &late), update("next", "bus2", &onTime)}, "12:17"},
+		{"another vehicle late", []gtfs.Trip{update("prior", "bus1", &nearlyOnTime), update("next", "bus2", &late)}, ""},
+		{"stop updates of one vehicle", []gtfs.Trip{
+			update("prior", "", nil, stopDelay("x", &late)),
+			update("next", "", nil, stopDelay("y", &onTime)),
+		}, "12:17"},
+		{"later trip updated for yesterday", []gtfs.Trip{update("prior", "bus1", &late), yesterday(update("next", "bus1", &onTime))}, "12:17"},
+		{"own trip updated for yesterday", []gtfs.Trip{update("prior", "bus1", &late), yesterday(update("A", "bus1", &onTime))}, "12:17"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := blockWindowFiles("12:00:00")
+			files["trips.txt"] += "bus,svc,next,one\n"
+			files["stop_times.txt"] = strings.Replace(files["stop_times.txt"], "A,12:20:00,12:20:00,y,3\n", "A,12:05:00,12:05:00,y,3\n", 1) +
+				"next,12:10:00,12:10:00,y,1\nnext,12:30:00,12:30:00,x,2\n"
+			api := createTestApiWithGTFSFixture(t, clock.NewMockClock(query), "block-window-later.zip", files)
+			for _, trip := range tc.updates {
+				api.GtfsManager.MockAddFullTripUpdate(trip)
+			}
+			assertBlockWindowArrival(t, api, query, "", tc.want)
+		})
+	}
+}
+
+// blockWindowFiles is a two-trip block: "prior" ends at stop x at priorEnd, and
+// "A" leaves x at 12:00 and serves the queried stop s at 12:02.
+func blockWindowFiles(priorEnd string) map[string]string {
+	files := nearbyIntervalFiles()
+	files["stops.txt"] = "stop_id,stop_name,stop_lat,stop_lon\ns,Platform,37,-122\nx,Transfer,37.01,-122\ny,Terminal,37.02,-122\n"
+	files["trips.txt"] = "route_id,service_id,trip_id,block_id\nbus,svc,prior,one\nbus,svc,A,one\n"
+	files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+		"prior,11:20:00,11:20:00,y,1\nprior," + priorEnd + "," + priorEnd + ",x,2\n" +
+		"A,12:00:00,12:00:00,x,1\nA,12:02:00,12:02:00,s,2\nA,12:20:00,12:20:00,y,3\n"
+	return files
+}
+
+// assertBlockWindowArrival checks that both arrivals endpoints return only trip
+// A, predicted at want (15:04), or nothing when want is empty.
+func assertBlockWindowArrival(t *testing.T, api *RestAPI, queryTime time.Time, params, want string) {
+	t.Helper()
+	query := fmt.Sprintf("?key=TEST&time=%d%s", queryTime.UnixMilli(), params)
+	stopResp, stop := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		"/api/where/arrivals-and-departures-for-stop/ni-agency_s.json"+query)
+	require.Equal(t, http.StatusOK, stopResp.StatusCode)
+	locResp, loc := callAPIHandler[ArrivalsAndDeparturesForLocationResponse](t, api,
+		"/api/where/arrivals-and-departures-for-location.json"+query+"&lat=37&lon=-122&radius=20")
+	require.Equal(t, http.StatusOK, locResp.StatusCode)
+
+	for endpoint, arrivals := range map[string][]models.ArrivalAndDeparture{
+		"stop":     stop.Data.Entry.ArrivalsAndDepartures,
+		"location": loc.Data.Entry.ArrivalsAndDepartures,
+	} {
+		if want == "" {
+			assert.Empty(t, arrivals, endpoint)
+			continue
+		}
+		if assert.Len(t, arrivals, 1, endpoint) {
+			assert.Equal(t, "ni-agency_A", arrivals[0].TripID, endpoint)
+			assert.True(t, arrivals[0].Predicted, endpoint)
+			assert.Equal(t, want, arrivals[0].PredictedArrivalTime.UTC().Format("15:04"), endpoint)
+		}
+	}
+}
