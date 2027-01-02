@@ -454,57 +454,6 @@ func findTripWithBlockAndShape(t testing.TB, api *RestAPI) string {
 	return tripID
 }
 
-// blockTripRefsFor returns refs for tripIDs, in the given order, with each
-// trip's shape ID as stored in the database.
-func blockTripRefsFor(t testing.TB, api *RestAPI, tripIDs ...string) []blockTripRef {
-	t.Helper()
-	trips, err := api.GtfsManager.GtfsDB.Queries.GetTripsByIDs(context.Background(), tripIDs)
-	require.NoError(t, err)
-	shapeIDs := make(map[string]string, len(trips))
-	for _, trip := range trips {
-		shapeIDs[trip.ID] = nulls.StringOrEmpty(trip.ShapeID)
-	}
-	refs := make([]blockTripRef, len(tripIDs))
-	for i, id := range tripIDs {
-		refs[i] = blockTripRef{id: id, shapeID: shapeIDs[id]}
-	}
-	return refs
-}
-
-func TestBlockTripsForServiceDate_CarriesEachTripsShapeID(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
-	ctx := context.Background()
-
-	refs := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
-	require.NotEmpty(t, refs)
-
-	ids := make([]string, len(refs))
-	for i, ref := range refs {
-		ids[i] = ref.id
-	}
-	assert.Equal(t, blockTripRefsFor(t, api, ids...), refs)
-}
-
-func TestBlockTripsForServiceDate_FallbackCarriesTripShape(t *testing.T) {
-	api := &RestAPI{Application: &app.Application{GtfsManager: newTestManagerNoData(t)}}
-	ctx := context.Background()
-	q := api.GtfsManager.GtfsDB.Queries
-
-	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{ID: "agency", Name: "Agency", Url: "https://example.com", Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{ID: "route", AgencyID: "agency", Type: 3})
-	require.NoError(t, err)
-	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{ID: "service", Monday: 1, StartDate: "20240101", EndDate: "20251231"})
-	require.NoError(t, err)
-	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: "blockless", RouteID: "route", ServiceID: "service", ShapeID: sql.NullString{String: "shape", Valid: true}})
-	require.NoError(t, err)
-
-	refs := api.blockTripsForServiceDate(ctx, "blockless", rabaServiceDate)
-
-	assert.Equal(t, []blockTripRef{{id: "blockless", shapeID: "shape"}}, refs)
-}
-
 func TestBlockTripIDsForServiceDate_ReturnsBlockMembers(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
@@ -599,7 +548,7 @@ func TestLoadBlockTripData_PopulatesStopTimesAndGeometry(t *testing.T) {
 	ctx := context.Background()
 
 	tripID := findTripWithBlockAndShape(t, api)
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
+	data := api.loadBlockTripData(ctx, []string{tripID})
 
 	require.Len(t, data, 1)
 	d := data[0]
@@ -619,15 +568,15 @@ func TestLoadBlockTripData_KeepsInputOrder(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	refs := api.blockTripsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
-	require.Greater(t, len(refs), 2, "need a block with several trips")
-	slices.Reverse(refs)
+	tripIDs := api.blockTripIDsForServiceDate(ctx, findTripWithBlockAndShape(t, api), rabaServiceDate)
+	require.Greater(t, len(tripIDs), 2, "need a block with several trips")
+	slices.Reverse(tripIDs)
 
 	for range 5 {
-		data := api.loadBlockTripData(ctx, refs)
-		require.Len(t, data, len(refs), "every RABA block trip has stop times")
+		data := api.loadBlockTripData(ctx, tripIDs)
+		require.Len(t, data, len(tripIDs), "every RABA block trip has stop times")
 		for i, d := range data {
-			require.Equal(t, refs[i].id, d.id)
+			require.Equal(t, tripIDs[i], d.id)
 		}
 	}
 }
@@ -705,7 +654,7 @@ func TestLoadBlockTripData_SkipsTripsWithNoData(t *testing.T) {
 	defer api.Shutdown()
 	ctx := context.Background()
 
-	data := api.loadBlockTripData(ctx, []blockTripRef{{id: "trip-does-not-exist"}})
+	data := api.loadBlockTripData(ctx, []string{"trip-does-not-exist"})
 	assert.Empty(t, data)
 }
 
@@ -994,7 +943,7 @@ func TestProjectStopsInSequence_MonotonicAlongShape(t *testing.T) {
 	ctx := context.Background()
 
 	tripID := findTripWithBlockAndShape(t, api)
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
+	data := api.loadBlockTripData(ctx, []string{tripID})
 	require.Len(t, data, 1)
 	td := data[0]
 	shape, cumulative := api.loadTripShape(ctx, tripID)
@@ -1223,7 +1172,7 @@ func BenchmarkProjectStopsInSequence(b *testing.B) {
 	}
 	for _, trip := range trips {
 		b.Run(trip.name, func(b *testing.B) {
-			data := api.loadBlockTripData(ctx, blockTripRefsFor(b, api, trip.id))
+			data := api.loadBlockTripData(ctx, []string{trip.id})
 			require.Len(b, data, 1)
 			tripData := data[0]
 			shape, cumulative := api.loadTripShape(ctx, trip.id)

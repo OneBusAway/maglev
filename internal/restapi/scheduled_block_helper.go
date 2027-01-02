@@ -260,11 +260,11 @@ func lookupCachedSnapshot(
 // mirrors Java's per-shift BlockConfigurationEntry split for feeds that
 // reuse one block_id across every bus in a day.
 func (api *RestAPI) loadShiftTrips(ctx context.Context, targetTripID string, serviceDate time.Time) []blockTripData {
-	blockTrips := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
-	if len(blockTrips) == 0 {
+	tripIDs := api.blockTripIDsForServiceDate(ctx, targetTripID, serviceDate)
+	if len(tripIDs) == 0 {
 		return nil
 	}
-	trips := api.loadBlockTripData(ctx, blockTrips)
+	trips := api.loadBlockTripData(ctx, tripIDs)
 	if len(trips) == 0 {
 		return nil
 	}
@@ -782,13 +782,6 @@ func keepShiftContainingTrip(trips []blockTripData, targetTripID string) []block
 	return trips[start:end]
 }
 
-// blockTripRef names one block trip and the shape it runs, which is all the
-// block snapshot needs before loading stop times and shapes.
-type blockTripRef struct {
-	id      string
-	shapeID string
-}
-
 // blockTripIDsForServiceDate returns the IDs of trips that share targetTripID's
 // block and are active on serviceDate. For a blockless trip, it looks up the
 // block named after its own ID. Falls back to [targetTripID] when block lookup fails
@@ -798,22 +791,6 @@ func (api *RestAPI) blockTripIDsForServiceDate(
 	targetTripID string,
 	serviceDate time.Time,
 ) []string {
-	blockTrips := api.blockTripsForServiceDate(ctx, targetTripID, serviceDate)
-	ids := make([]string, len(blockTrips))
-	for i, blockTrip := range blockTrips {
-		ids[i] = blockTrip.id
-	}
-	return ids
-}
-
-// blockTripsForServiceDate is blockTripIDsForServiceDate with each trip's
-// shape ID, read from the same rows, so loading the block's shapes needs no
-// further trip lookup.
-func (api *RestAPI) blockTripsForServiceDate(
-	ctx context.Context,
-	targetTripID string,
-	serviceDate time.Time,
-) []blockTripRef {
 	// Distinguish "this trip legitimately has no block" (sql.ErrNoRows + invalid
 	// nullable) from "DB blip" so that infrastructure problems don't silently
 	// degrade the snapshot to single-trip mode. The single-trip fallback IS
@@ -821,13 +798,13 @@ func (api *RestAPI) blockTripsForServiceDate(
 	// reached on real DB errors without a warning.
 	q := api.GtfsManager.GtfsDB.Queries.Memo(ctx)
 
+	fallback := []string{targetTripID}
 	trip, err := q.GetTrip(ctx, targetTripID)
 	if err != nil {
 		warnIfRealDBError(err, "blockTripIDsForServiceDate: GetTrip failed, degrading to single-trip mode",
 			slog.String("trip_id", targetTripID))
-		return []blockTripRef{{id: targetTripID}}
+		return fallback
 	}
-	fallback := []blockTripRef{{id: targetTripID, shapeID: nulls.StringOrEmpty(trip.ShapeID)}}
 	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
 	blockTrips, err := q.GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
@@ -848,10 +825,10 @@ func (api *RestAPI) blockTripsForServiceDate(
 	for _, id := range activeServiceIDs {
 		activeSet[id] = struct{}{}
 	}
-	active := make([]blockTripRef, 0, len(blockTrips))
+	active := make([]string, 0, len(blockTrips))
 	for _, bt := range blockTrips {
 		if _, ok := activeSet[bt.ServiceID]; ok {
-			active = append(active, blockTripRef{id: bt.ID, shapeID: nulls.StringOrEmpty(bt.ShapeID)})
+			active = append(active, bt.ID)
 		}
 	}
 	if len(active) == 0 {
@@ -861,18 +838,14 @@ func (api *RestAPI) blockTripsForServiceDate(
 }
 
 // loadBlockTripData fetches the stop times and stored geometry of every trip in
-// blockTrips in batched queries instead of per trip, so the round-trip count
+// tripIDs in batched queries instead of per trip, so the round-trip count
 // does not grow with the size of the block. It reads only the columns the
 // snapshot uses.
 //
 // Trips with no stop_times are skipped.
-func (api *RestAPI) loadBlockTripData(ctx context.Context, blockTrips []blockTripRef) []blockTripData {
-	if len(blockTrips) == 0 {
+func (api *RestAPI) loadBlockTripData(ctx context.Context, tripIDs []string) []blockTripData {
+	if len(tripIDs) == 0 {
 		return nil
-	}
-	tripIDs := make([]string, len(blockTrips))
-	for i, blockTrip := range blockTrips {
-		tripIDs[i] = blockTrip.id
 	}
 
 	rows, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetBlockStopTimesWithDistanceForTripIDs)
