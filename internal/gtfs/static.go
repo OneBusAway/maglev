@@ -14,6 +14,7 @@ import (
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/appconf"
 	"maglev.onebusaway.org/internal/logging"
+	"maglev.onebusaway.org/internal/nulls"
 )
 
 // openGtfsDB opens (or creates) the single SQLite database used by the manager.
@@ -268,6 +269,21 @@ func (manager *Manager) ReloadStatic(ctx context.Context) (bool, error) {
 	}
 
 	manager.publishStoredFeed(ctx, logger, changed)
+
+	translations, err := manager.GtfsDB.Queries.GetAllTranslations(ctx)
+	if err != nil {
+		manager.clearTranslations()
+		logging.LogError(logger, "failed to read all translations", err)
+	} else {
+		agencies, err := manager.GtfsDB.Queries.ListAgencies(ctx)
+		var agencyLangs []string
+		if err == nil {
+			for _, agency := range agencies {
+				agencyLangs = append(agencyLangs, nulls.StringOrEmpty(agency.Lang))
+			}
+		}
+		manager.setTranslations(translations, agencyLangs)
+	}
 
 	if eTag := manager.GetSystemETag(ctx); eTag != "" {
 		logging.LogOperation(logger, "system_etag_updated_successfully", slog.String("etag", eTag))

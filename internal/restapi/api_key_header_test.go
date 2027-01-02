@@ -59,7 +59,7 @@ func TestAPIKeyHeader_NotModifiedVaries(t *testing.T) {
 	resp, _ := getRaw(t, api, "/api/where/agencies-with-coverage.json", header)
 
 	assert.Equal(t, http.StatusNotModified, resp.StatusCode)
-	assert.ElementsMatch(t, []string{"Accept-Encoding", "X-API-Key"}, resp.Header.Values("Vary"))
+	assert.ElementsMatch(t, []string{"Accept-Encoding", "X-API-Key", "Accept-Language"}, resp.Header.Values("Vary"))
 }
 
 func TestRateLimitMiddleware_ExemptsKeyInHeader(t *testing.T) {

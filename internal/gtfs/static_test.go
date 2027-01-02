@@ -1,11 +1,13 @@
 package gtfs
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -320,4 +322,85 @@ func TestUpdateStaticGTFSConcurrentSetGtfsURL(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return requests.Load() >= 5
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestReloadStatic_ReplacesTranslationsCache(t *testing.T) {
+	zipPath := writeGTFSZip(t, map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"A1,Test Agency,https://example.com,Europe/Brussels\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"S1,1,1,1,1,1,1,1,20260101,20261231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"S8815040,Bruxelles-Ouest,50.855,4.321\n" +
+			"S8814001,Bruxelles-Central,50.845,4.357\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"R1,A1,1,Line 1,3\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"R1,S1,T1\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"T1,08:00:00,08:00:00,S8815040,1\n" +
+			"T1,08:10:00,08:10:00,S8814001,2\n",
+		"translations.txt": "table_name,field_name,record_id,record_sub_id,field_value,language,translation\n" +
+			"stops,stop_name,S8815040,,,nl,Brussel-West\n",
+	})
+
+	manager, err := InitGTFSManager(context.Background(), Config{
+		GtfsURL:      zipPath,
+		GTFSDataPath: ":memory:",
+		Env:          appconf.Test,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
+
+	staleIDKey := TranslationIDKey{
+		TableName: "stops",
+		RecordID:  "OLD_STOP",
+		SubID:     "",
+		Language:  "nl",
+	}
+	staleCache := newTranslationCache()
+	staleCache.IDCache[staleIDKey] = map[string]string{
+		"stop_name": "Oude Halte",
+	}
+	staleCache.Languages["nl"] = struct{}{}
+	manager.translationsCache.Store(staleCache)
+
+	_, err = manager.ReloadStatic(context.Background())
+	require.NoError(t, err)
+
+	cache := manager.GetTranslations()
+	require.NotNil(t, cache)
+
+	assert.NotContains(t, cache.IDCache, staleIDKey, "stale manual translations should be cleared on reload")
+	assert.Empty(t, cache.IDCache[staleIDKey]["stop_name"])
+
+	newIDKey := TranslationIDKey{
+		TableName: "stops",
+		RecordID:  "S8815040",
+		SubID:     "",
+		Language:  "nl",
+	}
+	translated, ok := cache.IDCache[newIDKey]
+	require.True(t, ok)
+	assert.Equal(t, "Brussel-West", translated["stop_name"])
+	assert.Contains(t, cache.Languages, "nl")
+}
+
+func writeGTFSZip(t *testing.T, files map[string]string) string {
+	t.Helper()
+	zipPath := filepath.Join(t.TempDir(), "gtfs.zip")
+
+	f, err := os.Create(zipPath)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+
+	zw := zip.NewWriter(f)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	return zipPath
 }

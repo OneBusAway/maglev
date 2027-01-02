@@ -172,6 +172,8 @@ func (api *RestAPI) stopHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	api.translate(w, r, translateStops([]*models.Stop{stopData}, utils.SliceToPtrs(references.Stops)))
+
 	response := models.NewEntryResponse(stopData, *references, api.Clock)
 	api.sendResponse(w, r, response)
 }

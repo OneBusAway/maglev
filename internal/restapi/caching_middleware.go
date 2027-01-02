@@ -59,6 +59,7 @@ func ETagMiddleware(getETag func(*http.Request) string) func(http.Handler) http.
 			if etag != "" {
 				// RFC 7232: a 304 response MUST include the ETag header
 				w.Header().Set("ETag", etag)
+				w.Header().Add("Vary", "Accept-Language")
 				if ifNoneMatchHits(r, etag) {
 					w.WriteHeader(http.StatusNotModified)
 					return

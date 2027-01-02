@@ -1,7 +1,9 @@
 package restapi
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 
 	"maglev.onebusaway.org/internal/models"
 )
@@ -33,15 +35,30 @@ func rateLimitAndValidateAPIKey(api *RestAPI, finalHandler handlerFunc) http.Han
 	})
 }
 
-// etagStatic applies ETag middleware at the innermost handler level.
-// By using an unnamed function type, Go allows this to be passed seamlessly into
-// rateLimitAndValidateAPIKey (which expects handlerFunc).
+func appendLangToETag(etag, lang string) string {
+	if etag == "" || lang == "" {
+		return etag
+	}
+
+	weakPrefix := ""
+	body := etag
+	if strings.HasPrefix(body, "W/") {
+		weakPrefix = "W/"
+		body = strings.TrimPrefix(body, "W/")
+	}
+	if len(body) >= 2 && body[0] == '"' && body[len(body)-1] == '"' {
+		return fmt.Sprintf(`%s"%s-%s"`, weakPrefix, body[1:len(body)-1], lang)
+	}
+	return fmt.Sprintf(`"%s-%s"`, body, lang)
+}
+
 func etagStatic(api *RestAPI, handler func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
 	getETagFunc := func(r *http.Request) string {
-		if api.GtfsManager != nil {
-			return api.GtfsManager.GetSystemETag(r.Context())
+		if api.GtfsManager == nil {
+			return ""
 		}
-		return ""
+		etag := api.GtfsManager.GetSystemETag(r.Context())
+		return appendLangToETag(etag, api.resolveTranslationLang(r))
 	}
 
 	wrapped := ETagMiddleware(getETagFunc)(http.HandlerFunc(handler))

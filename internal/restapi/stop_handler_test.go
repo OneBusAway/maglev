@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
@@ -902,4 +903,27 @@ func TestStopHandler_TTSStopName(t *testing.T) {
 		}
 		assert.Equal(t, expectedTTS, byID[utils.FormCombinedID(agencyID, stopWithTTS)].TTSStopName)
 	})
+}
+
+func TestStopHandlerTranslatesStop(t *testing.T) {
+	api := createTestApiWithGTFSFixture(t, clock.RealClock{},
+		"stop-translations.zip", basicTranslationsFiles())
+	combinedStopID := utils.FormCombinedID(translationAgencyID, translationStop1ID)
+	combinedParentID := utils.FormCombinedID(translationAgencyID, translationParentID)
+
+	resp, model := callAPIHandler[StopEntryResponse](t, api,
+		"/api/where/stop/"+combinedStopID+".json?key=TEST&lang=nl")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, resp.Header.Values("Vary"), "Accept-Language")
+	assert.Equal(t, "Centraal Station", model.Data.Entry.Name)
+
+	var parentName string
+	for _, s := range model.Data.References.Stops {
+		if s.ID == combinedParentID {
+			parentName = s.Name
+			break
+		}
+	}
+	assert.Equal(t, "Centraal Station Hub", parentName)
 }
