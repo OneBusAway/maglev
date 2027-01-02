@@ -73,10 +73,10 @@ const connectionBusyTimeoutMs = 5000
 // queries repeatedly, so caching the compiled statements avoids recompiling
 // them through CGo on every call. The pure-Go driver has no equivalent option.
 //
-// Keep this small: SQLite's default per-connection lookaside pool has 100
-// slots, and cached statements prepared without SQLITE_PREPARE_PERSISTENT use
-// those slots. A large cache fills the pool, so FTS5 queries spill to the heap
-// and BenchmarkQuerySearchStopsByName regresses. Raise this once go-sqlite3
+// Keep this small: cached statements prepared without
+// SQLITE_PREPARE_PERSISTENT consume SQLite's per-connection lookaside memory.
+// A large cache fills that pool, so FTS5 queries spill to the heap and
+// BenchmarkQuerySearchStopsByName regresses. Raise this once go-sqlite3
 // prepares cached statements with SQLITE_PREPARE_PERSISTENT.
 const connectionStmtCacheSize = 4
 
