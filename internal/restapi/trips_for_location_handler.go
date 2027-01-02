@@ -311,12 +311,6 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 	if err != nil {
 		return nil, err
 	}
-	// One lookup for the union of every candidate's stops. Fetching per trip
-	// would be a query per candidate, and the candidate set runs to hundreds.
-	stopsByID, err := api.fetchStopCoords(ctx, unionStopIDs(stopTimesByTrip))
-	if err != nil {
-		return nil, err
-	}
 
 	var visible []string
 	for _, trip := range trips {
@@ -332,7 +326,6 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 			trip,
 			stopTimesByTrip[trip.ID],
 			shapesByID[nulls.StringOrEmpty(trip.ShapeID)],
-			stopsByID,
 			serviceDates,
 			currentTime,
 			bounds,
@@ -349,9 +342,8 @@ func (api *RestAPI) blocklessScheduledTripIDsInBounds(
 func (api *RestAPI) blocklessTripVisibleAt(
 	ctx context.Context,
 	trip gtfsdb.Trip,
-	stopTimes []gtfsdb.StopTime,
+	stopTimes []gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow,
 	shapePoints []gtfs.ShapePoint,
-	stopsByID map[string]gtfsdb.Stop,
 	serviceDates *serviceDateResolver,
 	currentTime time.Time,
 	bounds utils.CoordinateBounds,
@@ -363,25 +355,8 @@ func (api *RestAPI) blocklessTripVisibleAt(
 		return false
 	}
 
-	position := api.scheduledPositionAtTime(stopTimes, shapePoints, stopsByID, currentTime, serviceDate)
+	position := scheduledPositionAtTime(stopTimes, shapePoints, currentTime, serviceDate)
 	return position != nil && utils.BoundsContain(bounds, position.Lat, position.Lon)
-}
-
-// unionStopIDs flattens per-trip stop times into one slice of stop IDs, so
-// their stops can be fetched in a single query.
-func unionStopIDs(stopTimesByTrip map[string][]gtfsdb.StopTime) []string {
-	total := 0
-	for _, stopTimes := range stopTimesByTrip {
-		total += len(stopTimes)
-	}
-
-	union := make([]string, 0, total)
-	for _, stopTimes := range stopTimesByTrip {
-		for _, stopTime := range stopTimes {
-			union = append(union, stopTime.StopID)
-		}
-	}
-	return union
 }
 
 // inServiceTripIDs collects trips serving an in-bounds stop whose scheduled
@@ -653,13 +628,13 @@ func (api *RestAPI) activeTripInBoundsForAnchor(
 	return snap.ActiveTripID, true
 }
 
-func (api *RestAPI) stopTimesByTrip(ctx context.Context, tripIDs []string) (map[string][]gtfsdb.StopTime, error) {
-	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs)
+func (api *RestAPI) stopTimesByTrip(ctx context.Context, tripIDs []string) (map[string][]gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow, error) {
+	stopTimes, err := utils.QueryInBatches(ctx, tripIDs, api.GtfsManager.GtfsDB.Queries.GetBlockStopTimesWithDistanceForTripIDs)
 	if err != nil {
 		return nil, err
 	}
 
-	byTrip := make(map[string][]gtfsdb.StopTime, len(tripIDs))
+	byTrip := make(map[string][]gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow, len(tripIDs))
 	for _, stopTime := range stopTimes {
 		byTrip[stopTime.TripID] = append(byTrip[stopTime.TripID], stopTime)
 	}
@@ -772,7 +747,6 @@ func (api *RestAPI) buildTripsForLocationEntries(
 	blockIDsByAgency := make(map[string]map[string]struct{})
 	agencyIDs := make(map[string]struct{})
 	var validVehicleTrips []string
-	var shapedTrips []gtfsdb.Trip
 
 	for _, trip := range trips {
 		// Ensure we only process trips that have a valid agency mapping
@@ -782,10 +756,6 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 		validVehicleTrips = append(validVehicleTrips, trip.ID)
 		tripsMap[trip.ID] = trip
-
-		if request.IncludeSchedule {
-			shapedTrips = append(shapedTrips, trip)
-		}
 
 		// A trip whose agency has no resolvable timezone is skipped later when
 		// entries are built, so its block and service-day data is never needed.
@@ -800,17 +770,6 @@ func (api *RestAPI) buildTripsForLocationEntries(
 				blockIDsByAgency[agencyID] = agencyBlockIDs
 			}
 			agencyBlockIDs[nulls.StringOrEmpty(trip.BlockID)] = struct{}{}
-		}
-	}
-
-	shapesMap := make(map[string][]gtfs.ShapePoint)
-
-	if request.IncludeSchedule {
-		var err error
-		shapesMap, err = api.shapePointsForTrips(ctx, shapedTrips)
-		if err != nil {
-			reqLogger.Warn("failed to bulk fetch shapes", "error", err)
-			shapesMap = map[string][]gtfs.ShapePoint{}
 		}
 	}
 
@@ -838,19 +797,15 @@ func (api *RestAPI) buildTripsForLocationEntries(
 			queryDay, agencyLocation, request.CurrentTime.In(agencyLocation), days)
 	}
 
-	stopTimesMap := make(map[string][]gtfsdb.StopTime)
+	var stopTimesMap map[string][]models.StopTime
 	blockTripsMap := make(map[blockTripsKey][]gtfsdb.GetTripsByBlockIDsRow)
-	var allStopIDs []string
 
 	if request.IncludeSchedule {
-		stopTimesRaw, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTripIDs(ctx, validVehicleTrips)
+		var err error
+		stopTimesMap, err = api.scheduleStopTimesByTrip(ctx, validVehicleTrips, tripAgencyMap)
 		if err != nil {
 			api.serverErrorResponse(w, r, err)
 			return nil, nil
-		}
-		for _, st := range stopTimesRaw {
-			stopTimesMap[st.TripID] = append(stopTimesMap[st.TripID], st)
-			allStopIDs = append(allStopIDs, st.StopID)
 		}
 
 		for agencyID, agencyBlockIDs := range blockIDsByAgency {
@@ -898,18 +853,6 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		}
 	}
 
-	stopCoords := make(map[string]struct{ lat, lon float64 })
-	if len(allStopIDs) > 0 {
-		stopsRaw, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, allStopIDs)
-		if err == nil {
-			for _, s := range stopsRaw {
-				stopCoords[s.ID] = struct{ lat, lon float64 }{lat: s.Lat, lon: s.Lon}
-			}
-		} else {
-			reqLogger.Warn("failed to bulk fetch stops", "error", err, "stop_count", len(allStopIDs))
-		}
-	}
-
 	// Batch-fetch frequencies; success seeds nil to skip fallback queries.
 	freqMap := make(map[string][]gtfsdb.Frequency)
 	if len(validVehicleTrips) > 0 {
@@ -951,11 +894,6 @@ func (api *RestAPI) buildTripsForLocationEntries(
 		var status *models.TripStatus
 
 		if request.IncludeSchedule {
-			var shapePoints []gtfs.ShapePoint
-			if tripData.ShapeID.Valid {
-				shapePoints = shapesMap[nulls.StringOrEmpty(tripData.ShapeID)]
-			}
-
 			var blockTrips []gtfsdb.GetTripsByBlockIDsRow
 			if tripData.BlockID.Valid {
 				blockTrips = blockTripsMap[blockTripsKey{agencyID: agencyID, blockID: nulls.StringOrEmpty(tripData.BlockID)}]
@@ -966,8 +904,6 @@ func (api *RestAPI) buildTripsForLocationEntries(
 				agencyID:        agencyID,
 				currentLocation: agencyLocation,
 				stopTimes:       stopTimesMap[tripID],
-				shapePoints:     shapePoints,
-				stopCoords:      stopCoords,
 				blockTrips:      blockTrips,
 			}, frequency)
 		}
@@ -1068,22 +1004,6 @@ func (api *RestAPI) buildScheduleForTrip(
 	freqMap map[string][]gtfsdb.Frequency,
 	currentTime time.Time,
 ) (*models.TripsSchedule, error) {
-	reqLogger := logging.ForComponent(ctx, "http_server")
-
-	shapeRows, err := api.GtfsManager.GtfsDB.Queries.GetShapePointsByTripID(ctx, tripID)
-	if err != nil {
-		reqLogger.Warn(
-			"failed to get shape points for schedule",
-			"trip_id", tripID,
-			"error", err,
-		)
-	}
-
-	var shapePoints []gtfs.ShapePoint
-	if len(shapeRows) > 1 {
-		shapePoints = shapeRowsToPoints(shapeRows)
-	}
-
 	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, tripID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1092,12 +1012,15 @@ func (api *RestAPI) buildScheduleForTrip(
 		return nil, err
 	}
 
-	nextTripID, previousTripID, stopTimes, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
+	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, &trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
 
-	stopTimesList := buildStopTimesList(api, ctx, stopTimes, shapePoints, agencyID)
+	stopTimesList, err := api.tripScheduleStopTimes(ctx, tripID, agencyID)
+	if err != nil {
+		return nil, err
+	}
 
 	frequency, freqErr := api.frequencyForEntry(ctx, freqMap, tripID, serviceDate, currentTime)
 	if freqErr != nil {
@@ -1110,35 +1033,6 @@ func (api *RestAPI) buildScheduleForTrip(
 		StopTimes:      stopTimesList,
 		TimeZone:       currentLocation.String(),
 	}, nil
-}
-
-func buildStopTimesList(api *RestAPI, ctx context.Context, stopTimes []gtfsdb.StopTime, shapePoints []gtfs.ShapePoint, agencyID string) []models.StopTime {
-
-	reqLogger := logging.ForComponent(ctx, "http_server")
-	// Batch-fetch all stop coordinates at once
-	stopIDs := make([]string, len(stopTimes))
-	for i, st := range stopTimes {
-		stopIDs[i] = st.StopID
-	}
-
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
-
-	// Create a map for quick stop coordinate lookup
-	stopCoords := make(map[string]struct{ lat, lon float64 })
-	if err != nil {
-		// Log the error but continue - distances will be 0 for all stops
-		reqLogger.Warn("Failed to batch-fetch stop coordinates for distance calculation",
-			"error", err,
-			"agency_id", agencyID,
-			"stop_count", len(stopIDs))
-	} else {
-		for _, stop := range stops {
-			stopCoords[stop.ID] = struct{ lat, lon float64 }{lat: stop.Lat, lon: stop.Lon}
-		}
-	}
-
-	return api.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
-
 }
 
 type ReferenceParams struct {
@@ -1396,27 +1290,22 @@ type scheduleData struct {
 	trip            gtfsdb.Trip
 	agencyID        string
 	currentLocation *time.Location
-	stopTimes       []gtfsdb.StopTime
-	shapePoints     []gtfs.ShapePoint
-	stopCoords      map[string]struct{ lat, lon float64 }
+	stopTimes       []models.StopTime
 	blockTrips      []gtfsdb.GetTripsByBlockIDsRow
 }
 
-// buildScheduleFromMemory constructs a TripsSchedule from pre-fetched stop times, shape points, and block trips.
+// buildScheduleFromMemory constructs a TripsSchedule from pre-fetched stop times and block trips.
 // frequency is the caller's pre-computed entry frequency (nil when the trip has none).
 func (api *RestAPI) buildScheduleFromMemory(data scheduleData, frequency *models.Frequency) *models.TripsSchedule {
 
 	// Calculate Next/Prev using in-memory block trips
 	nextTripID, previousTripID := api.calculateNextPrevFromMemory(data.trip, data.blockTrips, data.agencyID)
 
-	// Calculate Distances using in-memory coords
-	stopTimesList := api.calculateBatchStopDistances(data.stopTimes, data.shapePoints, data.stopCoords, data.agencyID)
-
 	return &models.TripsSchedule{
 		Frequency:      frequency,
 		NextTripId:     nextTripID,
 		PreviousTripId: previousTripID,
-		StopTimes:      stopTimesList,
+		StopTimes:      data.stopTimes,
 		TimeZone:       data.currentLocation.String(),
 	}
 }

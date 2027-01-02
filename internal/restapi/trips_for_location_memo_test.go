@@ -39,8 +39,8 @@ func TestTripsForLocationQueryBudget(t *testing.T) {
 	}{
 		{name: "default options", query: "", maxQueries: 43},
 		{name: "status only", query: "&includeStatus=true", maxQueries: 52},
-		{name: "schedule only", query: "&includeSchedule=true", maxQueries: 49},
-		{name: "status and schedule", query: "&includeStatus=true&includeSchedule=true", maxQueries: 56},
+		{name: "schedule only", query: "&includeSchedule=true", maxQueries: 47},
+		{name: "status and schedule", query: "&includeStatus=true&includeSchedule=true", maxQueries: 54},
 	}
 
 	for _, tt := range tests {

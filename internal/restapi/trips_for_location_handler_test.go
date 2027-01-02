@@ -1197,6 +1197,7 @@ func seedScheduledTripOnLateStops(
 			seededTripID, offsetNs, offsetNs, st.StopID, st.StopSequence)
 		require.NoError(t, err)
 	}
+	createTripGeometry(t, api, seededTripID)
 
 	return seededTripID
 }
@@ -1323,6 +1324,7 @@ func seedShapedAndShapelessTrips(t *testing.T, api *RestAPI, clockTime time.Time
 			trip.id, dayStartNs, dayEndNs, stopID)
 		require.NoError(t, err)
 	}
+	createTripGeometry(t, api, shapedTripID, shapelessTripID)
 
 	return shapedTripID, shapelessTripID
 }

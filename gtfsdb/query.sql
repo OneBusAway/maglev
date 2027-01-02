@@ -1512,6 +1512,21 @@ LEFT JOIN trip_stop_distances tsd
 WHERE st.trip_id = ?
 ORDER BY st.stop_sequence ASC;
 
+-- name: GetStopTimesWithDistanceForTripIDs :many
+SELECT
+    st.trip_id,
+    st.arrival_time,
+    st.departure_time,
+    st.stop_id,
+    st.stop_sequence,
+    st.stop_headsign,
+    CAST(COALESCE(tsd.distance_along_trip_m, 0) AS REAL) AS distance_along_trip_m
+FROM stop_times st
+LEFT JOIN trip_stop_distances tsd
+    ON tsd.trip_id = st.trip_id AND tsd.stop_sequence = st.stop_sequence
+WHERE st.trip_id IN (sqlc.slice('trip_ids'))
+ORDER BY st.trip_id ASC, st.stop_sequence ASC;
+
 -- name: GetTripStopDistancesForTrip :many
 SELECT
     stop_sequence,
