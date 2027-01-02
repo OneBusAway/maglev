@@ -706,9 +706,10 @@ func validatePath(path, fieldName string) error {
 	return nil
 }
 
+// SQLite treats only a lowercase "file:" prefix as a URI; any other casing is
+// opened as a literal filename (matching databaseFile in internal/gtfs/feed_file.go).
 func isOpaqueSQLiteFileURI(path string) bool {
-	lower := strings.ToLower(path)
-	return strings.HasPrefix(lower, "file:") && !strings.HasPrefix(lower, "file://")
+	return strings.HasPrefix(path, "file:") && !strings.HasPrefix(path, "file://")
 }
 
 func decodeSQLiteFileURIPath(rawURI string) (string, error) {
@@ -718,14 +719,16 @@ func decodeSQLiteFileURIPath(rawURI string) (string, error) {
 	}
 	rawPath := uri.Path
 	if rawPath == "" {
-		rawPath = uri.Opaque
-	}
-	decoded, err := url.PathUnescape(rawPath)
-	if err != nil {
-		return "", err
+		// url.Parse already unescapes uri.Path, so only uri.Opaque needs decoding
+		// to avoid rejecting literal percent signs like "file:/tmp/100%25.db".
+		decoded, err := url.PathUnescape(uri.Opaque)
+		if err != nil {
+			return "", err
+		}
+		rawPath = decoded
 	}
 	// SQLite URIs always use '/' separators, even on Windows.
-	return filepath.FromSlash(decoded), nil
+	return filepath.FromSlash(rawPath), nil
 }
 
 // ToAppConfig converts JSONConfig to appconf.Config
