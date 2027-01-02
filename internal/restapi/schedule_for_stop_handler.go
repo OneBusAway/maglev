@@ -298,13 +298,13 @@ func (api *RestAPI) buildScheduleForStopReferences(
 	queried := buildQueriedStopRef(agencyID, stop, combinedRouteIDs)
 	references := models.NewEmptyReferences()
 	references.Routes = utils.MapValues(routeRefs)
-	utils.SortModelRoutesByName(references.Routes)
 	references.Agencies = utils.MapValues(agencyRefs)
-	utils.SortAgencyReferencesByID(references.Agencies)
 	references.Stops = append(references.Stops, queried)
 	if err := api.mergeParentStopsIntoReferences(ctx, references, []models.Stop{queried}, agencyID); err != nil {
 		return nil, err
 	}
+	utils.SortModelRoutesByName(references.Routes)
+	utils.SortAgencyReferencesByID(references.Agencies)
 
 	return references, nil
 }
