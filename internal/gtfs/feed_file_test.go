@@ -286,9 +286,9 @@ func TestNewDownloadLocation(t *testing.T) {
 		{"in-memory database", ":memory:", inMemory},
 		{"shared in-memory URI", "file::memory:?cache=shared", inMemory},
 		{"in-memory mode URI", "file:gtfs.db?mode=memory", inMemory},
-		{"database file", "/data/gtfs.db", downloadLocation{"/data", "gtfs-static-gtfs.db-"}},
+		{"database file", "/data/gtfs.db", downloadLocation{filepath.FromSlash("/data"), "gtfs-static-gtfs.db-"}},
 		{"relative database file", "gtfs.db", downloadLocation{".", "gtfs-static-gtfs.db-"}},
-		{"database URI", "file:/data/gtfs.db?cache=shared", downloadLocation{"/data", "gtfs-static-gtfs.db-"}},
+		{"database URI", "file:/data/gtfs.db?cache=shared", downloadLocation{filepath.FromSlash("/data"), "gtfs-static-gtfs.db-"}},
 		{"relative database URI", "file:data/gtfs.db", downloadLocation{"data", "gtfs-static-gtfs.db-"}},
 		{"escaped relative database URI", "file:transit%20data/feed.db?cache=private", downloadLocation{"transit data", "gtfs-static-feed.db-"}},
 		{"literal plus and escaped percent in relative URI", "file:a+b/feed%2520.db", downloadLocation{"a+b", "gtfs-static-feed%20.db-"}},
@@ -396,6 +396,7 @@ func TestFetchFeedFileRemovesStaleDownloads(t *testing.T) {
 			dataPath := filepath.Join(dir, "gtfs.db")
 			if tt.inMemoryDB {
 				t.Setenv("TMPDIR", dir)
+				t.Setenv("TMP", dir) // Windows
 				dataPath = ":memory:"
 			}
 			config := Config{GtfsURL: tt.gtfsURL, GTFSDataPath: dataPath}
@@ -558,8 +559,11 @@ func TestParsedFeedFileIsClosedAndRemoved(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, feed.makePrivate(config))
 
-	// Removing the copy by name doesn't stop the import reading it.
-	require.NoError(t, os.Remove(feed.path))
+	// Removing the copy by name doesn't stop the import reading it. Windows
+	// doesn't allow removing an open file.
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Remove(feed.path))
+	}
 	data, err := feed.parse(context.Background(), config)
 	require.NoError(t, err)
 	assert.Equal(t, rabaContentHash(t), data.Hash)
@@ -571,8 +575,7 @@ func TestParsedFeedFileIsClosedAndRemoved(t *testing.T) {
 	assert.Equal(t, rabaStopTimes, counts["stop_times"])
 
 	feed.close()
-	_, err = feed.open.Stat()
-	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorIs(t, feed.open.Close(), os.ErrClosed)
 	_, err = os.Stat(feed.path)
 	assert.True(t, os.IsNotExist(err))
 }

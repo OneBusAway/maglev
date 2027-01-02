@@ -71,6 +71,14 @@
     "rows": 0,
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
+  "trip_geometry": {
+    "rows": 282,
+    "sha256": "70e39e5c214b7265289912dfe3fef168f10f0d3ed4f2987b228098d49cc2225e"
+  },
+  "trip_stop_distances": {
+    "rows": 7346,
+    "sha256": "4547a5fa72a03d02cbcb758d13e7f76ac0773269e21cf5c727234bedc02cfb78"
+  },
   "trips": {
     "rows": 282,
     "sha256": "b2641790528d29f9665347276e090c47c9d0dab1a66dc1032f19bc966e970e3a"
