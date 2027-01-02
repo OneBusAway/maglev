@@ -59,6 +59,7 @@ gtfstidy:
 clean:
 	go clean
 	rm -f maglev
+	rm -f bin/maglev bin/gtfstidy
 	rm -f coverage.out
 
 check-jq:
