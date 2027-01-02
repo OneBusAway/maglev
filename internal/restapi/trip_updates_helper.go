@@ -252,13 +252,18 @@ func (api *RestAPI) recordDeviationSamples(ctx context.Context, tripUpdates []tr
 	return samples
 }
 
+// noStopTimeSeconds marks a missing scheduled or predicted time, as Java's -1
+// does (GtfsRealtimeTripLibrary.java:1226-1254). Zero can't mark one: it is a
+// stop at 00:00:00.
+const noStopTimeSeconds int64 = -1
+
 // sampleEntryForSTU resolves the stop time a StopTimeUpdate samples. Java matches
 // stop_sequence against StopTimeEntry.getSequence(), the stop's zero-based index
 // in the trip, unlike the per-stop prediction path, which uses the GTFS
 // stop_sequence. An update with no stop ID is first resolved by GTFS sequence
 // (GtfsRealtimeTripLibrary.java:1129-1140). A feed numbering stops from 1
 // therefore matches nothing and builds no samples, which live Java confirms. It
-// returns zeroes on no match.
+// returns noStopTimeSeconds on no match.
 func sampleEntryForSTU(schedMap map[string][]schedEntry, stu gtfs.StopTimeUpdate, serviceDate, currentTime time.Time) (schedArr, schedDep int64) {
 	if stu.StopSequence == nil {
 		return scheduleEntryForSTU(schedMap, stu, serviceDate, currentTime)
@@ -275,7 +280,7 @@ func sampleEntryForSTU(schedMap map[string][]schedEntry, stu gtfs.StopTimeUpdate
 			}
 		}
 	}
-	return 0, 0
+	return noStopTimeSeconds, noStopTimeSeconds
 }
 
 // deviationSampleCache memoizes blockDeviationSamples for one request. The
@@ -318,10 +323,10 @@ func (c deviationSampleCache) samplesFor(blockTripIDs []string, serviceMidnight 
 // predicted minus scheduled departure when the update predicts a departure,
 // otherwise predicted minus scheduled arrival.
 func stuDeviation(stu gtfs.StopTimeUpdate, schedArr, schedDep int64, serviceDate time.Time) (int, bool) {
-	if predictedDeparture := stuPredictedFromEvent(stu.Departure, schedDep, serviceDate); predictedDeparture > 0 {
+	if predictedDeparture := stuPredictedFromEvent(stu.Departure, schedDep, serviceDate); predictedDeparture >= 0 {
 		return int(predictedDeparture - schedDep), true
 	}
-	if predictedArrival := stuPredictedFromEvent(stu.Arrival, schedArr, serviceDate); predictedArrival > 0 {
+	if predictedArrival := stuPredictedFromEvent(stu.Arrival, schedArr, serviceDate); predictedArrival >= 0 {
 		return int(predictedArrival - schedArr), true
 	}
 	return 0, false
@@ -357,7 +362,7 @@ func uniqueTripIDs(tripUpdates []tripUpdateForTrip) []string {
 
 // scheduleEntryForSTU resolves the scheduled arrival and departure, in
 // seconds since the service date, of the stop time a StopTimeUpdate targets.
-// It returns zeroes when the update matches no scheduled stop time.
+// It returns noStopTimeSeconds when the update matches no scheduled stop time.
 func scheduleEntryForSTU(schedMap map[string][]schedEntry, stu gtfs.StopTimeUpdate, serviceDate, currentTime time.Time) (schedArr, schedDep int64) {
 	switch {
 	case stu.StopID != nil:
@@ -369,7 +374,7 @@ func scheduleEntryForSTU(schedMap map[string][]schedEntry, stu gtfs.StopTimeUpda
 		// look under and would otherwise contribute a zero scheduled time.
 		return matchScheduleEntryBySequence(schedMap, *stu.StopSequence)
 	}
-	return 0, 0
+	return noStopTimeSeconds, noStopTimeSeconds
 }
 
 // pickTripLevelDeviation implements Java's unconditional overwrite: LAST
@@ -426,11 +431,18 @@ func (api *RestAPI) loadScheduledForTrips(ctx context.Context, tripIDs []string)
 	positionInTrip := make(map[string]int64, len(tripIDs))
 	for _, st := range stopTimes {
 		m := out[st.TripID]
+		position := positionInTrip[st.TripID]
+		arr, dep := st.ArrivalTime/int64(time.Second), st.DepartureTime/int64(time.Second)
+		// The import also stores a stop with no scheduled time as 0. Only the
+		// first stop is taken to be at midnight.
+		if position > 0 && arr == 0 && dep == 0 {
+			arr, dep = noStopTimeSeconds, noStopTimeSeconds
+		}
 		m[st.StopID] = append(m[st.StopID], schedEntry{
 			seq:      st.StopSequence,
-			position: positionInTrip[st.TripID],
-			arr:      st.ArrivalTime / int64(time.Second),
-			dep:      st.DepartureTime / int64(time.Second),
+			position: position,
+			arr:      arr,
+			dep:      dep,
 		})
 		positionInTrip[st.TripID]++
 	}
@@ -441,8 +453,9 @@ func (api *RestAPI) loadScheduledForTrips(ctx context.Context, tripIDs []string)
 // a StopTimeUpdate that carries a stop_sequence but no stop_id. The caller's
 // map is keyed by stop_id, so the sequence has to be found by scanning. Stop
 // sequences are unique within a trip, so at most one entry can match and the
-// map's iteration order does not affect the result. Returns zeroes when the
-// sequence is not in the static schedule, which the caller treats as no data.
+// map's iteration order does not affect the result. Returns noStopTimeSeconds
+// when the sequence is not in the static schedule, which the caller treats as
+// no data.
 func matchScheduleEntryBySequence(entries map[string][]schedEntry, stuSeq uint32) (schedArr, schedDep int64) {
 	for _, stopEntries := range entries {
 		for _, e := range stopEntries {
@@ -451,7 +464,7 @@ func matchScheduleEntryBySequence(entries map[string][]schedEntry, stuSeq uint32
 			}
 		}
 	}
-	return 0, 0
+	return noStopTimeSeconds, noStopTimeSeconds
 }
 
 // matchScheduleEntry resolves the right scheduled (arr, dep) for an STU
@@ -465,7 +478,7 @@ func matchScheduleEntryBySequence(entries map[string][]schedEntry, stuSeq uint32
 //  3. stuRefSeconds<=0 falls back to the first occurrence.
 func matchScheduleEntry(entries []schedEntry, stuSeq *uint32, stuRefSeconds int64) (schedArr, schedDep int64) {
 	if len(entries) == 0 {
-		return 0, 0
+		return noStopTimeSeconds, noStopTimeSeconds
 	}
 	if stuSeq != nil {
 		for _, e := range entries {
@@ -527,12 +540,12 @@ func minAbs(a, b int64) int64 {
 
 // stuPredictedFromEvent computes the predicted seconds-since-midnight for a
 // single GTFS-RT StopTimeEvent (arrival or departure -- they share the same
-// struct shape). Returns 0 when nothing useful is set. Uses utils.CalculateSeconds
-// SinceServiceDate for the Time path so wall-clock semantics stay correct
-// across DST transitions and post-midnight stop times.
+// struct shape). Returns noStopTimeSeconds when nothing useful is set. Uses
+// utils.CalculateSecondsSinceServiceDate for the Time path so wall-clock
+// semantics stay correct across DST transitions and post-midnight stop times.
 func stuPredictedFromEvent(event *gtfs.StopTimeEvent, sched int64, serviceDate time.Time) int64 {
-	if event == nil || sched <= 0 {
-		return 0
+	if event == nil || sched < 0 {
+		return noStopTimeSeconds
 	}
 	switch {
 	case event.Time != nil:
@@ -540,7 +553,7 @@ func stuPredictedFromEvent(event *gtfs.StopTimeEvent, sched int64, serviceDate t
 	case event.Delay != nil:
 		return sched + int64(event.Delay.Seconds())
 	}
-	return 0
+	return noStopTimeSeconds
 }
 
 // pickClosestSTUDeviation implements Java's updateBestScheduleDeviation:
@@ -584,7 +597,7 @@ func newSTUDeviationPicker(currentSeconds int64) stuDeviationPicker {
 }
 
 func (p *stuDeviationPicker) consider(scheduledSec, predictedSec int64) {
-	if scheduledSec <= 0 || predictedSec <= 0 {
+	if scheduledSec < 0 || predictedSec < 0 {
 		return
 	}
 	delta := absInt64(predictedSec - p.currentSeconds)

@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/clock"
+	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -883,10 +885,10 @@ func TestMatchScheduleEntry(t *testing.T) {
 		wantDep       int64
 	}{
 		{
-			name:    "empty entries returns zeroes",
+			name:    "empty entries returns no time",
 			entries: nil,
-			wantArr: 0,
-			wantDep: 0,
+			wantArr: noStopTimeSeconds,
+			wantDep: noStopTimeSeconds,
 		},
 		{
 			name:    "sequence match prefers matching sequence",
@@ -977,18 +979,18 @@ func TestMatchScheduleEntryBySequence(t *testing.T) {
 		wantDep int64
 	}{
 		{
-			name:    "empty map returns zeroes",
+			name:    "empty map returns no time",
 			entries: nil,
 			stuSeq:  1,
-			wantArr: 0,
-			wantDep: 0,
+			wantArr: noStopTimeSeconds,
+			wantDep: noStopTimeSeconds,
 		},
 		{
-			name:    "missing sequence returns zeroes",
+			name:    "missing sequence returns no time",
 			entries: entryMap,
 			stuSeq:  99,
-			wantArr: 0,
-			wantDep: 0,
+			wantArr: noStopTimeSeconds,
+			wantDep: noStopTimeSeconds,
 		},
 		{
 			name:    "matching sequence returns arrival and departure",
@@ -1134,10 +1136,10 @@ func TestStuPredictedFromEvent(t *testing.T) {
 		want  int64
 	}{
 		{
-			name:  "nil event returns 0",
+			name:  "nil event returns no time",
 			event: nil,
 			sched: 1000,
-			want:  0,
+			want:  noStopTimeSeconds,
 		},
 		{
 			name:  "event with time returns seconds since service date",
@@ -1161,16 +1163,28 @@ func TestStuPredictedFromEvent(t *testing.T) {
 			want:  4150,
 		},
 		{
-			name:  "event with delay and zero sched returns 0",
+			name:  "event with delay at a midnight stop adds delay to sched",
 			event: &gtfs.StopTimeEvent{Delay: &delay},
 			sched: 0,
-			want:  0,
+			want:  150,
 		},
 		{
-			name:  "event without time or delay returns 0",
+			name:  "event with time at a midnight stop returns that time",
+			event: &gtfs.StopTimeEvent{Time: &eventTime},
+			sched: 0,
+			want:  5000,
+		},
+		{
+			name:  "event for a stop with no scheduled time returns no time",
+			event: &gtfs.StopTimeEvent{Time: &eventTime},
+			sched: noStopTimeSeconds,
+			want:  noStopTimeSeconds,
+		},
+		{
+			name:  "event without time or delay returns no time",
 			event: &gtfs.StopTimeEvent{},
 			sched: 1000,
-			want:  0,
+			want:  noStopTimeSeconds,
 		},
 	}
 
@@ -1355,6 +1369,7 @@ func TestSampleEntryForSTU_SequenceWithoutStopID(t *testing.T) {
 				"second": {{seq: 2, position: 1, arr: 20, dep: 21}},
 				"third":  {{seq: 3, position: 2, arr: 30, dep: 31}},
 			},
+			wantArr: noStopTimeSeconds,
 		},
 		{
 			name: "a zero-based feed's stop is at that index",
@@ -1373,4 +1388,113 @@ func TestSampleEntryForSTU_SequenceWithoutStopID(t *testing.T) {
 			assert.Equal(t, tt.wantArr, arrival)
 		})
 	}
+}
+
+// A stop at 00:00:00 is scheduled zero seconds into the service day, which is a
+// real time. The one-minute-past control shows that only midnight is special.
+func TestScheduleDeviation_MidnightStop(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(-5 * time.Minute)
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"mid,Midnight Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"route,mid,M,Midnight Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20200101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"first,First,37.7000,-122.4000\n" +
+			"last,Last,37.7100,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"route,svc,at-midnight,Downtown,0\n" +
+			"route,svc,minute-past,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"at-midnight,00:00:00,00:00:00,first,1\n" +
+			"at-midnight,00:10:00,00:10:00,last,2\n" +
+			"minute-past,00:01:00,00:01:00,first,1\n" +
+			"minute-past,00:11:00,00:11:00,last,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "midnight-stop-deviation.zip", files)
+	const lateness = 5 * time.Minute
+
+	tests := []struct {
+		tripID    string
+		scheduled time.Time
+	}{
+		{tripID: "at-midnight", scheduled: serviceDate},
+		{tripID: "minute-past", scheduled: serviceDate.Add(time.Minute)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tripID, func(t *testing.T) {
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+			stopID, sequence, departure := "first", uint32(1), tt.scheduled.Add(lateness)
+			api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+				ID:        gtfs.TripID{ID: tt.tripID, RouteID: "route", HasStartDate: true, StartDate: serviceDate},
+				Timestamp: &now,
+				StopTimeUpdates: []gtfs.StopTimeUpdate{{
+					StopID:       &stopID,
+					StopSequence: &sequence,
+					Departure:    &gtfs.StopTimeEvent{Time: &departure},
+				}},
+			})
+
+			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+				"/api/where/arrivals-and-departures-for-stop/mid_first.json?key=TEST&minutesAfter=30")
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			index := slices.IndexFunc(model.Data.Entry.ArrivalsAndDepartures, func(a models.ArrivalAndDeparture) bool {
+				return a.TripID == "mid_"+tt.tripID
+			})
+			require.NotEqual(t, -1, index)
+			arrival := model.Data.Entry.ArrivalsAndDepartures[index]
+			assert.True(t, arrival.PredictedDepartureTime.Equal(departure))
+			require.NotNil(t, arrival.TripStatus)
+			assert.Equal(t, int(lateness.Seconds()), arrival.TripStatus.ScheduleDeviation)
+		})
+	}
+}
+
+// A blank stop time after a midnight start is stored as 0. It must not be read
+// as a second stop at midnight: the update's own delay is used instead.
+func TestScheduleDeviation_BlankStopTimeAfterMidnight(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(5 * time.Minute)
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"mid,Midnight Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"route,mid,M,Midnight Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20200101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"first,First,37.7000,-122.4000\n" +
+			"blank,Blank,37.7050,-122.4000\n" +
+			"last,Last,37.7100,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"route,svc,at-midnight,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"at-midnight,00:00:00,00:00:00,first,1\n" +
+			"at-midnight,,,blank,2\n" +
+			"at-midnight,00:10:00,00:10:00,last,3\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "blank-stop-time.zip", files)
+	stopID, sequence := "blank", uint32(2)
+	departure, delay := serviceDate.Add(6*time.Minute), time.Minute
+	api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+		ID:        gtfs.TripID{ID: "at-midnight", RouteID: "route", HasStartDate: true, StartDate: serviceDate},
+		Timestamp: &now,
+		StopTimeUpdates: []gtfs.StopTimeUpdate{{
+			StopID:       &stopID,
+			StopSequence: &sequence,
+			Departure:    &gtfs.StopTimeEvent{Time: &departure, Delay: &delay},
+		}},
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		"/api/where/arrivals-and-departures-for-stop/mid_last.json?key=TEST&minutesAfter=30")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.Entry.ArrivalsAndDepartures, 1)
+	require.NotNil(t, model.Data.Entry.ArrivalsAndDepartures[0].TripStatus)
+	assert.Equal(t, 60, model.Data.Entry.ArrivalsAndDepartures[0].TripStatus.ScheduleDeviation)
 }
