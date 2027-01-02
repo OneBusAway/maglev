@@ -587,16 +587,15 @@ func (api *RestAPI) buildReferencedTrips(ctx context.Context, tripsToInclude []s
 		}
 
 		refRoute, routeExists := routeMap[refTrip.RouteID]
-		if !routeExists {
-			continue
+		var tripAgencyID string
+		if routeExists {
+			tripAgencyID = refRoute.AgencyID
+		} else {
+			tripAgencyID, err = utils.ExtractAgencyID(entry.combinedID)
+			if err != nil {
+				continue
+			}
 		}
-
-		// Every ID but the trip's own is filed under its route's agency, which
-		// differs from the request's in a two-agency block. For blockId this
-		// matches Java. Java gives serviceId and shapeId the feed's default agency
-		// instead, but maglev uses the route's agency because shape/{id} only
-		// resolves a shape under the agency of a route that uses it.
-		tripAgencyID := refRoute.AgencyID
 		blockID := utils.FormBlockID(tripAgencyID, nulls.StringOrEmpty(refTrip.BlockID), refTrip.ID)
 
 		refTripModel := &models.Trip{

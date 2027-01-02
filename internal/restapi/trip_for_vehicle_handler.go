@@ -174,8 +174,8 @@ func (api *RestAPI) tripForVehicleHandler(w http.ResponseWriter, r *http.Request
 
 // buildTripForVehicleReferences dereferences the IDs the entry exposes: the
 // agency, the stops named by the status and schedule blocks, the routes serving
-// those stops, and — when includeTrip is set or a status block was built — the
-// scheduled trip record.
+// those stops, the active trip from status when present, and — when
+// includeTrip is set — the nominal trip record.
 func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID string, agency gtfsdb.Agency, trip gtfsdb.Trip, status *models.TripStatus, schedule *models.Schedule, includeTrip bool) (*models.ReferencesModel, error) {
 	references := models.NewEmptyReferences()
 	reqLogger := logging.ForComponent(ctx, "http_server")
@@ -196,10 +196,8 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 	}
 	references.Agencies = append(references.Agencies, models.AgencyReferenceFromDatabase(&agency))
 
-	// The active trip belongs in references whenever the status block is present,
-	// so includeTrip is only the fallback: it decides the matter solely when no
-	// status block was built.
-	if includeTrip || status != nil {
+	// the nominal trip is added to the reference whenever includeTrip is true.
+	if includeTrip {
 		// The trip's routeId must match the ID its route reference is filed under,
 		// which carries the route's own agency rather than the vehicle's. The
 		// vehicle-prefixed ID below is only the fallback for an unresolvable route.
@@ -239,6 +237,13 @@ func (api *RestAPI) buildTripForVehicleReferences(ctx context.Context, agencyID 
 
 	{
 		linkedTripIDs := scheduleLinkedTripIDs(schedule)
+
+		if status != nil && status.ActiveTripID != "" {
+			activeTripID, _ := utils.ExtractCodeID(status.ActiveTripID)
+			if !(trip.ID == activeTripID && includeTrip) {
+				linkedTripIDs = append(linkedTripIDs, status.ActiveTripID)
+			}
+		}
 		if len(linkedTripIDs) > 0 {
 			linkedTrips, err := api.buildReferencedTrips(ctx, linkedTripIDs)
 			if err != nil {
