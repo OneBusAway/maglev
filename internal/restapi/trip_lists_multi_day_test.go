@@ -15,8 +15,8 @@ import (
 )
 
 // tripListTrips all run on the scenario's service date only. The two block legs
-// are on different routes, so querying multiDayRouteID while the second leg
-// runs reports the first one.
+// are on different routes, so multiDayRouteID doesn't list the block while only
+// the second leg runs.
 //
 // The other trips each run in an area of their own, a degree of latitude
 // apart. express serves one stop early on its service date and then runs for
@@ -84,7 +84,7 @@ func TestTripListHandlers_MultiDayTrip(t *testing.T) {
 		{"just past midnight", 24*time.Hour + 30*time.Minute,
 			[]string{"overnight", "multi-day", "leg-1"}, []string{"overnight", "multi-day", "leg-1"}},
 		{"third service day", 55 * time.Hour,
-			[]string{"multi-day", "leg-1"}, []string{"multi-day", "leg-2"}},
+			[]string{"multi-day"}, []string{"multi-day", "leg-2"}},
 		{"after the last stop", 59 * time.Hour, nil, nil},
 	}
 
@@ -144,22 +144,27 @@ func TestTripsForLocation_MultiDayTripPastItsStopsInBounds(t *testing.T) {
 	}
 }
 
-// A block is listed through the route of any of its trips, so a route whose own
-// trip ended on the service date still reads that day while a later leg of the
-// block runs.
+// A block is listed through a route only near its trips on that route, so the
+// later leg's route lists it two days on and the first leg's route doesn't.
 func TestTripsForRoute_MultiDayBlockOnAnotherRoute(t *testing.T) {
 	scenario := multiDayScenarios[0]
 	api := createTestApiWithTripListData(t, scenario)
 	serviceDayStart := scenario.serviceDayStart(t)
 
-	resp, model := callAPIHandler[dstTripListResponse](t, api, fmt.Sprintf(
-		"/api/where/trips-for-route/%s_split-route-1.json?key=TEST&includeStatus=true&time=%d",
-		multiDayAgencyID, serviceDayStart.Add(55*time.Hour).UnixMilli()))
-	require.Equal(t, http.StatusOK, resp.StatusCode)
+	tripsForRoute := func(routeID string) dstTripListResponse {
+		resp, model := callAPIHandler[dstTripListResponse](t, api, fmt.Sprintf(
+			"/api/where/trips-for-route/%s_%s.json?key=TEST&includeStatus=true&time=%d",
+			multiDayAgencyID, routeID, serviceDayStart.Add(55*time.Hour).UnixMilli()))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		return model
+	}
 
-	require.Len(t, model.Data.List, 1)
-	assert.Equal(t, multiDayAgencyID+"_split-1", model.Data.List[0].TripId)
-	assert.Equal(t, serviceDayStart.UnixMilli(), model.Data.List[0].ServiceDate)
+	assert.Empty(t, tripsForRoute("split-route-1").Data.List)
+
+	list := tripsForRoute("split-route-2").Data.List
+	require.Len(t, list, 1)
+	assert.Equal(t, multiDayAgencyID+"_split-2", list[0].TripId)
+	assert.Equal(t, serviceDayStart.UnixMilli(), list[0].ServiceDate)
 }
 
 // The lookback reads only the days a trip of the area or route can still be

@@ -39,12 +39,11 @@ func TestOptimizeDatabase(t *testing.T) {
 
 	recorder := &queryRecorder{DBTX: client.DB}
 	_, err = New(recorder).GetBlocksForBlockTripIndexIDs(ctx, GetBlocksForBlockTripIndexIDsParams{
-		FromTime:         sql.NullInt64{Int64: 0, Valid: true},
-		ToTime:           sql.NullInt64{Int64: int64(24 * time.Hour), Valid: true},
-		RouteID:          routeID,
-		IndexIds:         []int64{indexID},
-		ActiveServiceIds: []string{serviceID},
-		RouteServiceIds:  []string{serviceID},
+		FromTime:   sql.NullInt64{Int64: 0, Valid: true},
+		ToTime:     sql.NullInt64{Int64: int64(24 * time.Hour), Valid: true},
+		RouteID:    routeID,
+		IndexIds:   []int64{indexID},
+		ServiceIds: []string{serviceID},
 	})
 	require.NoError(t, err)
 
