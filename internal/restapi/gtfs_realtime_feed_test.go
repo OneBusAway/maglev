@@ -176,10 +176,11 @@ func fullTripUpdate(feedTime time.Time) internalgtfs.TripUpdate {
 			Delay:   &delay,
 			StopTimeUpdates: []gtfs.StopTimeUpdate{
 				{
-					StopSequence: &stopSequence,
-					StopID:       proto.String("S1"),
-					Arrival:      &gtfs.StopTimeEvent{Time: &arrival, Delay: &arrivalDelay, Uncertainty: &uncertainty},
-					Departure:    &gtfs.StopTimeEvent{Time: &departure},
+					StopSequence:   &stopSequence,
+					StopID:         proto.String("S1"),
+					AssignedStopID: proto.String("platform-2"),
+					Arrival:        &gtfs.StopTimeEvent{Time: &arrival, Delay: &arrivalDelay, Uncertainty: &uncertainty},
+					Departure:      &gtfs.StopTimeEvent{Time: &departure},
 				},
 				{StopID: proto.String("S2"), ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED},
 			},
@@ -227,12 +228,14 @@ func TestNewTripUpdatesFeed_AllFields(t *testing.T) {
 	first, second := update.GetStopTimeUpdate()[0], update.GetStopTimeUpdate()[1]
 	assert.Equal(t, uint32(4), first.GetStopSequence())
 	assert.Equal(t, "S1", first.GetStopId())
+	assert.Equal(t, "platform-2", first.GetStopTimeProperties().GetAssignedStopId())
 	assert.Equal(t, int64(1792287900), first.GetArrival().GetTime())
 	assert.Equal(t, int32(-30), first.GetArrival().GetDelay())
 	assert.Equal(t, int32(60), first.GetArrival().GetUncertainty())
 	assert.Equal(t, int64(1792287960), first.GetDeparture().GetTime())
 	assert.Nil(t, first.ScheduleRelationship, "SCHEDULED can't be told apart from absent")
 	assert.Equal(t, "S2", second.GetStopId())
+	assert.Nil(t, second.StopTimeProperties)
 	assert.Equal(t, gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED, second.GetScheduleRelationship())
 }
 
@@ -251,6 +254,7 @@ func TestNewTripUpdatesFeed_UnsetFieldsStayUnset(t *testing.T) {
 	assert.Nil(t, update.GetTrip().RouteId)
 	stopTimeUpdate := update.GetStopTimeUpdate()[0]
 	assert.Nil(t, stopTimeUpdate.StopSequence)
+	assert.Nil(t, stopTimeUpdate.StopTimeProperties)
 	assert.Nil(t, stopTimeUpdate.Departure)
 	assert.Nil(t, stopTimeUpdate.GetArrival().Delay)
 	assert.Nil(t, stopTimeUpdate.GetArrival().Uncertainty)
