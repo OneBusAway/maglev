@@ -2075,4 +2075,5 @@ func (api *RestAPI) appendRouteReferences(ctx context.Context, references *model
 			addedAgencyIDs[route.AgencyID] = true
 		}
 	}
+	utils.SortModelRoutesByName(references.Routes)
 }
