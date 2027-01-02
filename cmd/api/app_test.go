@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -722,6 +723,146 @@ func TestRun_ServerStartFailureCleansUpApplication(t *testing.T) {
 	assert.Contains(t, err.Error(), "server failed to start")
 	require.Error(t, coreApp.GtfsManager.GtfsDB.Ping(context.Background()),
 		"the GTFS database should be closed after the server fails to start")
+}
+
+// TestRun_ShutdownTimeoutCleansUpApplication checks that Run releases its
+// connections and application resources when a request outlives the shutdown
+// timeout, both after a shutdown signal and after the server fails to start.
+func TestRun_ShutdownTimeoutCleansUpApplication(t *testing.T) {
+	tests := []struct {
+		name string
+		// startFails keeps the port occupied, so that ListenAndServe fails
+		// while srv still has an active request on another listener.
+		startFails   bool
+		blockRequest bool
+		checkErr     func(t *testing.T, err error)
+	}{
+		{
+			name: "request finishes before the timeout",
+			checkErr: func(t *testing.T, err error) {
+				require.NoError(t, err)
+			},
+		},
+		{
+			name:         "request outlives the timeout after a shutdown signal",
+			blockRequest: true,
+			checkErr: func(t *testing.T, err error) {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.ErrorContains(t, err, "server forced to shutdown")
+			},
+		},
+		{
+			name:         "request outlives the timeout after a start failure",
+			startFails:   true,
+			blockRequest: true,
+			checkErr: func(t *testing.T, err error) {
+				var opErr *net.OpError
+				require.ErrorAs(t, err, &opErr, "Run should return the start error")
+				assert.Equal(t, "listen", opErr.Op)
+				assert.ErrorContains(t, err, "server failed to start")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.blockRequest {
+				originalTimeout := serverShutdownTimeout
+				serverShutdownTimeout = 100 * time.Millisecond
+				t.Cleanup(func() { serverShutdownTimeout = originalTimeout })
+			}
+
+			logger := slog.New(slog.DiscardHandler)
+			coreApp, err := BuildApplication(context.Background(), appconf.Config{
+				Env:       appconf.Test,
+				ApiKeys:   []string{"test"},
+				RateLimit: 100,
+			}, gtfs.Config{
+				GTFSDataPath: ":memory:",
+				GtfsURL:      filepath.Join("..", "..", "testdata", "raba.zip"),
+			}, logger)
+			require.NoError(t, err)
+
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			srv := &http.Server{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					close(entered)
+					if tt.blockRequest {
+						<-release
+					}
+					w.WriteHeader(http.StatusOK)
+				}),
+			}
+
+			// Fallback cleanup, so that a failure does not leak into other tests.
+			t.Cleanup(func() {
+				close(release)
+				_ = srv.Close()
+				coreApp.Metrics.Shutdown()
+				ctx, cancel := context.WithTimeout(context.Background(), gtfsShutdownTimeout)
+				defer cancel()
+				_ = coreApp.GtfsManager.Shutdown(ctx)
+			})
+
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			srv.Addr = listener.Addr().String()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runErr := make(chan error, 1)
+			startRun := func() {
+				go func() { runErr <- Run(ctx, srv, coreApp, nil, logger) }()
+			}
+
+			if tt.startFails {
+				go func() { _ = srv.Serve(listener) }()
+			} else {
+				require.NoError(t, listener.Close())
+				startRun()
+			}
+
+			var conn net.Conn
+			require.Eventually(t, func() bool {
+				conn, err = net.Dial("tcp", srv.Addr)
+				return err == nil
+			}, 5*time.Second, 10*time.Millisecond)
+			defer conn.Close()
+			_, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+			require.NoError(t, err)
+
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "the request did not reach the handler")
+			}
+
+			if tt.startFails {
+				startRun()
+			} else {
+				cancel()
+			}
+
+			select {
+			case err := <-runErr:
+				tt.checkErr(t, err)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "Run did not return")
+			}
+
+			// Reading to the end succeeds only if the server closed the
+			// connection. Otherwise the read deadline expires.
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+			_, err = io.Copy(io.Discard, conn)
+			var netErr net.Error
+			assert.False(t, errors.As(err, &netErr) && netErr.Timeout(),
+				"the client connection should be closed")
+
+			assert.ErrorContains(t, coreApp.GtfsManager.GtfsDB.Ping(context.Background()),
+				"database is closed")
+		})
+	}
 }
 
 func TestRun_GracefulShutdown(t *testing.T) {

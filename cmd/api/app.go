@@ -29,10 +29,12 @@ import (
 
 // gtfsShutdownTimeout bounds how long we wait for GTFS background workers
 // during shutdown before closing the database anyway.
-const (
-	gtfsShutdownTimeout   = 30 * time.Second
-	serverShutdownTimeout = 30 * time.Second
-)
+const gtfsShutdownTimeout = 30 * time.Second
+
+// serverShutdownTimeout bounds how long we wait for active HTTP requests to
+// finish before closing their connections. It is a variable so that tests can
+// shorten it.
+var serverShutdownTimeout = 30 * time.Second
 
 func gtfsConfigFromData(gtfsCfgData appconf.GtfsConfigData) gtfs.Config {
 	gtfsCfg := gtfs.Config{
@@ -321,39 +323,48 @@ func Run(ctx context.Context, srv *http.Server, coreApp *app.Application, api *r
 	select {
 	case err := <-serverErrors:
 		// The application may already own background workers when
-		// ListenAndServe returns an error. Drain active handlers before closing
-		// application dependencies.
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serverShutdownTimeout)
-		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+		// ListenAndServe returns an error, so stop them here too.
+		if shutdownErr := stopServer(srv, logger); shutdownErr != nil {
 			logger.Error("server shutdown after serve failure did not complete", "error", shutdownErr)
-		} else {
-			shutdownApplicationResources(coreApp, api, logger)
 		}
-		cancel()
+		shutdownApplicationResources(coreApp, api, logger)
 		return fmt.Errorf("server failed to start: %w", err)
 	case <-ctx.Done():
 		logger.Info("shutting down server...")
 	}
 
-	// Create shutdown context with timeout
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// Shutdown server
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("server forced to shutdown", "error", err)
-		return fmt.Errorf("server forced to shutdown: %w", err)
-	}
-
+	shutdownErr := stopServer(srv, logger)
 	shutdownApplicationResources(coreApp, api, logger)
+	if shutdownErr != nil {
+		logger.Error("server forced to shutdown", "error", shutdownErr)
+		return fmt.Errorf("server forced to shutdown: %w", shutdownErr)
+	}
 
 	logger.Info("server exited")
 	return nil
 }
 
+// stopServer waits up to serverShutdownTimeout for active requests to finish.
+// If they do not, it closes the remaining connections, because srv.Shutdown
+// leaves them open, and returns the error from srv.Shutdown.
+func stopServer(srv *http.Server, logger *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancel()
+
+	err := srv.Shutdown(ctx)
+	if err != nil {
+		if closeErr := srv.Close(); closeErr != nil {
+			logger.Error("failed to close server connections", "error", closeErr)
+		}
+	}
+	return err
+}
+
 // shutdownApplicationResources stops application-owned background workers in
-// dependency order. Callers must stop HTTP serving before invoking this helper
-// so active handlers cannot access dependencies after they are closed.
+// dependency order. Callers must call stopServer first, so that active handlers
+// can finish before their dependencies are closed. After a forced stop, a
+// handler that ignores its canceled request context can still be running. Its
+// database calls then fail.
 func shutdownApplicationResources(coreApp *app.Application, api *restapi.RestAPI, logger *slog.Logger) {
 	// Stop API-owned resources before shutting down their dependencies.
 	if api != nil {
