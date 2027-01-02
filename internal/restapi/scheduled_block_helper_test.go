@@ -165,69 +165,6 @@ func TestInterpolateBlockDistance_ZeroSpan(t *testing.T) {
 	assert.Equal(t, 250.0, interpolateBlockDistance(stops, 100, true))
 }
 
-// TestHaversineStopDistances_MonotonicAndNonZero pins the shapeless-trip
-// fallback (docs/scheduled_block_helper.go). When a block trip has no
-// usable shape, we accumulate haversine between consecutive stop
-// coordinates so every stop gets a distinct DistanceAlongBlock and the
-// trip contributes a real length to the block cursor. Without this,
-// shapeless trips silently collapse to zero.
-func TestHaversineStopDistances_MonotonicAndNonZero(t *testing.T) {
-	stopTimes := []gtfsdb.StopTime{
-		{StopID: "A", StopSequence: 1},
-		{StopID: "B", StopSequence: 2},
-		{StopID: "C", StopSequence: 3},
-	}
-	stopByID := map[string]gtfsdb.Stop{
-		"A": {ID: "A", Lat: 0.0, Lon: 0.0},
-		"B": {ID: "B", Lat: 0.0, Lon: 0.00050}, // ~55.6 m east of A
-		"C": {ID: "C", Lat: 0.0, Lon: 0.00100}, // ~55.6 m east of B
-	}
-	dists, total := haversineStopDistances(stopIDsOf(stopTimes), stopByID)
-	require.Len(t, dists, 3)
-	assert.Equal(t, 0.0, dists[0], "first stop is always the origin (0)")
-	assert.InDelta(t, 55.6, dists[1], 1.0, "second stop ~55.6m from origin")
-	assert.InDelta(t, 111.2, dists[2], 1.0, "third stop ~111.2m from origin")
-	assert.InDelta(t, 111.2, total, 1.0, "total equals last stop's cumulative distance")
-
-	// Monotonic non-decreasing — required for the block cursor to advance
-	// correctly across shapeless trips.
-	for i := 1; i < len(dists); i++ {
-		assert.GreaterOrEqual(t, dists[i], dists[i-1],
-			"cumulative distances must be non-decreasing (stop %d vs %d)", i-1, i)
-	}
-}
-
-// TestHaversineStopDistances_UnknownStopSkipsGracefully covers the case
-// where a stop_id in the trip's stop_times has no matching row in stopByID.
-// The gap between the missing stop's neighbours is dropped; nothing panics.
-func TestHaversineStopDistances_UnknownStopSkipsGracefully(t *testing.T) {
-	stopTimes := []gtfsdb.StopTime{
-		{StopID: "A", StopSequence: 1},
-		{StopID: "MISSING", StopSequence: 2},
-		{StopID: "C", StopSequence: 3},
-	}
-	stopByID := map[string]gtfsdb.Stop{
-		"A": {ID: "A", Lat: 0.0, Lon: 0.0},
-		"C": {ID: "C", Lat: 0.0, Lon: 0.00100},
-	}
-	dists, total := haversineStopDistances(stopIDsOf(stopTimes), stopByID)
-	require.Len(t, dists, 3)
-	assert.Equal(t, 0.0, dists[0])
-	// The A→MISSING and MISSING→C legs both skip (prev/curr coord missing);
-	// total stays 0 for this pair. This is degraded but doesn't panic.
-	assert.Equal(t, 0.0, dists[1])
-	assert.Equal(t, 0.0, dists[2])
-	assert.Equal(t, 0.0, total)
-}
-
-// TestHaversineStopDistances_EmptyStopTimes ensures the empty-input case
-// returns cleanly.
-func TestHaversineStopDistances_EmptyStopTimes(t *testing.T) {
-	dists, total := haversineStopDistances(nil, nil)
-	assert.Empty(t, dists)
-	assert.Equal(t, 0.0, total)
-}
-
 func TestPositionAndOrientationAtDistance_UnusableShape(t *testing.T) {
 	pos, orient := positionAndOrientationAtDistance(nil, nil, 100)
 	assert.Nil(t, pos)
@@ -656,7 +593,7 @@ func TestBlockTripIDsForServiceDate_BlocklessTripSharesID(t *testing.T) {
 		"blockTripIDsForServiceDate for blockless trip X should return both trips sharing the block")
 }
 
-func TestLoadBlockTripData_PopulatesStopTimesAndShape(t *testing.T) {
+func TestLoadBlockTripData_PopulatesStopTimesAndGeometry(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
 	ctx := context.Background()
@@ -668,73 +605,11 @@ func TestLoadBlockTripData_PopulatesStopTimesAndShape(t *testing.T) {
 	d := data[0]
 	assert.Equal(t, tripID, d.id)
 	assert.NotEmpty(t, d.stopTimes, "trip should have stop times")
-	assert.NotEmpty(t, d.shapePoints, "trip should have shape points")
-	assert.Greater(t, d.totalDist, 0.0, "shape total distance should be > 0")
-	assert.Len(t, d.cumDistances, len(d.shapePoints), "cum distances should align with shape points")
+	assert.True(t, d.hasShape, "trip should have a usable shape")
+	assert.Greater(t, d.length, 0.0, "shape total distance should be > 0")
+	assert.NotNil(t, d.shapeStart, "trip should have its shape's first point")
+	assert.NotNil(t, d.shapeEnd, "trip should have its shape's last point")
 	assert.LessOrEqual(t, d.firstSeconds, d.lastSeconds, "first stop must not be after last stop")
-}
-
-// Block-mates usually run the same shape, so each distinct shape is loaded
-// and measured once and its points shared, with the same values a one-trip
-// load gives.
-func TestLoadBlockTripData_SharesShapeAcrossBlockMates(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
-	ctx := context.Background()
-
-	var firstTripID, secondTripID string
-	err := api.GtfsManager.GtfsDB.DB.QueryRowContext(ctx,
-		`SELECT a.id, b.id FROM trips a
-		 JOIN trips b ON b.shape_id = a.shape_id AND b.id > a.id
-		 WHERE a.shape_id IS NOT NULL AND a.shape_id != ''
-		 LIMIT 1`,
-	).Scan(&firstTripID, &secondTripID)
-	require.NoError(t, err, "RABA fixture should contain two trips sharing a shape")
-
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, firstTripID, secondTripID))
-	require.Len(t, data, 2)
-
-	for _, d := range data {
-		alone := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, d.id))
-		require.Len(t, alone, 1)
-		assert.Equal(t, alone[0].shapePoints, d.shapePoints, "trip %s shape points", d.id)
-		assert.Equal(t, alone[0].cumDistances, d.cumDistances, "trip %s cumulative distances", d.id)
-		assert.Equal(t, alone[0].totalDist, d.totalDist, "trip %s total distance", d.id)
-	}
-	require.NotEmpty(t, data[0].shapePoints)
-	assert.Same(t, &data[0].shapePoints[0], &data[1].shapePoints[0], "block-mates should share one copy of the shape")
-	assert.Same(t, &data[0].cumDistances[0], &data[1].cumDistances[0], "block-mates should share one copy of the cumulative distances")
-}
-
-// A trip with no shape_id is left out of the shape map, so emitBlockStops
-// falls back to haversine for it, while its shaped block-mate keeps its shape.
-func TestLoadBlockShapes_OmitsShapelessTrip(t *testing.T) {
-	api := &RestAPI{Application: &app.Application{GtfsManager: newTestManagerNoData(t)}}
-	ctx := context.Background()
-	q := api.GtfsManager.GtfsDB.Queries
-
-	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{ID: "agency", Name: "Agency", Url: "https://example.com", Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{ID: "route", AgencyID: "agency", Type: 3})
-	require.NoError(t, err)
-	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{ID: "service", Monday: 1, StartDate: "20250101", EndDate: "20251231"})
-	require.NoError(t, err)
-	for i, point := range []gtfs.ShapePoint{{Latitude: 40.58, Longitude: -122.39}, {Latitude: 40.59, Longitude: -122.38}} {
-		_, err = q.CreateShape(ctx, gtfsdb.CreateShapeParams{ShapeID: "shape", Lat: point.Latitude, Lon: point.Longitude, ShapePtSequence: int64(i)})
-		require.NoError(t, err)
-	}
-	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: "shaped", RouteID: "route", ServiceID: "service", ShapeID: sql.NullString{String: "shape", Valid: true}})
-	require.NoError(t, err)
-	_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{ID: "shapeless", RouteID: "route", ServiceID: "service"})
-	require.NoError(t, err)
-
-	shapes := api.loadBlockShapes(ctx, []blockTripRef{{id: "shaped", shapeID: "shape"}, {id: "shapeless"}})
-
-	require.Contains(t, shapes, "shaped")
-	assert.Len(t, shapes["shaped"].points, 2)
-	assert.Len(t, shapes["shaped"].cumDistances, 2)
-	assert.Greater(t, shapes["shaped"].totalDist, 0.0)
-	assert.NotContains(t, shapes, "shapeless")
 }
 
 // The trips' order is the block order emitBlockStops walks, so it must follow
@@ -757,33 +632,72 @@ func TestLoadBlockTripData_KeepsInputOrder(t *testing.T) {
 	}
 }
 
-// TestEmitBlockStops_ShapelessTripFromStopTimesAlone checks that a block trip's
-// stop times are all emitBlockStops needs: a trip built with stop times and no
-// shape gets one metric per stop, measured stop to stop.
-func TestEmitBlockStops_ShapelessTripFromStopTimesAlone(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
+// A shapeless trip's length is measured stop to stop. It is the trip's total
+// distance and advances the block cursor for the trips after it.
+func TestComputeScheduledBlockSnapshot_ShapelessTripAdvancesBlock(t *testing.T) {
+	api := &RestAPI{Application: &app.Application{GtfsManager: newTestManagerNoData(t)}}
 	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
 
-	stops, err := api.GtfsManager.GtfsDB.Queries.ListStops(ctx)
+	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{ID: "agency", Name: "Agency", Url: "https://example.com", Timezone: "UTC"})
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(stops), 2)
-	trip := blockTripData{
-		id: "shapeless",
-		stopTimes: []gtfsdb.GetBlockStopTimesForTripIDsRow{
-			{TripID: "shapeless", StopID: stops[0].ID, StopSequence: 1},
-			{TripID: "shapeless", StopID: stops[1].ID, StopSequence: 2},
-		},
+	_, err = q.CreateRoute(ctx, gtfsdb.CreateRouteParams{ID: "route", AgencyID: "agency", Type: 3})
+	require.NoError(t, err)
+	_, err = q.CreateCalendar(ctx, gtfsdb.CreateCalendarParams{
+		ID: "service", Monday: 1, Tuesday: 1, Wednesday: 1, Thursday: 1, Friday: 1, Saturday: 1, Sunday: 1,
+		StartDate: "20250101", EndDate: "20251231",
+	})
+	require.NoError(t, err)
+
+	s1 := gtfsdb.CreateStopParams{ID: "s1", Name: sql.NullString{String: "Stop 1", Valid: true}, Lat: 40.58, Lon: -122.39}
+	s2 := gtfsdb.CreateStopParams{ID: "s2", Name: sql.NullString{String: "Stop 2", Valid: true}, Lat: 40.59, Lon: -122.38}
+	_, err = q.CreateStop(ctx, s1)
+	require.NoError(t, err)
+	_, err = q.CreateStop(ctx, s2)
+	require.NoError(t, err)
+
+	haversineLen := utils.Distance(s1.Lat, s1.Lon, s2.Lat, s2.Lon)
+	require.Positive(t, haversineLen)
+
+	blockID := sql.NullString{String: "blk", Valid: true}
+	for _, tc := range []struct {
+		id         string
+		start, end int64
+		from, to   string
+	}{
+		{"t1", int64(8 * time.Hour), int64(8*time.Hour + 10*time.Minute), "s1", "s2"},
+		{"t2", int64(8*time.Hour + 20*time.Minute), int64(8*time.Hour + 30*time.Minute), "s2", "s1"},
+	} {
+		_, err = q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+			ID: tc.id, RouteID: "route", ServiceID: "service", BlockID: blockID,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tc.id, StopID: tc.from, StopSequence: 1, ArrivalTime: tc.start, DepartureTime: tc.start,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tc.id, StopID: tc.to, StopSequence: 2, ArrivalTime: tc.end, DepartureTime: tc.end,
+		})
+		require.NoError(t, err)
 	}
 
-	metrics, tripOffsets := api.emitBlockStops(ctx, []blockTripData{trip})
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	createTripGeometry(t, api, "t1", "t2")
+	midT1 := serviceDate.Add(8*time.Hour + 5*time.Minute)
+	midT2 := serviceDate.Add(8*time.Hour + 25*time.Minute)
 
-	require.Len(t, metrics, 2)
-	assert.Equal(t, []float64{0}, tripOffsets)
-	assert.Equal(t, stops[0].ID, metrics[0].StopID)
-	assert.Equal(t, stops[1].ID, metrics[1].StopID)
-	assert.Zero(t, metrics[0].DistanceAlongTrip)
-	assert.Positive(t, metrics[1].DistanceAlongTrip, "the second stop should be measured from the first")
+	first := api.computeScheduledBlockSnapshot(ctx, "t1", midT1, serviceDate)
+	require.NotNil(t, first)
+	assert.Equal(t, "t1", first.ActiveTripID)
+	assert.InDelta(t, haversineLen, first.ActiveTripTotalDistance, 1e-6)
+	assert.InDelta(t, haversineLen/2, first.DistanceAlongBlock, 1e-6)
+
+	second := api.computeScheduledBlockSnapshot(ctx, "t2", midT2, serviceDate)
+	require.NotNil(t, second)
+	assert.Equal(t, "t2", second.ActiveTripID)
+	assert.InDelta(t, haversineLen, second.ActiveTripTotalDistance, 1e-6)
+	assert.InDelta(t, haversineLen*1.5, second.DistanceAlongBlock, 1e-6)
 }
 
 func TestLoadBlockTripData_SkipsTripsWithNoData(t *testing.T) {
@@ -1083,13 +997,15 @@ func TestProjectStopsInSequence_MonotonicAlongShape(t *testing.T) {
 	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
 	require.Len(t, data, 1)
 	td := data[0]
+	shape, cumulative := api.loadTripShape(ctx, tripID)
+	require.GreaterOrEqual(t, len(shape), 2, "trip should have a usable shape")
 	require.GreaterOrEqual(t, len(td.stopTimes), 2)
 
 	stopByID, err := api.fetchStopCoords(ctx, td.stopIDs())
 	require.NoError(t, err)
 	require.NotNil(t, stopByID)
 
-	distances := projectStopsInSequence(td.stopIDs(), stopByID, td.shapePoints, td.cumDistances)
+	distances := projectStopsInSequence(td.stopIDs(), stopByID, shape, cumulative)
 	require.Len(t, distances, len(td.stopTimes))
 
 	// Monotonicity is the key invariant — without it loop routes break.
@@ -1098,7 +1014,7 @@ func TestProjectStopsInSequence_MonotonicAlongShape(t *testing.T) {
 			"distances must be monotonic in stop_sequence order (stop %d vs %d)", i-1, i)
 	}
 	assert.GreaterOrEqual(t, distances[0], 0.0)
-	assert.LessOrEqual(t, distances[len(distances)-1], td.totalDist+1.0)
+	assert.LessOrEqual(t, distances[len(distances)-1], td.length+1.0)
 }
 
 func TestProjectStopsInSequence_GracefulOnEmptyShape(t *testing.T) {
@@ -1310,13 +1226,14 @@ func BenchmarkProjectStopsInSequence(b *testing.B) {
 			data := api.loadBlockTripData(ctx, blockTripRefsFor(b, api, trip.id))
 			require.Len(b, data, 1)
 			tripData := data[0]
+			shape, cumulative := api.loadTripShape(ctx, trip.id)
 			stopIDs := tripData.stopIDs()
 			stops, err := api.fetchStopCoords(ctx, stopIDs)
 			require.NoError(b, err)
 			require.NotEmpty(b, stops)
-			require.GreaterOrEqual(b, len(tripData.shapePoints), 2)
+			require.GreaterOrEqual(b, len(shape), 2)
 
-			benchmarkStopProjection(b, stopIDs, stops, tripData.shapePoints, tripData.cumDistances)
+			benchmarkStopProjection(b, stopIDs, stops, shape, cumulative)
 		})
 	}
 }
@@ -1337,9 +1254,8 @@ func TestApplyScheduledTripPositionToStatus_PopulatesFields(t *testing.T) {
 	ctx := context.Background()
 
 	tripID := findTripWithBlockAndShape(t, api)
-	data := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, tripID))
-	require.Len(t, data, 1)
-	td := data[0]
+	shape, cumulative := api.loadTripShape(ctx, tripID)
+	require.NotEmpty(t, cumulative)
 	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, tripID)
 	require.NoError(t, err)
 
@@ -1347,11 +1263,11 @@ func TestApplyScheduledTripPositionToStatus_PopulatesFields(t *testing.T) {
 	// currentTime well into the trip so we get a non-zero scheduled distance.
 	currentTime := rabaServiceDate.Add(12 * time.Hour)
 	api.applyScheduledTripPositionToStatus(
-		ctx, status, stopTimes, td.shapePoints, td.cumDistances, currentTime, rabaServiceDate,
+		ctx, status, stopTimes, shape, cumulative, currentTime, rabaServiceDate,
 	)
 
 	assert.GreaterOrEqual(t, status.ScheduledDistanceAlongTrip, 0.0)
-	assert.LessOrEqual(t, status.ScheduledDistanceAlongTrip, td.totalDist+1.0)
+	assert.LessOrEqual(t, status.ScheduledDistanceAlongTrip, cumulative[len(cumulative)-1]+1.0)
 	assert.NotEqual(t, models.Location{}, status.Position, "Position must be projected onto the shape, not (0, 0)")
 }
 
@@ -1536,16 +1452,16 @@ func TestAccumulateBlockSlack(t *testing.T) {
 		}
 		return stops
 	}
-	sharedPoint := gtfs.ShapePoint{Latitude: 47.6, Longitude: -122.3}
+	sharedPoint := &models.Location{Lat: 47.6, Lon: -122.3}
 	tripA := blockTripData{
-		id:          "A",
-		stopTimes:   make([]gtfsdb.GetBlockStopTimesForTripIDsRow, 2),
-		shapePoints: []gtfs.ShapePoint{{Latitude: 47.5, Longitude: -122.3}, sharedPoint},
+		id:        "A",
+		stopTimes: make([]gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow, 2),
+		shapeEnd:  sharedPoint,
 	}
 	tripB := blockTripData{
-		id:          "B",
-		stopTimes:   make([]gtfsdb.GetBlockStopTimesForTripIDsRow, 2),
-		shapePoints: []gtfs.ShapePoint{sharedPoint, {Latitude: 47.7, Longitude: -122.3}},
+		id:         "B",
+		stopTimes:  make([]gtfsdb.GetBlockStopTimesWithDistanceForTripIDsRow, 2),
+		shapeStart: sharedPoint,
 	}
 	tripOffsets := []float64{0, 6500}
 
@@ -1592,8 +1508,8 @@ func TestAccumulateBlockSlack(t *testing.T) {
 }
 
 func TestShapeGapDistance(t *testing.T) {
-	withShape := blockTripData{shapePoints: []gtfs.ShapePoint{{Latitude: 47.6, Longitude: -122.3}}}
-	nextShape := blockTripData{shapePoints: []gtfs.ShapePoint{{Latitude: 47.61, Longitude: -122.3}}}
+	withShape := blockTripData{shapeEnd: &models.Location{Lat: 47.6, Lon: -122.3}}
+	nextShape := blockTripData{shapeStart: &models.Location{Lat: 47.61, Lon: -122.3}}
 
 	assert.InDelta(t, 1112, shapeGapDistance(withShape, nextShape), 1)
 	assert.Zero(t, shapeGapDistance(withShape, blockTripData{}))
@@ -1875,50 +1791,6 @@ func TestProjectionAtAntimeridian(t *testing.T) {
 	})
 }
 
-func TestBoundedProjectionMatchesFullScan(t *testing.T) {
-	for _, origin := range []struct{ lat, lon float64 }{{0, 0}, {70, 20}, {84.9, -120}, {85.1, 10}, {5, 179.999}} {
-		shape := make([]gtfs.ShapePoint, 320)
-		for i := range shape {
-			angle := float64(i) * 0.054
-			shape[i] = gtfs.ShapePoint{
-				Latitude:  origin.lat + 0.006*math.Sin(2*angle),
-				Longitude: wrapLongitude(origin.lon + 0.009*math.Sin(angle)),
-			}
-			if i > 0 && i%5 == 0 {
-				shape[i] = shape[i-1]
-			}
-		}
-		matcher := stopProjectionMatcher{
-			shape:      shape,
-			cumulative: preCalculateCumulativeDistances(shape),
-			boxes:      projectionBounds(shape, 12),
-		}
-		hits := 0
-		for i, p := range shape {
-			for _, offset := range []float64{0, .00005, .00042, .002} {
-				stop := gtfsdb.Stop{Lat: p.Latitude + offset, Lon: wrapLongitude(p.Longitude - offset)}
-				geometry := stopProjectionGeometry{lat: stop.Lat, lon: stop.Lon, lonMetres: metresPerDegree * math.Cos(stop.Lat*math.Pi/180)}
-				want := matcher.scanStopProjection(geometry, 0, len(shape))
-				for _, radius := range []float64{50, 500} {
-					got, ok := matcher.closestInBounds(geometry, radius)
-					if !ok {
-						if math.Abs(stop.Lat) <= 85 {
-							require.Greater(t, want.cost, radius)
-						}
-						continue
-					}
-					hits++
-					require.InDelta(t, want.position, got.position, 1e-7, "point %d", i)
-					require.InDelta(t, want.cost, got.cost, 1e-7)
-				}
-			}
-		}
-		if origin.lat <= 85 {
-			require.Positive(t, hits)
-		}
-	}
-}
-
 func TestProjectionSeparatesConsecutiveVisitsToSameStop(t *testing.T) {
 	const stopLongitude = 127.0 / 65536
 	shape := []gtfs.ShapePoint{
@@ -2097,82 +1969,6 @@ func BenchmarkStopProjectionLarge(b *testing.B) {
 			benchmarkStopProjection(b, ids, stops, shape, preCalculateCumulativeDistances(shape))
 		})
 	}
-}
-
-func TestClosestProjectionAfter(t *testing.T) {
-	// A straight eastward shape on the equator with a repeated vertex, so
-	// positions along each segment are linear in longitude.
-	shape := []gtfs.ShapePoint{
-		{Latitude: 0, Longitude: 0},
-		{Latitude: 0, Longitude: 0.001},
-		{Latitude: 0, Longitude: 0.001},
-		{Latitude: 0, Longitude: 0.002},
-		{Latitude: 0, Longitude: 0.003},
-	}
-	cumulative := preCalculateCumulativeDistances(shape)
-	matcher := stopProjectionMatcher{shape: shape, cumulative: cumulative}
-	end := cumulative[len(cumulative)-1]
-	stopAt := func(lon float64) stopProjectionGeometry {
-		return stopProjectionGeometry{lat: 0, lon: lon, lonMetres: metresPerDegree}
-	}
-
-	tests := []struct {
-		name        string
-		stopLon     float64
-		minPosition float64
-		want        float64
-	}{
-		{"closest point is ahead", 0.0005, 0, cumulative[1] / 2},
-		{"inside a segment past its closest point", 0.0005, 0.75 * cumulative[1], 0.75 * cumulative[1]},
-		{"at a vertex followed by a repeated point", 0.0005, cumulative[1], cumulative[1]},
-		{"closest point on a later segment", 0.0025, cumulative[1], (cumulative[3] + cumulative[4]) / 2},
-		{"at the shape end", 0.0005, end, end},
-		{"past the shape end", 0.0005, end + 10, end + 10},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := matcher.closestProjectionAfter(stopAt(tt.stopLon), tt.minPosition)
-			require.InDelta(t, tt.want, got, 1e-6)
-			require.GreaterOrEqual(t, got, tt.minPosition)
-		})
-	}
-}
-
-func TestBlockProjectionReuseSeparatesStopPatternsAndShapes(t *testing.T) {
-	api := createTestApi(t)
-	defer api.Shutdown()
-	ctx := t.Context()
-	trips := api.loadBlockTripData(ctx, blockTripRefsFor(t, api, benchTripManyStops))
-	require.Len(t, trips, 1)
-	full := trips[0]
-	require.Greater(t, len(full.stopTimes), 3)
-	require.Greater(t, len(full.shapePoints), 3)
-	skip := full
-	skip.stopTimes = slices.Delete(slices.Clone(full.stopTimes), 1, 2)
-	short := full
-	short.shapePoints = full.shapePoints[:2]
-	short.cumDistances = full.cumDistances[:2]
-	short.totalDist = short.cumDistances[1]
-	permuted := full
-	permuted.stopTimes = slices.Clone(full.stopTimes)
-	last := len(permuted.stopTimes) - 1
-	permuted.stopTimes[0], permuted.stopTimes[last] = permuted.stopTimes[last], permuted.stopTimes[0]
-	original, _ := api.emitBlockStops(ctx, []blockTripData{full})
-	reordered, _ := api.emitBlockStops(ctx, []blockTripData{permuted})
-	require.False(t, slices.EqualFunc(original, reordered, func(a, b blockStopMetric) bool {
-		return a.DistanceAlongTrip == b.DistanceAlongTrip
-	}), "the permutation must change at least one uncached projection")
-	patterns := []blockTripData{full, skip, short, permuted, full}
-	batch, _ := api.emitBlockStops(ctx, patterns)
-	index := 0
-	for _, trip := range patterns {
-		single, _ := api.emitBlockStops(ctx, []blockTripData{trip})
-		for _, stop := range single {
-			require.Equal(t, stop.DistanceAlongTrip, batch[index].DistanceAlongTrip)
-			index++
-		}
-	}
-	require.Len(t, batch, index)
 }
 
 func TestProjectionCanMoveEarlierStopsBack(t *testing.T) {

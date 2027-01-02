@@ -151,7 +151,7 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 	if params.TripID == "" {
 		fieldErrors["tripId"] = []string{"missingRequiredField"}
 	} else {
-		tripAgencyID, tripID, err = utils.ExtractAgencyIDAndCodeID(params.TripID)
+		tripAgencyID, tripID, err = parseAgencyCodeID(params.TripID)
 		if err != nil {
 			fieldErrors["tripId"] = []string{err.Error()}
 		}
@@ -476,12 +476,13 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 		utils.FormCombinedID(route.AgencyID, trip.RouteID),
 		utils.FormCombinedID(route.AgencyID, trip.ServiceID),
 		nulls.StringOrEmpty(trip.TripHeadsign),
-		"", // trip short name
+		nulls.StringOrEmpty(trip.TripShortName),
 		nulls.DirectionIDString(trip.DirectionID),
 		utils.FormBlockID(route.AgencyID, nulls.StringOrEmpty(trip.BlockID), trip.ID),
 		utils.FormCombinedID(route.AgencyID, nulls.StringOrEmpty(trip.ShapeID)),
 	)
 	tripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(trip.WheelchairAccessible)
+	tripRef.BikesAllowed = utils.MapTripBikesAllowed(trip.BikesAllowed)
 	references.Trips = append(references.Trips, *tripRef)
 
 	// Include active trip if it's different from the parameter trip and trip status is not null
@@ -499,126 +500,40 @@ func (api *RestAPI) arrivalAndDepartureForStopHandler(w http.ResponseWriter, r *
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.RouteID),
 						utils.FormCombinedID(activeRoute.AgencyID, activeTrip.ServiceID),
 						nulls.StringOrEmpty(activeTrip.TripHeadsign),
-						"", // trip short name
+						nulls.StringOrEmpty(activeTrip.TripShortName),
 						nulls.DirectionIDString(activeTrip.DirectionID),
 						utils.FormBlockID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.BlockID), activeTrip.ID),
 						utils.FormCombinedID(activeRoute.AgencyID, nulls.StringOrEmpty(activeTrip.ShapeID)),
 					)
 					activeTripRef.WheelchairAccessible = utils.MapTripWheelchairAccessible(activeTrip.WheelchairAccessible)
+					activeTripRef.BikesAllowed = utils.MapTripBikesAllowed(activeTrip.BikesAllowed)
 					references.Trips = append(references.Trips, *activeTripRef)
 				}
 			}
 		}
 	}
 
-	// Build stops references
-	stopIDSet := make(map[string]bool)
-	routeIDSet := make(map[string]*gtfsdb.Route)
-
-	stopIDSet[stop.ID] = true
-
-	// Include the next and closest stops if trip status is not null to stops reference
+	// Keep the requested stop under its own agency and status stops under
+	// their emitted IDs, even when both refer to the same physical stop.
+	acc := newArrivalsAccumulator()
+	acc.stopIDs[stop.ID] = true
 	if tripStatus != nil {
-		if tripStatus.NextStop != "" {
-			_, nextStopID, err := utils.ExtractAgencyIDAndCodeID(tripStatus.NextStop)
-			if err != nil {
-				api.serverErrorResponse(w, r, err)
-				return
+		for _, statusStop := range []string{tripStatus.NextStop, tripStatus.ClosestStop} {
+			recordStatusStop(acc, statusStop, route.AgencyID)
+			if _, ok := acc.statusStops[statusStop]; !ok && statusStop != "" {
+				reqLogger.Debug("status stop agency does not match route agency", "statusStop", statusStop, "routeAgency", route.AgencyID)
 			}
-
-			stopIDSet[nextStopID] = true
-		}
-		if tripStatus.ClosestStop != "" {
-			_, closestStopID, err := utils.ExtractAgencyIDAndCodeID(tripStatus.ClosestStop)
-			if err != nil {
-				api.serverErrorResponse(w, r, err)
-				return
-			}
-			stopIDSet[closestStopID] = true
 		}
 	}
-	// batch fetch
-	stopIDsSlice := make([]string, 0, len(stopIDSet))
-	for sid := range stopIDSet {
-		stopIDsSlice = append(stopIDsSlice, sid)
-	}
-
-	batchedStops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDsSlice)
-	if err != nil {
-		reqLogger.Warn("failed to batch fetch stops for references", "error", err)
-		batchedStops = nil
-	}
-
-	stopDataMap := make(map[string]gtfsdb.Stop)
-	for _, s := range batchedStops {
-		stopDataMap[s.ID] = s
-	}
-
-	batchedRoutesForStops, err := api.GtfsManager.GtfsDB.Queries.GetRoutesForStops(ctx, stopIDsSlice)
-	if err != nil {
-		reqLogger.Warn("failed to batch fetch routes for stops", "error", err)
-		batchedRoutesForStops = nil
-	}
-	utils.SortRoutesForStopsRowsByName(batchedRoutesForStops)
-
-	routesByStopID := make(map[string][]gtfsdb.GetRoutesForStopsRow)
-	for _, routeRow := range batchedRoutesForStops {
-		agencyIDSet[routeRow.AgencyID] = struct{}{}
-		routesByStopID[routeRow.StopID] = append(routesByStopID[routeRow.StopID], routeRow)
-	}
-
-	for _, sid := range stopIDsSlice {
-		stopData, exists := stopDataMap[sid]
-		if !exists {
-			continue
-		}
-
-		routesForThisStop := routesByStopID[sid]
-		combinedRouteIDs := make([]string, len(routesForThisStop))
-		for i, route := range routesForThisStop {
-			combinedRouteIDs[i] = utils.FormCombinedID(route.AgencyID, route.ID)
-			if _, exists := routeIDSet[route.ID]; exists {
-				continue
-			}
-			routeCopy := routeFromStopRow(route)
-			routeIDSet[route.ID] = &routeCopy
-		}
-
-		stopRef := models.Stop{
-			ID:                 utils.FormCombinedID(stopAgencyID, stopData.ID),
-			Name:               nulls.StringOrEmpty(stopData.Name),
-			Lat:                stopData.Lat,
-			Lon:                stopData.Lon,
-			Code:               nulls.StringOrNonEmpty(stopData.Code, stopData.ID),
-			Parent:             parentStationID(stopAgencyID, stopData),
-			Direction:          api.DirectionCalculator.CalculateStopDirection(ctx, stopData.ID, stopData.Direction),
-			LocationType:       int(stopData.LocationType.Int64),
-			WheelchairBoarding: utils.MapWheelchairBoarding(nulls.WheelchairBoardingOrUnknown(stopData.WheelchairBoarding)),
-			RouteIDs:           combinedRouteIDs,
-			StaticRouteIDs:     combinedRouteIDs,
-			TTSStopName:        nulls.StringOrEmpty(stopData.TtsStopName),
-		}
-		references.Stops = append(references.Stops, stopRef)
-	}
-
-	addedParents, parentRoutes, err := api.missingParentStops(ctx, references.Stops)
-	if err != nil {
-		reqLogger.Warn("failed to resolve parent stops", "error", err)
-	} else {
-		references.Stops = append(references.Stops, addedParents...)
-		for _, route := range parentRoutes {
-			agencyIDSet[route.AgencyID] = struct{}{}
-			if _, exists := routeIDSet[route.ID]; exists {
-				continue
-			}
-			routeCopy := routeFromStopRow(route)
-			routeIDSet[route.ID] = &routeCopy
-		}
+	if err := api.appendStopReferences(ctx, references, arrivalsReferencesInput{fallbackAgencyID: stopAgencyID}, acc); err != nil {
+		api.dbErrorResponse(w, r, err)
+		return
 	}
 
 	// Build routes references
-	routeRefs := make(map[string]models.Route, len(routeIDSet))
-	for _, route := range routeIDSet {
+	routeRefs := make(map[string]models.Route, len(acc.routes))
+	for _, route := range acc.routes {
+		agencyIDSet[route.AgencyID] = struct{}{}
 		combinedID := utils.FormCombinedID(route.AgencyID, route.ID)
 		routeRefs[combinedID] = models.NewRoute(
 			combinedID,
@@ -898,7 +813,7 @@ func (api *RestAPI) getPredictedTimes(
 	if realTimeTrip == nil || (len(realTimeTrip.StopTimeUpdates) == 0) && realTimeTrip.Delay == nil {
 		return time.Time{}, time.Time{}, false, false
 	}
-	if !tripUpdateOnServiceDate(*realTimeTrip, clock.serviceDate) {
+	if !api.realtimeOnServiceDate(ctx, *realTimeTrip, realTimeTrip.Timestamp, clock.serviceDate) {
 		return time.Time{}, time.Time{}, false, false
 	}
 	if api.vehicleRecordExpired(api.predictionRecordUpdates(ctx, *realTimeTrip, tripID, clock.serviceDate)) {

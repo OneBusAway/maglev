@@ -156,7 +156,7 @@ func TestPreferredPositionVehicle_BlockAssignment(t *testing.T) {
 	})
 	require.NoError(t, err)
 	position := func(id, tripID string) gtfs.Vehicle {
-		return gtfs.Vehicle{ID: &gtfs.VehicleID{ID: id}, Trip: &gtfs.Trip{ID: gtfs.TripID{ID: tripID}}}
+		return gtfs.Vehicle{ID: &gtfs.VehicleID{ID: id}, Trip: &gtfs.Trip{ID: runTripID(tripID, serviceDate)}}
 	}
 	first, next := position("first", firstID), position("next", nextID)
 	updateOnly := position("update-only", nextID)

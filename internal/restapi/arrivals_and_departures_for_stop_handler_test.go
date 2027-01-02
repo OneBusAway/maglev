@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1193,6 +1194,8 @@ func TestArrivalsAndDeparturesReturnsResultsNearMidnight(t *testing.T) {
 // setupDelayPropTestData inserts a minimal set of DB records for testing the delay
 // propagation logic. The MockClock must be at 2010-01-01 08:02:00 UTC so that
 // the default 5-min-before / 35-min-after window covers the 08:00:00 arrival.
+var delayPropTripSeq atomic.Int64
+
 // stopSeq is the stop_sequence value written to the DB for the stop being queried.
 func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode, combinedStopID, tripID string, scheduledArrivalMs int64) {
 	t.Helper()
@@ -1202,7 +1205,7 @@ func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode
 	agencyID := "dp-agency"
 	stopCode = "dp-stop"
 	routeID := "dp-route"
-	tripID = "dp-trip-" + t.Name()
+	tripID = fmt.Sprintf("dp-trip-%d", delayPropTripSeq.Add(1))
 	serviceID := "dp-svc"
 
 	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
@@ -2125,8 +2128,7 @@ func TestStopTimeInArrivalWindow_KeepsAnEarlyPredictedTime(t *testing.T) {
 	saturated, _, saturatedOK, _ := api.getPredictedTimes(ctx, tripID, target, 3, scheduledTimes{arrival: scheduledArrival, departure: scheduledDeparture}, predictionClock{
 		queryTime: when, dwellOnly: true,
 	})
-	require.True(t, saturatedOK)
-	assert.False(t, saturated.Equal(dwellArrival))
+	assert.False(t, saturatedOK && saturated.Equal(dwellArrival), "a zero service date must not give the dwell-only arrival")
 
 	ast := activeStopTime{
 		GetStopTimesForStopInWindowRow: gtfsdb.GetStopTimesForStopInWindowRow{
@@ -3172,6 +3174,7 @@ func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
 
 		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
 			OccupancyStatus: occ,
+			Timestamp:       &arrivalsTestClock,
 		})
 
 		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)
@@ -3264,4 +3267,50 @@ func TestArrivalsAndDeparturesForStopHandler_MultiDayWindow(t *testing.T) {
 		}
 	}
 	assert.Positive(t, beyondDay, "multi-day window should return arrivals beyond 1440 minutes out")
+}
+
+func TestArrivalsAndDeparturesForStopHandler_SortsRouteReferences(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	queryTime := serviceDate.Add(8 * time.Hour)
+	files := map[string]string{
+		"agency.txt":   "agency_id,agency_name,agency_url,agency_timezone\nA,Agency,http://example.com,UTC\n",
+		"stops.txt":    "stop_id,stop_name,stop_lat,stop_lon\nS1,Stop 1,40.0,-122.0\nS2,Stop 2,40.01,-122.01\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nSVC,1,1,1,1,1,1,1,20240101,20261231\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r1,A,10,Route Ten,3\n" +
+			"r2,A,2,Route Two,3\n" +
+			"r3,A,100,Route Hundred,3\n" +
+			"r4,A,B,Route B,3\n" +
+			"r5,A,A,Route A,3\n" +
+			"r6,A,,Express,3\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r1,SVC,t1\nr2,SVC,t2\nr3,SVC,t3\nr4,SVC,t4\nr5,SVC,t5\nr6,SVC,t6\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:05:00,08:05:00,S1,1\nt1,08:10:00,08:10:00,S2,2\n" +
+			"t2,08:05:00,08:05:00,S1,1\nt2,08:10:00,08:10:00,S2,2\n" +
+			"t3,08:05:00,08:05:00,S1,1\nt3,08:10:00,08:10:00,S2,2\n" +
+			"t4,08:05:00,08:05:00,S1,1\nt4,08:10:00,08:10:00,S2,2\n" +
+			"t5,08:05:00,08:05:00,S1,1\nt5,08:10:00,08:10:00,S2,2\n" +
+			"t6,08:05:00,08:05:00,S1,1\nt6,08:10:00,08:10:00,S2,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "sorted-route-refs.zip", files)
+	defer api.Shutdown()
+
+	endpoint := arrivalsAndDeparturesURL(utils.FormCombinedID("A", "S1"), url.Values{
+		"time": {fmt.Sprint(queryTime.UnixMilli())},
+	})
+
+	// Repeat the request so unsorted map iteration fails reliably (6! = 720 orders).
+	wantIDs := []string{"A_r2", "A_r1", "A_r3", "A_r5", "A_r4", "A_r6"}
+	for i := range 20 {
+		resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, model.Data.References.Routes, len(wantIDs))
+
+		gotIDs := make([]string, len(model.Data.References.Routes))
+		for j, route := range model.Data.References.Routes {
+			gotIDs[j] = route.ID
+		}
+		require.Equal(t, wantIDs, gotIDs, "attempt %d returned unsorted references.routes", i+1)
+	}
 }
