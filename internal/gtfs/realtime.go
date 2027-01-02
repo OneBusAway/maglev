@@ -320,6 +320,96 @@ func (manager *Manager) isRetainedVehicle(feedID string, vehicle gtfs.Vehicle) b
 	return retained
 }
 
+// keptTripUpdateWindow is how long after its timestamp a trip update is kept
+// once it left its feed. Java's BlockLocationServiceImpl uses a record for the
+// same time (_predictionCacheMaxOffset).
+const keptTripUpdateWindow = 5 * time.Minute
+
+// keptTripUpdate is a trip update that left its feed.
+type keptTripUpdate struct {
+	trip gtfs.Trip
+	// seenAt is when the update first arrived with its timestamp.
+	seenAt time.Time
+}
+
+// keepDroppedTripUpdates keeps the trip updates that current no longer has for
+// the vehicle on the trip, unless the update names another vehicle. It must run
+// before current is stored. Caller must hold realTimeMutex.
+func (manager *Manager) keepDroppedTripUpdates(feedID string, current []gtfs.Trip) {
+	stillInFeed := make(map[string]struct{}, len(current))
+	for _, trip := range current {
+		stillInFeed[trip.ID.ID] = struct{}{}
+	}
+	dropped := make(map[string]gtfs.Trip)
+	for _, trip := range manager.feedTrips[feedID] {
+		if _, ok := stillInFeed[trip.ID.ID]; !ok && trip.ID.ID != "" {
+			dropped[trip.ID.ID] = trip
+		}
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	for _, vehicle := range manager.feedVehicles[feedID] {
+		if vehicle.ID == nil || vehicle.Trip == nil {
+			continue
+		}
+		key := newVehicleKey(vehicle.ID)
+		trip, ok := dropped[vehicle.Trip.ID.ID]
+		if !ok || (trip.Vehicle != nil && trip.Vehicle.ID != nil && newVehicleKey(trip.Vehicle.ID) != key) {
+			continue
+		}
+		if manager.feedKeptTripUpdates == nil {
+			manager.feedKeptTripUpdates = make(map[string]map[vehicleKey]keptTripUpdate)
+		}
+		if manager.feedKeptTripUpdates[feedID] == nil {
+			manager.feedKeptTripUpdates[feedID] = make(map[vehicleKey]keptTripUpdate)
+		}
+		manager.feedKeptTripUpdates[feedID][key] = keptTripUpdate{
+			trip:   trip,
+			seenAt: manager.feedTripUpdateSeen[feedID][trip.ID.ID].at,
+		}
+	}
+}
+
+// keptTripUpdates returns the kept updates of retained vehicles. It forgets
+// one that is too old, whose trip has an update in current, or whose vehicle
+// lost the trip to another one.
+func (manager *Manager) keptTripUpdates(feedIDs []string, current []gtfs.Trip, now time.Time) []keptTripUpdate {
+	hasUpdate := make(map[string]struct{}, len(current))
+	for _, trip := range current {
+		hasUpdate[trip.ID.ID] = struct{}{}
+	}
+	var updates []keptTripUpdate
+	for _, feedID := range feedIDs {
+		kept := manager.feedKeptTripUpdates[feedID]
+		if len(kept) == 0 {
+			continue
+		}
+		for _, vehicle := range manager.feedVehicles[feedID] {
+			if !manager.isRetainedVehicle(feedID, vehicle) {
+				continue
+			}
+			key := newVehicleKey(vehicle.ID)
+			update, ok := kept[key]
+			if !ok {
+				continue
+			}
+			tripID := update.trip.ID.ID
+			_, replaced := hasUpdate[tripID]
+			lostTrip := vehicle.Trip == nil || vehicle.Trip.ID.ID != tripID
+			updatedAt := update.trip.Timestamp
+			expired := updatedAt == nil || now.Sub(*updatedAt) > keptTripUpdateWindow
+			if replaced || lostTrip || expired {
+				delete(kept, key)
+				continue
+			}
+			hasUpdate[tripID] = struct{}{}
+			updates = append(updates, update)
+		}
+	}
+	return updates
+}
+
 // vehicleKey identifies a vehicle across feed updates. Exactly one field is
 // set, recording which descriptor field the identity came from, so a real ID
 // never equals a label or license plate with the same text.
@@ -779,6 +869,7 @@ func (manager *Manager) updateFeedRealtime(ctx context.Context, feedCfg RTFeedCo
 				key := newVehicleKey(v.ID)
 				lastSeenMap[key] = now
 				currentVehicleIDs[key] = struct{}{}
+				delete(manager.feedKeptTripUpdates[feedID], key)
 			}
 
 			// Delete stale vehicles
@@ -1254,6 +1345,7 @@ func (manager *Manager) applyTripFeedUpdate(logger *slog.Logger, feedID string, 
 		}
 	}
 	if decision.apply {
+		manager.keepDroppedTripUpdates(feedID, trips.kept)
 		manager.storeFeedTrips(feedID, trips, tripData.CreatedAt)
 		manager.recordTripUpdatesSeenLocked(feedID, trips.kept, tripFeedTime)
 	}
@@ -1723,6 +1815,10 @@ func (manager *Manager) rebuildMergedRealtimeLocked() {
 	// Writes the released copies back to feedVehicles, so a trip stays released
 	// after the vehicle that took it drops out.
 	manager.releaseTripsTakenAcrossFeeds(vehicleFeedIDs)
+	keptUpdates := manager.keptTripUpdates(vehicleFeedIDs, allTrips, builtAt)
+	for _, update := range keptUpdates {
+		allTrips = append(allTrips, update.trip)
+	}
 
 	alertFeedIDs := make([]string, 0, len(manager.feedAlerts))
 	for id := range manager.feedAlerts {
@@ -1742,6 +1838,9 @@ func (manager *Manager) rebuildMergedRealtimeLocked() {
 		for tripID, seen := range manager.feedTripUpdateSeen[id] {
 			tripUpdateSeenAt[tripID] = seen.at
 		}
+	}
+	for _, update := range keptUpdates {
+		tripUpdateSeenAt[update.trip.ID.ID] = update.seenAt
 	}
 
 	vehicleIndex := manager.buildVehicleIndices(vehicleFeedIDs, totalVehicles, tripLookup, allTrips)
