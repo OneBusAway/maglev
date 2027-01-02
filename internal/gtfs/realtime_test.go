@@ -1043,6 +1043,183 @@ func TestVehicleMerge_StaleIgnored(t *testing.T) {
 	assert.Contains(t, logOutput, "skipping_stale_vehicle_entity")
 }
 
+// TestVehicleMerge_StaleRejected_RetainedNotLive verifies that repeated older
+// vehicle entities under advancing feed headers do not refresh last-seen, keep
+// the previous payload as retained (not live), and leave earlier snapshots intact.
+func TestVehicleMerge_StaleRejected_RetainedNotLive(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	t0 := now.Add(-time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t0, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.1, &t0),
+	}))
+
+	lastSeenT0 := manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}]
+	require.False(t, lastSeenT0.IsZero())
+	previousAll := manager.GetRealTimeVehicles()
+	previousLive := manager.GetLiveRealTimeVehicles()
+
+	for i, headerOffset := range []time.Duration{10 * time.Second, 20 * time.Second} {
+		staleTS := t0.Add(-time.Duration(i+1) * time.Minute)
+		manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t0.Add(headerOffset), []*gtfsrt.VehiclePosition{
+			positionOnTrip("V1", "trip-x", 47.0-float32(i)*0.1, &staleTS),
+		}))
+
+		assert.Equal(t, lastSeenT0, manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}],
+			"stale-rejected entity must not refresh last-seen")
+		assert.Empty(t, manager.GetLiveRealTimeVehicles(),
+			"stale-rejected vehicle must be retained, not live")
+
+		all := manager.GetRealTimeVehicles()
+		require.Len(t, all, 1, "retained vehicle must not be duplicated")
+		assert.Equal(t, "V1", all[0].ID.ID)
+		assert.InDelta(t, 47.1, *all[0].Position.Latitude, 0.001)
+		require.NotNil(t, all[0].Timestamp)
+		assert.Equal(t, t0.Unix(), all[0].Timestamp.Unix())
+	}
+
+	require.Len(t, previousAll, 1)
+	assert.InDelta(t, 47.1, *previousAll[0].Position.Latitude, 0.001)
+	require.Len(t, previousLive, 1)
+	assert.Equal(t, "V1", previousLive[0].ID.ID)
+}
+
+// TestVehicleMerge_StaleRejected_ExpiresAtOriginalDeadline verifies that
+// repeated older entities do not prevent a vehicle from expiring after its
+// original retention deadline.
+func TestVehicleMerge_StaleRejected_ExpiresAtOriginalDeadline(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	t0 := now.Add(-2 * time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t0, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.1, &t0),
+		positionOnTrip("V2", "trip-y", 47.2, &t0),
+	}))
+
+	t1 := t0.Add(time.Minute)
+	staleTS1 := t0.Add(-time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t1, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.0, &staleTS1),
+		positionOnTrip("V2", "trip-y", 47.3, &t1),
+	}))
+	require.Len(t, manager.GetRealTimeVehicles(), 2)
+
+	// Simulate V1's original last-seen time passing staleVehicleTimeout.
+	manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}] = time.Now().Add(-staleVehicleTimeout - time.Minute)
+
+	t2 := t1.Add(time.Minute)
+	staleTS2 := t0.Add(-2 * time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t2, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 46.9, &staleTS2),
+		positionOnTrip("V2", "trip-y", 47.4, &t2),
+	}))
+
+	all := manager.GetRealTimeVehicles()
+	require.Len(t, all, 1, "expired stale-rejected vehicle must be removed")
+	assert.Equal(t, "V2", all[0].ID.ID)
+	_, stillTracked := manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}]
+	assert.False(t, stillTracked, "expired vehicle should be deleted from last-seen map")
+}
+
+// TestVehicleMerge_StaleRejected_AcceptedVehicleWinsTrip verifies that when an
+// older entity for V1 is rejected and an accepted live vehicle V2 takes trip-x,
+// V2 owns the trip without duplication and earlier snapshots remain unchanged.
+func TestVehicleMerge_StaleRejected_AcceptedVehicleWinsTrip(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	t0 := now.Add(-2 * time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t0, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.1, &t0),
+	}))
+
+	previousAll := manager.GetRealTimeVehicles()
+	previousLive := manager.GetLiveRealTimeVehicles()
+
+	for i, headerOffset := range []time.Duration{time.Minute, 2 * time.Minute} {
+		tCurr := t0.Add(headerOffset)
+		staleTS := t0.Add(-time.Duration(i+1) * time.Minute)
+		manager.updateFeedRealtime(ctx, serveVehicleFeed(t, tCurr, []*gtfsrt.VehiclePosition{
+			positionOnTrip("V1", "trip-x", 47.0-float32(i)*0.1, &staleTS),
+			positionOnTrip("V2", "trip-x", 47.4+float32(i)*0.1, &tCurr),
+		}))
+
+		owner := mustGetVehicleForTrip(t, manager, ctx, "trip-x")
+		require.NotNil(t, owner)
+		assert.Equal(t, "V2", owner.ID.ID)
+
+		routeVehicles := manager.mergedRealtime().vehiclesByRoute["route-x"]
+		require.Len(t, routeVehicles, 1, "only the accepted live vehicle should be listed on the route")
+		assert.Equal(t, "V2", routeVehicles[0].ID.ID)
+
+		live := manager.GetLiveRealTimeVehicles()
+		require.Len(t, live, 1)
+		assert.Equal(t, "V2", live[0].ID.ID)
+
+		all := manager.GetRealTimeVehicles()
+		require.Len(t, all, 2, "V1 should be retained once without duplication")
+		for _, v := range all {
+			if v.ID.ID == "V1" {
+				assert.Nil(t, v.Trip, "retained V1 must release trip-x to accepted V2")
+			}
+		}
+	}
+
+	require.Len(t, previousAll, 1)
+	require.NotNil(t, previousAll[0].Trip)
+	assert.Equal(t, "trip-x", previousAll[0].Trip.ID.ID)
+	require.Len(t, previousLive, 1)
+	require.NotNil(t, previousLive[0].Trip)
+	assert.Equal(t, "trip-x", previousLive[0].Trip.ID.ID)
+}
+
+// TestVehicleMerge_StaleRejected_FreshUpdateReactivates verifies that a fresh
+// accepted update for a vehicle previously retained due to stale rejection
+// refreshes last-seen and makes the vehicle live again.
+func TestVehicleMerge_StaleRejected_FreshUpdateReactivates(t *testing.T) {
+	manager := newTestManager()
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	t0 := now.Add(-2 * time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t0, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.1, &t0),
+	}))
+	lastSeenT0 := manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}]
+
+	t1 := t0.Add(time.Minute)
+	staleTS := t0.Add(-time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t1, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.0, &staleTS),
+	}))
+	require.Empty(t, manager.GetLiveRealTimeVehicles(), "V1 should be retained, not live")
+
+	backdated := lastSeenT0.Add(-time.Minute)
+	manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}] = backdated
+
+	t2 := t1.Add(time.Minute)
+	manager.updateFeedRealtime(ctx, serveVehicleFeed(t, t2, []*gtfsrt.VehiclePosition{
+		positionOnTrip("V1", "trip-x", 47.6, &t2),
+	}))
+
+	live := manager.GetLiveRealTimeVehicles()
+	require.Len(t, live, 1)
+	assert.Equal(t, "V1", live[0].ID.ID)
+	assert.InDelta(t, 47.6, *live[0].Position.Latitude, 0.001)
+	require.NotNil(t, live[0].Timestamp)
+	assert.Equal(t, t2.Unix(), live[0].Timestamp.Unix())
+
+	require.Len(t, manager.GetRealTimeVehicles(), 1)
+	lastSeenT2 := manager.feedVehicleLastSeen["test-feed"][vehicleKey{id: "V1"}]
+	assert.True(t, lastSeenT2.After(backdated),
+		"fresh accepted update must refresh last-seen")
+}
+
 // TestVehicleMerge_MixedFreshAndStale sends a feed that contains both a newer
 // and an older vehicle update relative to the manager's existing state. The
 // fresh entity should update while the stale one should be preserved.
