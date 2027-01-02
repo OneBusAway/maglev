@@ -241,3 +241,19 @@ type Trip struct {
 	MinArrivalTime       sql.NullInt64
 	MaxDepartureTime     sql.NullInt64
 }
+
+type TripGeometry struct {
+	TripID         string
+	TotalDistanceM float64
+	HasShape       int64
+	ShapeStartLat  sql.NullFloat64
+	ShapeStartLon  sql.NullFloat64
+	ShapeEndLat    sql.NullFloat64
+	ShapeEndLon    sql.NullFloat64
+}
+
+type TripStopDistance struct {
+	TripID             string
+	StopSequence       int64
+	DistanceAlongTripM float64
+}
