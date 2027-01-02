@@ -1768,7 +1768,7 @@ func TestTripsForLocationHandler_LiveVehicleInBoundsWithStopsOutside(t *testing.
 		entry := model.Data.List[0]
 		assert.Equal(t, wantTripID, entry.TripId)
 		require.NotNil(t, entry.Status)
-		assert.True(t, entry.Status.Predicted)
+		assert.False(t, entry.Status.Predicted, "a position without a trip update does not predict (#1915)")
 		assert.InDelta(t, 37.8000, entry.Status.Position.Lat, 1e-5)
 		assert.InDelta(t, -122.4000, entry.Status.Position.Lon, 1e-5)
 		assert.NotEmpty(t, model.Data.References.Trips)
@@ -1898,13 +1898,14 @@ func TestTripsForLocationHandler_IgnoresStaleVehiclePositions(t *testing.T) {
 		wantPredicted bool
 	}{
 		{
+			// A position without a trip update does not predict (#1915).
 			name:          "fresh fix inside box",
 			serverTime:    at(10, 10),
 			vehicleTime:   at(10, 10),
 			vehicleLat:    insideLat,
 			vehicleLon:    insideLon,
 			wantTrips:     1,
-			wantPredicted: true,
+			wantPredicted: false,
 		},
 		{
 			name:        "time parameter after trip ended",

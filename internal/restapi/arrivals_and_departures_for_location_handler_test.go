@@ -1082,6 +1082,7 @@ func TestArrivalsAndDeparturesForLocation_VehiclePositionAloneIsNotPredicted(t *
 	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
 	require.NotNil(t, a.TripStatus)
 	assert.False(t, a.Predicted, "a vehicle position alone does not predict the arrival")
+	assert.False(t, a.TripStatus.Predicted, "nor its trip status (#1915)")
 	assert.True(t, a.PredictedArrivalTime.IsZero())
 	assert.True(t, a.PredictedDepartureTime.IsZero())
 }
