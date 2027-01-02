@@ -431,6 +431,21 @@ CREATE TABLE
 
 -- migrate
 CREATE TABLE
+    IF NOT EXISTS feed_info (
+        feed_id TEXT NOT NULL PRIMARY KEY, -- Configured static feed ID, so rows stay distinct once several feeds are imported
+        publisher_name TEXT NOT NULL,
+        publisher_url TEXT NOT NULL,
+        lang TEXT NOT NULL,
+        default_lang TEXT,
+        start_date TEXT, -- YYYYMMDD
+        end_date TEXT, -- YYYYMMDD
+        version TEXT,
+        contact_email TEXT,
+        contact_url TEXT
+    ) STRICT;
+
+-- migrate
+CREATE TABLE
     IF NOT EXISTS block_trip_index (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         index_key TEXT NOT NULL UNIQUE, -- Hash or canonical key: service_ids + stop_sequence
@@ -638,4 +653,34 @@ CREATE TABLE
         record_id TEXT,
         record_sub_id TEXT,
         field_value TEXT
+    ) STRICT;
+
+-- migrate
+-- Derived per-trip static geometry metadata, computed at import.
+-- has_shape = 1 when derived from a shape with >= 2 points; 0 when derived via shapeless haversine fallback.
+-- shape_start/end coordinates are populated when the trip's shape has >= 1 point, enabling
+-- inter-trip shape-gap distance calculations without loading full shape polylines.
+CREATE TABLE
+    IF NOT EXISTS trip_geometry (
+        trip_id TEXT PRIMARY KEY,
+        total_distance_m REAL NOT NULL CHECK (total_distance_m >= 0),
+        has_shape INTEGER NOT NULL CHECK (has_shape IN (0, 1)),
+        shape_start_lat REAL,
+        shape_start_lon REAL,
+        shape_end_lat REAL,
+        shape_end_lon REAL,
+        FOREIGN KEY (trip_id) REFERENCES trips (id)
+    ) STRICT;
+
+-- migrate
+-- Derived ordered per-stop-visit distances along each trip in metres, computed at import.
+-- Keyed by (trip_id, stop_sequence) to preserve repeated-stop and loop-route visits.
+-- Kept separate from publisher-supplied stop_times.shape_dist_traveled.
+CREATE TABLE
+    IF NOT EXISTS trip_stop_distances (
+        trip_id TEXT NOT NULL,
+        stop_sequence INTEGER NOT NULL CHECK (stop_sequence >= 0),
+        distance_along_trip_m REAL NOT NULL CHECK (distance_along_trip_m >= 0),
+        PRIMARY KEY (trip_id, stop_sequence),
+        FOREIGN KEY (trip_id) REFERENCES trips (id)
     ) STRICT;

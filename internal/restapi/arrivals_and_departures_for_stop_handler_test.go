@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
 	"maglev.onebusaway.org/internal/restapi/testdata"
+	"maglev.onebusaway.org/internal/servicedate"
 	"maglev.onebusaway.org/internal/utils"
 )
 
@@ -719,10 +721,12 @@ func TestArrivalsAndDeparturesWithFrequency(t *testing.T) {
 	// The fixture serves stop A with freq-trip (06:00) and freq-exact-trip
 	// (06:00) from their 06:00-09:00 windows, and freq-normal-trip at 08:00.
 	// Querying at 06:02 (default frequency window 06:00-06:32) surfaces only the two
-	// frequency-based arrivals; querying at 08:05 surfaces only the normal one.
+	// frequency-based arrivals; querying at 08:05 with a zero frequency window
+	// isolates the normal scheduled arrival.
 	windowRequests := []struct {
 		name        string
 		timeMs      int64
+		extraParams url.Values
 		wantTripIDs []string
 		wantFreq    bool
 	}{
@@ -733,8 +737,12 @@ func TestArrivalsAndDeparturesWithFrequency(t *testing.T) {
 			wantFreq:    true,
 		},
 		{
-			name:        "non-frequency arrival keeps frequency null",
-			timeMs:      time.Date(2025, 6, 12, 8, 5, 0, 0, time.UTC).UnixMilli(),
+			name:   "non-frequency arrival keeps frequency null",
+			timeMs: time.Date(2025, 6, 12, 8, 5, 0, 0, time.UTC).UnixMilli(),
+			extraParams: url.Values{
+				"frequencyMinutesBefore": {"0"},
+				"frequencyMinutesAfter":  {"0"},
+			},
 			wantTripIDs: []string{freqNormalTripD},
 			wantFreq:    false,
 		},
@@ -742,9 +750,13 @@ func TestArrivalsAndDeparturesWithFrequency(t *testing.T) {
 
 	for _, tc := range windowRequests {
 		t.Run(tc.name, func(t *testing.T) {
-			endpoint := arrivalsAndDeparturesURL(combinedStopID, url.Values{
+			params := url.Values{
 				"time": {fmt.Sprintf("%d", tc.timeMs)},
-			})
+			}
+			for k, v := range tc.extraParams {
+				params[k] = v
+			}
+			endpoint := arrivalsAndDeparturesURL(combinedStopID, params)
 			resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
 
 			require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -1182,6 +1194,8 @@ func TestArrivalsAndDeparturesReturnsResultsNearMidnight(t *testing.T) {
 // setupDelayPropTestData inserts a minimal set of DB records for testing the delay
 // propagation logic. The MockClock must be at 2010-01-01 08:02:00 UTC so that
 // the default 5-min-before / 35-min-after window covers the 08:00:00 arrival.
+var delayPropTripSeq atomic.Int64
+
 // stopSeq is the stop_sequence value written to the DB for the stop being queried.
 func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode, combinedStopID, tripID string, scheduledArrivalMs int64) {
 	t.Helper()
@@ -1191,7 +1205,7 @@ func setupDelayPropTestData(t *testing.T, api *RestAPI, stopSeq int64) (stopCode
 	agencyID := "dp-agency"
 	stopCode = "dp-stop"
 	routeID := "dp-route"
-	tripID = "dp-trip-" + t.Name()
+	tripID = fmt.Sprintf("dp-trip-%d", delayPropTripSeq.Add(1))
 	serviceID := "dp-svc"
 
 	_, err := q.CreateAgency(ctx, gtfsdb.CreateAgencyParams{
@@ -1354,7 +1368,7 @@ func TestPluralArrivals_PriorStopPropagation(t *testing.T) {
 	assert.Equal(t, scheduledArrivalMs+90000, arrival.PredictedArrivalTime.UnixMilli(),
 		"predicted arrival should be scheduled + propagated 90s delay")
 	assert.Equal(t, scheduledDepartureMs+90000, arrival.PredictedDepartureTime.UnixMilli(),
-		"predicted departure should be scheduled + propagated 90s delay")
+		"a single prior update keeps the full delay on the departure")
 }
 
 // TestPluralArrivals_TripLevelDelayFallback verifies that when a TripUpdate has a
@@ -1389,7 +1403,7 @@ func TestPluralArrivals_TripLevelDelayFallback(t *testing.T) {
 		assert.Equal(t, scheduledArrivalMs+120000, a.PredictedArrivalTime.UnixMilli(),
 			"predicted arrival should be scheduled + trip-level 120s delay")
 		assert.Equal(t, scheduledDepartureMs+120000, a.PredictedDepartureTime.UnixMilli(),
-			"predicted departure should be scheduled + trip-level 120s delay")
+			"a trip delay next to a stop update keeps the full delay on the departure")
 		break
 	}
 	assert.True(t, found, "expected to find arrival for trip %s", expectedTripID)
@@ -1425,7 +1439,8 @@ func TestPluralArrivals_TripLevelDelayWithoutVehicle(t *testing.T) {
 		found = true
 		assert.True(t, a.Predicted, "trip-level delay without vehicle should still be predicted")
 		assert.Equal(t, scheduledArrivalMs+120000, a.PredictedArrivalTime.UnixMilli())
-		assert.Equal(t, scheduledDepartureMs+120000, a.PredictedDepartureTime.UnixMilli())
+		assert.Equal(t, scheduledDepartureMs+120000, a.PredictedDepartureTime.UnixMilli(),
+			"a trip delay next to a stop update keeps the full delay on the departure")
 		break
 	}
 	assert.True(t, found, "expected to find arrival for trip %s", expectedTripID)
@@ -1532,6 +1547,11 @@ func TestPluralArrivals_BlockNotActiveDoesNotShiftEffectiveTime(t *testing.T) {
 	}
 	require.NotNil(t, subject, "subject arrival missing for trip %s", expectedTripID)
 	require.NotNil(t, subject.TripStatus, "tripStatus must still be emitted even when RT is discarded")
+
+	assert.False(t, subject.Predicted, "a deviation beyond one hour drops the record, so the arrival is not predicted")
+	assert.False(t, subject.TripStatus.Predicted)
+	assert.True(t, subject.PredictedArrivalTime.IsZero())
+	assert.True(t, subject.PredictedDepartureTime.IsZero())
 
 	// Java's blockNotActive: deviation surfaces as 0.
 	assert.Equal(t, 0, subject.TripStatus.ScheduleDeviation,
@@ -1656,9 +1676,9 @@ func TestPluralArrivals_NoRealTimeDataUsesZeroPredictionTimes(t *testing.T) {
 	t.Fatalf("expected to find arrival for trip %s", expectedTripID)
 }
 
-// TestPluralArrivals_VehiclePositionAloneDoesNotPredict verifies that a fresh
-// vehicle position without any TripUpdate does NOT mark the arrival as
-// predicted: there is no resolved schedule deviation to apply.
+// TestPluralArrivals_VehiclePositionAloneDoesNotPredict verifies that a
+// fresh vehicle position without a TripUpdate leaves the arrival unpredicted.
+// Java never builds a VehicleLocationRecord from a position alone.
 func TestPluralArrivals_VehiclePositionAloneDoesNotPredict(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)
@@ -1674,7 +1694,8 @@ func TestPluralArrivals_VehiclePositionAloneDoesNotPredict(t *testing.T) {
 	_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, arrivalsAndDeparturesURL(combinedStopID))
 
 	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
-	assert.False(t, a.Predicted, "vehicle position alone should not mark arrival as predicted")
+	require.NotNil(t, a.TripStatus)
+	assert.False(t, a.Predicted, "a vehicle position alone does not predict the arrival")
 	assert.True(t, a.PredictedArrivalTime.IsZero())
 	assert.True(t, a.PredictedDepartureTime.IsZero())
 }
@@ -1777,6 +1798,349 @@ func TestPluralArrivals_LayoverAbsorbsEarlierTripDelay(t *testing.T) {
 	assert.Equal(t, a.ScheduledDepartureTime.UnixMilli(), a.PredictedDepartureTime.UnixMilli())
 }
 
+// TestPluralArrivals_UpstreamDwellAbsorbedOnArrival verifies that dwell at an
+// earlier stop on the block comes off the arrival as well as the departure.
+func TestPluralArrivals_UpstreamDwellAbsorbedOnArrival(t *testing.T) {
+	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 7, 2, 0, 0, time.UTC))
+	api := createTestApiWithClock(t, mockClock)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, combinedStopID, tripID, scheduledArrivalMs := setupDelayPropTestData(t, api, 2)
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+	earlyStopID := "dp-early-" + t.Name()
+	_, err := q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: earlyStopID, Name: nulls.String("Early Stop"), Lat: 47.0, Lon: -122.0,
+	})
+	require.NoError(t, err)
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripID, StopID: earlyStopID, StopSequence: 1,
+		ArrivalTime:   int64(7 * time.Hour),
+		DepartureTime: int64(7*time.Hour + 10*time.Minute),
+	})
+	require.NoError(t, err)
+
+	delay := 12 * time.Minute
+	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, _, ok := api.deviationsAfterAccumulatedSlack(ctx, tripID, 99, delay, mockClock.Now(), serviceMidnight)
+	assert.False(t, ok, "a stop sequence missing from the snapshot leaves slack to this stop's dwell")
+	_, _, ok = api.deviationsAfterAccumulatedSlack(ctx, "missing-trip", 1, delay, mockClock.Now(), serviceMidnight)
+	assert.False(t, ok, "a trip with no block snapshot leaves slack to this stop's dwell")
+	_, _, ok = api.deviationsAfterAccumulatedSlack(ctx, tripID, 2, delay, mockClock.Now(), time.Time{})
+	assert.False(t, ok)
+	_, _, ok = api.deviationsAfterAccumulatedSlack(ctx, tripID, 2, delay, time.Time{}, serviceMidnight)
+	assert.False(t, ok)
+	_, _, ok = api.deviationsAfterAccumulatedSlack(ctx, tripID, 2, -time.Minute, mockClock.Now(), serviceMidnight)
+	assert.False(t, ok)
+
+	tooLate := 2 * time.Hour
+	api.GtfsManager.MockAddTripUpdate(tripID, &tooLate, nil)
+	_, _, ok = api.deviationsAfterAccumulatedSlack(ctx, tripID, 2, delay, mockClock.Now(), serviceMidnight)
+	assert.False(t, ok, "a trip delay past one hour discards the block record, so this stop's dwell is used")
+	api.GtfsManager.MockResetRealTimeData()
+
+	api.GtfsManager.MockAddTripUpdate(tripID, &delay, nil)
+
+	_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		arrivalsAndDeparturesURL(combinedStopID, url.Values{"minutesAfter": {"90"}}))
+
+	a := findArrivalForTrip(t, model.Data.Entry.ArrivalsAndDepartures, utils.FormCombinedID("dp-agency", tripID))
+	assert.True(t, a.Predicted)
+	assert.Equal(t, scheduledArrivalMs+int64((2*time.Minute).Milliseconds()), a.PredictedArrivalTime.UnixMilli(),
+		"ten minutes of earlier dwell leaves two minutes of the twelve-minute delay on the arrival")
+	assert.Equal(t, scheduledArrivalMs+int64((5*time.Minute).Milliseconds()), a.PredictedDepartureTime.UnixMilli(),
+		"earlier dwell plus this stop's dwell covers the whole delay")
+}
+
+// TestBlockDeviationChoosesTheNextStop covers a block whose per-stop delay
+// and block-level delay differ. Stop-time updates are +2 minutes at seq 2
+// and +12 minutes at seq 3, and the clock is 07:06, so the block deviation
+// is +2 and the next stop is seq 2. Seq 4's 10-minute dwell then leaves the
+// seq 5 arrival two minutes late. Using the +12 minute stop delay for the
+// next stop instead predicts the arrival on time.
+func TestBlockDeviationChoosesTheNextStop(t *testing.T) {
+	when := time.Date(2010, 1, 1, 7, 6, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(when))
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, _, _ = setupDelayPropTestData(t, api, 1)
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+	tripID := "bn-trip-" + t.Name()
+	_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+		BlockID: nulls.String("bn-block-" + t.Name()),
+	})
+	require.NoError(t, err)
+
+	type visit struct {
+		seq int64
+		arr time.Duration
+		dep time.Duration
+	}
+	visits := []visit{
+		{1, 6*time.Hour + 55*time.Minute, 7 * time.Hour},
+		{2, 7*time.Hour + 5*time.Minute, 7*time.Hour + 5*time.Minute},
+		{3, 7*time.Hour + 30*time.Minute, 7*time.Hour + 30*time.Minute},
+		{4, 7*time.Hour + 40*time.Minute, 7*time.Hour + 50*time.Minute},
+		{5, 8 * time.Hour, 8*time.Hour + 5*time.Minute},
+	}
+	var targetStop string
+	for _, v := range visits {
+		stopID := fmt.Sprintf("bn-%d-%s", v.seq, t.Name())
+		if v.seq == 5 {
+			targetStop = stopID
+		}
+		_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+			ID: stopID, Name: nulls.String(stopID), Lat: 47.0, Lon: -122.0,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tripID, StopID: stopID, StopSequence: v.seq,
+			ArrivalTime: int64(v.arr), DepartureTime: int64(v.dep),
+		})
+		require.NoError(t, err)
+	}
+
+	two := 2 * time.Minute
+	twelve := 12 * time.Minute
+	seq2 := uint32(2)
+	seq3 := uint32(3)
+	stop2 := fmt.Sprintf("bn-2-%s", t.Name())
+	stop3 := fmt.Sprintf("bn-3-%s", t.Name())
+	api.GtfsManager.MockAddTripUpdate(tripID, nil, []gtfs.StopTimeUpdate{
+		{StopID: &stop2, StopSequence: &seq2, Arrival: &gtfs.StopTimeEvent{Delay: &two}},
+		{StopID: &stop3, StopSequence: &seq3, Arrival: &gtfs.StopTimeEvent{Delay: &twelve}},
+	})
+
+	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	combinedStopID := utils.FormCombinedID("dp-agency", targetStop)
+	combinedTripID := utils.FormCombinedID("dp-agency", tripID)
+	singularURL := fmt.Sprintf(
+		"/api/where/arrival-and-departure-for-stop/%s.json?key=TEST&tripId=%s&serviceDate=%d&stopSequence=4&time=%d",
+		combinedStopID, combinedTripID, serviceMidnight.UnixMilli(), when.UnixMilli(),
+	)
+	resp, singular := callAPIHandler[ArrivalAndDepartureResponse](t, api, singularURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	wantArrival := serviceMidnight.Add(8*time.Hour + 2*time.Minute).UnixMilli()
+	wantDeparture := serviceMidnight.Add(8*time.Hour + 5*time.Minute).UnixMilli()
+	assert.Equal(t, wantArrival, singular.Data.Entry.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, wantDeparture, singular.Data.Entry.PredictedDepartureTime.UnixMilli())
+
+	// minutesAfter=56 ends at 08:02, so the slack-adjusted arrival is inside
+	// the window and the raw +12 minute arrival (08:12) is not.
+	pluralURL := arrivalsAndDeparturesURL(combinedStopID, url.Values{
+		"time": {fmt.Sprintf("%d", when.UnixMilli())}, "minutesAfter": {"56"}, "minutesBefore": {"0"},
+	})
+	resp, plural := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, pluralURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	arrival := findArrivalForTrip(t, plural.Data.Entry.ArrivalsAndDepartures, combinedTripID)
+	assert.Equal(t, wantArrival, arrival.PredictedArrivalTime.UnixMilli())
+	assert.Equal(t, wantDeparture, arrival.PredictedDepartureTime.UnixMilli())
+}
+
+// TestSlackAdjustedArrivalEntersTheWindow is the plural case where the
+// scheduled times are outside the requested window and only the
+// slack-adjusted arrival falls inside it. The raw delay stays outside, so
+// dropping serviceDate from the window check's prediction clock removes the row.
+func TestSlackAdjustedArrivalEntersTheWindow(t *testing.T) {
+	when := time.Date(2010, 1, 1, 8, 1, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(when))
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, _, _ = setupDelayPropTestData(t, api, 1)
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+	tripID := "win-trip-" + t.Name()
+	_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+		BlockID: nulls.String("win-block-" + t.Name()),
+	})
+	require.NoError(t, err)
+
+	type visit struct {
+		seq int64
+		arr time.Duration
+		dep time.Duration
+	}
+	visits := []visit{
+		{1, 7 * time.Hour, 7 * time.Hour},
+		{2, 7*time.Hour + 40*time.Minute, 7*time.Hour + 50*time.Minute},
+		{3, 7*time.Hour + 50*time.Minute, 7*time.Hour + 52*time.Minute},
+	}
+	var targetStop string
+	for _, v := range visits {
+		stopID := fmt.Sprintf("win-%d-%s", v.seq, t.Name())
+		if v.seq == 3 {
+			targetStop = stopID
+		}
+		_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+			ID: stopID, Name: nulls.String(stopID), Lat: 47.0, Lon: -122.0,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tripID, StopID: stopID, StopSequence: v.seq,
+			ArrivalTime: int64(v.arr), DepartureTime: int64(v.dep),
+		})
+		require.NoError(t, err)
+	}
+	delay := 31 * time.Minute
+	api.GtfsManager.MockAddTripUpdate(tripID, &delay, nil)
+
+	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	schedArr := serviceMidnight.Add(7*time.Hour + 50*time.Minute)
+	schedDep := serviceMidnight.Add(7*time.Hour + 52*time.Minute)
+	slackArr, _, slackOK, _ := api.getPredictedTimes(ctx, tripID, targetStop, 3, scheduledTimes{arrival: schedArr, departure: schedDep}, predictionClock{queryTime: when, serviceDate: serviceMidnight})
+	rawArr, _, rawOK, _ := api.getPredictedTimes(ctx, tripID, targetStop, 3, scheduledTimes{arrival: schedArr, departure: schedDep}, predictionClock{queryTime: when, serviceDate: serviceMidnight, dwellOnly: true})
+	require.True(t, slackOK)
+	require.True(t, rawOK)
+	windowEnd := when.Add(12 * time.Minute)
+	require.True(t, !slackArr.Before(when) && !slackArr.After(windowEnd), "slack arrival %s", slackArr)
+	require.True(t, rawArr.After(windowEnd), "raw arrival %s", rawArr)
+
+	combinedStopID := utils.FormCombinedID("dp-agency", targetStop)
+	combinedTripID := utils.FormCombinedID("dp-agency", tripID)
+	pluralURL := arrivalsAndDeparturesURL(combinedStopID, url.Values{
+		"time":          {fmt.Sprintf("%d", when.UnixMilli())},
+		"minutesBefore": {"0"},
+		"minutesAfter":  {"12"},
+	})
+	resp, plural := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, pluralURL)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	arrival := findArrivalForTrip(t, plural.Data.Entry.ArrivalsAndDepartures, combinedTripID)
+	assert.Equal(t, slackArr.UnixMilli(), arrival.PredictedArrivalTime.UnixMilli())
+}
+
+// TestStopTimeInArrivalWindow_DropsALateRowWithoutASnapshot covers a candidate
+// whose scheduled time and dwell-only prediction are both after the window.
+// Slack cannot pull that arrival back in, so the check must not build a block
+// snapshot.
+func TestStopTimeInArrivalWindow_DropsALateRowWithoutASnapshot(t *testing.T) {
+	when := time.Date(2010, 1, 1, 8, 1, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(when))
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, _, _ = setupDelayPropTestData(t, api, 1)
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+	tripID := "late-trip-" + t.Name()
+	stopID := "late-stop-" + t.Name()
+	_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+		BlockID: nulls.String("late-block-" + t.Name()),
+	})
+	require.NoError(t, err)
+	_, err = q.CreateStop(ctx, gtfsdb.CreateStopParams{
+		ID: stopID, Name: nulls.String(stopID), Lat: 47.0, Lon: -122.0,
+	})
+	require.NoError(t, err)
+	arrivalOffset := int64(8*time.Hour + 20*time.Minute)
+	departureOffset := int64(8*time.Hour + 22*time.Minute)
+	_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+		TripID: tripID, StopID: stopID, StopSequence: 1,
+		ArrivalTime: arrivalOffset, DepartureTime: departureOffset,
+	})
+	require.NoError(t, err)
+	delay := 20 * time.Minute
+	api.GtfsManager.MockAddTripUpdate(tripID, &delay, nil)
+
+	serviceDate := servicedate.New(2010, time.January, 1)
+	ast := activeStopTime{
+		GetStopTimesForStopInWindowRow: gtfsdb.GetStopTimesForStopInWindowRow{
+			TripID: tripID, StopID: stopID, StopSequence: 1,
+			ArrivalTime: arrivalOffset, DepartureTime: departureOffset,
+		},
+		ServiceDate: serviceDate,
+		Location:    time.UTC,
+	}
+	counter := swapInQueryCounter(t, api)
+	kept := api.stopTimeInArrivalWindow(ctx, ast, time.UTC, when, 0, 12*time.Minute)
+	droppedQueries := counter.count.Load()
+	assert.False(t, kept)
+
+	scheduledArrival := serviceDate.Midnight(time.UTC).Add(time.Duration(arrivalOffset))
+	scheduledDeparture := serviceDate.Midnight(time.UTC).Add(time.Duration(departureOffset))
+	before := counter.count.Load()
+	_, _, predicted, _ := api.getPredictedTimes(ctx, tripID, stopID, 1, scheduledTimes{arrival: scheduledArrival, departure: scheduledDeparture}, predictionClock{
+		queryTime: when, serviceDate: serviceDate.Midnight(time.UTC),
+	})
+	require.True(t, predicted)
+	assert.Less(t, droppedQueries, counter.count.Load()-before)
+}
+
+// A predicted Time is measured on the dwell-only pass. A zero service date
+// would turn an early time into a huge delay and drop the row.
+func TestStopTimeInArrivalWindow_KeepsAnEarlyPredictedTime(t *testing.T) {
+	when := time.Date(2010, 1, 1, 8, 10, 0, 0, time.UTC)
+	api := createTestApiWithClock(t, clock.NewMockClock(when))
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	_, _, _, _ = setupDelayPropTestData(t, api, 1)
+	ctx := context.Background()
+	q := api.GtfsManager.GtfsDB.Queries
+	tripID := "early-trip-" + t.Name()
+	_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+		ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+		BlockID: nulls.String("early-block-" + t.Name()),
+	})
+	require.NoError(t, err)
+
+	addStop := func(id string, seq int64, arrival, departure time.Duration) {
+		t.Helper()
+		_, err := q.CreateStop(ctx, gtfsdb.CreateStopParams{
+			ID: id, Name: nulls.String(id), Lat: 47.0, Lon: -122.0,
+		})
+		require.NoError(t, err)
+		_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+			TripID: tripID, StopID: id, StopSequence: seq,
+			ArrivalTime: int64(arrival), DepartureTime: int64(departure),
+		})
+		require.NoError(t, err)
+	}
+	far := "early-far-" + t.Name()
+	near := "early-near-" + t.Name()
+	target := "early-stop-" + t.Name()
+	addStop(far, 1, 6*time.Hour, 6*time.Hour+time.Minute)
+	addStop(near, 2, 6*time.Hour, 6*time.Hour+time.Minute)
+	addStop(target, 3, 8*time.Hour+20*time.Minute, 8*time.Hour+22*time.Minute)
+
+	serviceMidnight := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	early := serviceMidnight.Add(6*time.Hour + time.Minute - 5*time.Minute)
+	farSeq, nearSeq := uint32(1), uint32(2)
+	api.GtfsManager.MockAddTripUpdate(tripID, nil, []gtfs.StopTimeUpdate{
+		{StopID: &far, StopSequence: &farSeq, Departure: &gtfs.StopTimeEvent{Time: &early}},
+		{StopID: &near, StopSequence: &nearSeq, Departure: &gtfs.StopTimeEvent{Time: &early}},
+	})
+
+	scheduledArrival := serviceMidnight.Add(8*time.Hour + 20*time.Minute)
+	scheduledDeparture := serviceMidnight.Add(8*time.Hour + 22*time.Minute)
+	dwellArrival, _, dwellOK, _ := api.getPredictedTimes(ctx, tripID, target, 3, scheduledTimes{arrival: scheduledArrival, departure: scheduledDeparture}, predictionClock{
+		queryTime: when, serviceDate: serviceMidnight, dwellOnly: true,
+	})
+	require.True(t, dwellOK)
+	assert.Equal(t, scheduledArrival.Add(-5*time.Minute), dwellArrival)
+
+	saturated, _, saturatedOK, _ := api.getPredictedTimes(ctx, tripID, target, 3, scheduledTimes{arrival: scheduledArrival, departure: scheduledDeparture}, predictionClock{
+		queryTime: when, dwellOnly: true,
+	})
+	assert.False(t, saturatedOK && saturated.Equal(dwellArrival), "a zero service date must not give the dwell-only arrival")
+
+	ast := activeStopTime{
+		GetStopTimesForStopInWindowRow: gtfsdb.GetStopTimesForStopInWindowRow{
+			TripID: tripID, StopID: target, StopSequence: 3,
+			ArrivalTime: int64(8*time.Hour + 20*time.Minute), DepartureTime: int64(8*time.Hour + 22*time.Minute),
+		},
+		ServiceDate: servicedate.New(2010, time.January, 1),
+		Location:    time.UTC,
+	}
+	assert.True(t, api.stopTimeInArrivalWindow(ctx, ast, time.UTC, when, 0, 6*time.Minute))
+}
+
 // addEarlierBlockTrip adds a trip that runs earlier in the same block as the
 // trip created by setupDelayPropTestData, and returns its ID.
 func addEarlierBlockTrip(t *testing.T, api *RestAPI) string {
@@ -1813,6 +2177,89 @@ func addEarlierBlockTripSTU(t *testing.T, api *RestAPI, delay time.Duration) {
 			Arrival: &gtfs.StopTimeEvent{Delay: &delay},
 		},
 	})
+}
+
+// A delay past one hour is discarded, so a predicted time inside the window
+// must not keep a row whose scheduled time is outside it. The window follows
+// the row's record, so a long block delay drops a shorter stop update, and a
+// stop update past one hour stays when the record itself is inside the hour.
+// A shorter delay, and a DUPLICATED trip, still use the predicted time.
+func TestPluralArrivals_DiscardedLongDelayLeavesTheWindow(t *testing.T) {
+	when := time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		arrival    time.Duration
+		delay      time.Duration
+		stopDelay  time.Duration
+		useStop    bool
+		duplicated bool
+		wantRow    bool
+	}{
+		{name: "sixty one minutes is outside once the prediction is dropped", arrival: 7*time.Hour + 28*time.Minute, delay: 61 * time.Minute, wantRow: false},
+		{name: "thirty minutes stays on the predicted time", arrival: 7*time.Hour + 40*time.Minute, delay: 30 * time.Minute, wantRow: true},
+		{name: "a duplicated trip keeps the long delay", arrival: 7*time.Hour + 28*time.Minute, delay: 61 * time.Minute, duplicated: true, wantRow: true},
+		{name: "a late record drops a stop fifty minutes late", arrival: 7*time.Hour + 28*time.Minute, delay: 65 * time.Minute, stopDelay: 50 * time.Minute, useStop: true, wantRow: false},
+		{name: "a stop past one hour stays when the record does", arrival: 7*time.Hour + 28*time.Minute, delay: 50 * time.Minute, stopDelay: 61 * time.Minute, useStop: true, wantRow: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api := createTestApiWithClock(t, clock.NewMockClock(when))
+			defer api.Shutdown()
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			_, combinedStopID, _, _ := setupDelayPropTestData(t, api, 1)
+			ctx := context.Background()
+			q := api.GtfsManager.GtfsDB.Queries
+			tripID := "window-trip-" + t.Name()
+			_, err := q.CreateTrip(ctx, gtfsdb.CreateTripParams{
+				ID: tripID, RouteID: "dp-route", ServiceID: "dp-svc",
+				BlockID: nulls.String("window-block-" + t.Name()),
+			})
+			require.NoError(t, err)
+			_, err = q.CreateStopTime(ctx, gtfsdb.CreateStopTimeParams{
+				TripID: tripID, StopID: "dp-stop", StopSequence: 2,
+				ArrivalTime: int64(tc.arrival), DepartureTime: int64(tc.arrival),
+			})
+			require.NoError(t, err)
+
+			delay := tc.delay
+			var updates []gtfs.StopTimeUpdate
+			if tc.useStop {
+				stopID := "dp-stop"
+				seq := uint32(2)
+				stopDelay := tc.stopDelay
+				updates = []gtfs.StopTimeUpdate{{
+					StopID: &stopID, StopSequence: &seq,
+					Arrival: &gtfs.StopTimeEvent{Delay: &stopDelay},
+				}}
+			}
+			if tc.duplicated {
+				api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+					ID:        gtfs.TripID{ID: tripID, ScheduleRelationship: gtfsrt.TripDescriptor_DUPLICATED},
+					Delay:     &delay,
+					Timestamp: &when,
+				})
+			} else {
+				api.GtfsManager.MockAddTripUpdate(tripID, &delay, updates)
+			}
+
+			endpoint := arrivalsAndDeparturesURL(combinedStopID, url.Values{
+				"time":          {fmt.Sprintf("%d", when.UnixMilli())},
+				"minutesBefore": {"5"},
+				"minutesAfter":  {"30"},
+			})
+			_, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+			combinedTripID := utils.FormCombinedID("dp-agency", tripID)
+			var found bool
+			for _, arrival := range model.Data.Entry.ArrivalsAndDepartures {
+				if arrival.TripID == combinedTripID {
+					found = true
+					break
+				}
+			}
+			assert.Equal(t, tc.wantRow, found)
+		})
+	}
 }
 
 // findArrivalForTrip returns the arrival for tripID, failing the test when
@@ -1869,9 +2316,10 @@ func TestPluralArrivals_AbsoluteTimeStopEvent(t *testing.T) {
 	assert.True(t, found, "expected to find arrival for trip %s", expectedTripID)
 }
 
-// TestPluralArrivals_StalePropagatedDelayReset verifies that when the closest prior
-// stop has only absolute Time data (no Delay), propagatedDelayMs is reset to 0.
-func TestPluralArrivals_StalePropagatedDelayReset(t *testing.T) {
+// TestPluralArrivals_TimeOnlyPriorWithoutScheduleKeepsEarlierDelay verifies that
+// a closer update with only a predicted Time does not clear an earlier delay
+// when that stop has no static visit to measure the Time against.
+func TestPluralArrivals_TimeOnlyPriorWithoutScheduleKeepsEarlierDelay(t *testing.T) {
 	mockClock := clock.NewMockClock(time.Date(2010, 1, 1, 8, 2, 0, 0, time.UTC))
 	api := createTestApiWithClock(t, mockClock)
 	defer api.Shutdown()
@@ -1882,8 +2330,8 @@ func TestPluralArrivals_StalePropagatedDelayReset(t *testing.T) {
 	api.GtfsManager.MockAddVehicle("v1", tripID, "dp-route")
 
 	// Sequence 1: has a 90s delay.
-	// Sequence 2 (closer): has only an absolute Time, no Delay.
-	// Expected: propagatedDelayMs is reset to 0 when seq 2 becomes the closest prior.
+	// Sequence 2 (closer): has only an absolute Time, and no static visit.
+	// The closer update cannot be measured, so the 90s delay stays.
 	seq1 := uint32(1)
 	seq1Time := time.Date(2010, 1, 1, 8, 0, 0, 0, time.UTC)
 	delay90s := 90 * time.Second
@@ -1909,8 +2357,8 @@ func TestPluralArrivals_StalePropagatedDelayReset(t *testing.T) {
 		}
 		found = true
 		assert.True(t, a.Predicted, "should be predicted via prior stop propagation")
-		assert.Equal(t, scheduledArrivalMs, a.PredictedArrivalTime.UnixMilli(),
-			"propagatedDelayMs should be 0 when closest prior stop only has absolute Time data")
+		assert.Equal(t, scheduledArrivalMs+int64((90*time.Second).Milliseconds()), a.PredictedArrivalTime.UnixMilli(),
+			"a time-only update with no static visit keeps the earlier 90s delay")
 		break
 	}
 	assert.True(t, found, "expected to find arrival for trip %s", expectedTripID)
@@ -2558,14 +3006,15 @@ func TestArrivalsAndDeparturesForStopHandler_EmptyWindowKeepsStopAndRouteReferen
 	require.Empty(t, model.Data.Entry.ArrivalsAndDepartures,
 		"the empty window must leave no arrival")
 
-	var stopIDs []string
-	for _, stop := range model.Data.References.Stops {
-		stopIDs = append(stopIDs, stop.ID)
-	}
+	stopIDs := referencedStopCombinedIDs(model.Data.References.Stops)
 	assert.Contains(t, stopIDs, arrivalsTestStopID,
 		"the requested stop must be a reference even with no arrivals")
-	assert.NotEmpty(t, model.Data.References.Routes,
-		"the routes serving the requested stop must be references even with no arrivals")
+	var routeIDs []string
+	for _, route := range model.Data.References.Routes {
+		routeIDs = append(routeIDs, route.ID)
+	}
+	assert.Contains(t, routeIDs, "25_154",
+		"the route serving the requested stop must be a reference even with no arrivals")
 	require.NotEmpty(t, model.Data.Entry.NearbyStopIDs)
 	for _, nearbyID := range model.Data.Entry.NearbyStopIDs {
 		assert.Contains(t, stopIDs, nearbyID,
@@ -2725,6 +3174,7 @@ func TestArrivalsAndDeparturesOccupancyStatusFromVehicle(t *testing.T) {
 
 		api.GtfsManager.MockAddVehicleWithOptions("v_plural_occ", rawTripID, rawRouteID, internalgtfs.MockVehicleOptions{
 			OccupancyStatus: occ,
+			Timestamp:       &arrivalsTestClock,
 		})
 
 		return api, target.TripID, fmt.Sprintf("%f", testdata.Stop4062.Lat), fmt.Sprintf("%f", testdata.Stop4062.Lon)
@@ -2817,4 +3267,50 @@ func TestArrivalsAndDeparturesForStopHandler_MultiDayWindow(t *testing.T) {
 		}
 	}
 	assert.Positive(t, beyondDay, "multi-day window should return arrivals beyond 1440 minutes out")
+}
+
+func TestArrivalsAndDeparturesForStopHandler_SortsRouteReferences(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	queryTime := serviceDate.Add(8 * time.Hour)
+	files := map[string]string{
+		"agency.txt":   "agency_id,agency_name,agency_url,agency_timezone\nA,Agency,http://example.com,UTC\n",
+		"stops.txt":    "stop_id,stop_name,stop_lat,stop_lon\nS1,Stop 1,40.0,-122.0\nS2,Stop 2,40.01,-122.01\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nSVC,1,1,1,1,1,1,1,20240101,20261231\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"r1,A,10,Route Ten,3\n" +
+			"r2,A,2,Route Two,3\n" +
+			"r3,A,100,Route Hundred,3\n" +
+			"r4,A,B,Route B,3\n" +
+			"r5,A,A,Route A,3\n" +
+			"r6,A,,Express,3\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"r1,SVC,t1\nr2,SVC,t2\nr3,SVC,t3\nr4,SVC,t4\nr5,SVC,t5\nr6,SVC,t6\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"t1,08:05:00,08:05:00,S1,1\nt1,08:10:00,08:10:00,S2,2\n" +
+			"t2,08:05:00,08:05:00,S1,1\nt2,08:10:00,08:10:00,S2,2\n" +
+			"t3,08:05:00,08:05:00,S1,1\nt3,08:10:00,08:10:00,S2,2\n" +
+			"t4,08:05:00,08:05:00,S1,1\nt4,08:10:00,08:10:00,S2,2\n" +
+			"t5,08:05:00,08:05:00,S1,1\nt5,08:10:00,08:10:00,S2,2\n" +
+			"t6,08:05:00,08:05:00,S1,1\nt6,08:10:00,08:10:00,S2,2\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(queryTime), "sorted-route-refs.zip", files)
+	defer api.Shutdown()
+
+	endpoint := arrivalsAndDeparturesURL(utils.FormCombinedID("A", "S1"), url.Values{
+		"time": {fmt.Sprint(queryTime.UnixMilli())},
+	})
+
+	// Repeat the request so unsorted map iteration fails reliably (6! = 720 orders).
+	wantIDs := []string{"A_r2", "A_r1", "A_r3", "A_r5", "A_r4", "A_r6"}
+	for i := range 20 {
+		resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, model.Data.References.Routes, len(wantIDs))
+
+		gotIDs := make([]string, len(model.Data.References.Routes))
+		for j, route := range model.Data.References.Routes {
+			gotIDs[j] = route.ID
+		}
+		require.Equal(t, wantIDs, gotIDs, "attempt %d returned unsorted references.routes", i+1)
+	}
 }

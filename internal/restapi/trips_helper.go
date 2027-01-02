@@ -14,6 +14,7 @@ import (
 
 	"github.com/OneBusAway/go-gtfs"
 	"maglev.onebusaway.org/gtfsdb"
+	"maglev.onebusaway.org/internal/geometry"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/nulls"
@@ -30,9 +31,12 @@ type tripStatusExtras struct {
 	snapshot   *scheduledBlockSnapshot
 	situations []situationRef
 	// deviationResolved reports that status.ScheduleDeviation came from a
-	// TripUpdate inside Java's blockNotActive window, rather than defaulting
-	// to 0.
+	// TripUpdate inside Java's blockNotActive window. A vehicle position
+	// alone does not resolve a deviation.
 	deviationResolved bool
+	// recordDiscarded reports that the TripUpdate's deviation exceeded one
+	// hour, so Java drops the VehicleLocationRecord and predicted stays false.
+	recordDiscarded bool
 	// blockTripIDs are the block's trips in start order, from which Java
 	// builds its per-stop deviation samples.
 	blockTripIDs  []string
@@ -220,7 +224,7 @@ func (api *RestAPI) completeTripStatus(ctx context.Context, prepared *preparedTr
 
 	shapeRows := api.statusShapeRows(ctx, input.dbTripID)
 	// Snap is built from BLOCK trip data (loadBlockTripData + emitBlockStops
-	// with per-block-trip haversine fallback), so it does not require the
+	// with the distances stored at import), so it does not require the
 	// target trip's own shape. Computing it outside the target-shape gate
 	// means shapeless feeds still get ActiveTripID, ScheduledDistanceAlong
 	// Trip, and, most importantly, the snap that callers reuse for
@@ -312,13 +316,13 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 	// buses under one block) leak the last shift's delay into the first
 	// shift's scheduleDeviation, and status.ScheduleDeviation flows onward
 	// into effectiveTime / stop-offset math for every arrival on this trip.
-	updates := api.statusRecordUpdates(ctx, input, extras.blockTripIDs)
-	scheduleDeviation, hasRealtimeTripUpdate, _ := api.recordDeviation(ctx, updates, input.serviceDate, input.currentTime)
+	updates, scheduleDeviation, hasRealtimeTripUpdate, discarded := api.statusRecordDeviation(ctx, input, extras.blockTripIDs)
 
 	if hasRealtimeTripUpdate {
 		status.ScheduleDeviation = scheduleDeviation
 	}
 	extras.deviationResolved = hasRealtimeTripUpdate
+	extras.recordDiscarded = discarded
 	extras.recordUpdates = updates
 	extras.recordKey = deviationRecordKey{agencyID: input.agencyID, tripID: input.dbTripID}
 	if input.vehicle != nil && input.vehicle.ID != nil {
@@ -329,7 +333,26 @@ func (api *RestAPI) applyBlockDeviation(ctx context.Context, status *models.Trip
 	}
 
 	hasVehicleRealtimeData := input.vehicle != nil && !defaultStaleDetector.Check(input.vehicle, input.currentTime)
-	status.SetPredicted(extras.record.present || hasVehicleRealtimeData || hasRealtimeTripUpdate)
+	if discarded {
+		status.SetPredicted(false)
+	} else {
+		status.SetPredicted(extras.record.present || hasVehicleRealtimeData || hasRealtimeTripUpdate)
+	}
+}
+
+// statusRecordDeviation is the deviation applyBlockDeviation publishes, and the
+// decision stopTimeInArrivalWindow uses to drop a row. ADDED and DUPLICATED
+// vehicles leave the static block, so Java does not apply blockNotActive to
+// them (GtfsRealtimeSource.handleCombinedUpdates). recordDeviation has already
+// dropped a deviation past one hour, so this only keeps the predicted flag.
+// Java would also keep the 90 minutes.
+func (api *RestAPI) statusRecordDeviation(ctx context.Context, input tripStatusInput, blockTripIDs []string) (updates []tripUpdateForTrip, deviation int, ok, discarded bool) {
+	updates = api.statusRecordUpdates(ctx, input, blockTripIDs)
+	deviation, ok, discarded = api.recordDeviation(ctx, updates, input.serviceDate, input.currentTime)
+	if runsOwnSchedule(input.vehicle) {
+		discarded = false
+	}
+	return updates, deviation, ok, discarded
 }
 
 // statusRecordUpdates uses one vehicle's fresh record. Without a vehicle there
@@ -341,6 +364,9 @@ func (api *RestAPI) statusRecordUpdates(ctx context.Context, input tripStatusInp
 	} else {
 		updates = api.vehicleRecordUpdates(ctx, api.blockTripUpdates(blockTripIDs), input.vehicle, input.serviceDate)
 	}
+	updates = slices.DeleteFunc(updates, func(update tripUpdateForTrip) bool {
+		return !api.realtimeOnServiceDate(ctx, update.tu, update.tu.Timestamp, input.serviceDate)
+	})
 	if api.vehicleRecordExpired(updates) {
 		return nil
 	}
@@ -420,7 +446,8 @@ func (api *RestAPI) findStatusStops(
 }
 
 // findStatusStopsForPosition picks the closest and next stops for a vehicle with a
-// position, from the stop or sequence it reports when it has one.
+// position, from the stop or sequence it reports when it has one. The sequence is
+// used when it names the reported stop, because a trip can visit a stop twice.
 func (api *RestAPI) findStatusStopsForPosition(
 	ctx context.Context,
 	input tripStatusInput,
@@ -428,7 +455,7 @@ func (api *RestAPI) findStatusStopsForPosition(
 	scheduleDeviation int,
 ) (closestStopID string, closestOffset int, nextStopID string, nextOffset int) {
 	vehicle, currentTime, serviceDate := input.vehicle, input.currentTime, input.serviceDate
-	if vehicle.StopID != nil && *vehicle.StopID != "" {
+	if vehicle.StopID != nil && *vehicle.StopID != "" && !sequenceNamesStop(vehicle, stopTimesPtrs) {
 		closestStopID = *vehicle.StopID
 		closestOffset = api.calculateOffsetForStop(closestStopID, stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
 		isStoppedAt := vehicle.CurrentStatus != nil && *vehicle.CurrentStatus == gtfs.CurrentStatus(1)
@@ -443,11 +470,19 @@ func (api *RestAPI) findStatusStopsForPosition(
 			stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation,
 		)
 		nextStopID, nextOffset = api.findNextStopBySequence(
-			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.tripID,
+			ctx, stopTimesPtrs, *vehicle.CurrentStopSequence, currentTime, serviceDate, scheduleDeviation, vehicle, input.dbTripID,
 		)
 		return closestStopID, closestOffset, nextStopID, nextOffset
 	}
 	return api.findStopsByScheduleDeviation(stopTimesPtrs, currentTime, serviceDate, scheduleDeviation)
+}
+
+// sequenceNamesStop reports whether the vehicle's current_stop_sequence and
+// stop_id name the same stop time.
+func sequenceNamesStop(vehicle *gtfs.Vehicle, stopTimes []*gtfsdb.StopTime) bool {
+	return vehicle.CurrentStopSequence != nil && slices.ContainsFunc(stopTimes, func(st *gtfsdb.StopTime) bool {
+		return st.StopID == *vehicle.StopID && uint32(st.StopSequence) == *vehicle.CurrentStopSequence
+	})
 }
 
 // snapshotLocatesActiveTrip reports whether the snapshot places the block on a
@@ -672,15 +707,41 @@ func selectFrequency(freqs []gtfsdb.Frequency, serviceDate, effectiveTime time.T
 }
 
 // selectFrequencyFromStart is selectFrequency with the windows measured from serviceStart.
-func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time) *gtfsdb.Frequency {
+// When window bounds (before, after) are supplied, it falls back to interval overlap
+// before choosing the closest entry.
+func selectFrequencyFromStart(freqs []gtfsdb.Frequency, serviceStart, effectiveTime time.Time, window ...time.Duration) *gtfsdb.Frequency {
+	if len(freqs) == 0 {
+		return nil
+	}
+	q := effectiveTime.Sub(serviceStart).Nanoseconds()
 	for i := range freqs {
-		start := serviceStart.Add(time.Duration(freqs[i].StartTime))
-		end := serviceStart.Add(time.Duration(freqs[i].EndTime))
-		if !effectiveTime.Before(start) && effectiveTime.Before(end) {
+		if q >= freqs[i].StartTime && q < freqs[i].EndTime {
 			return &freqs[i]
 		}
 	}
+	if len(window) >= 2 && (window[0] > 0 || window[1] > 0) {
+		return frequencyNearWindow(freqs, q, window[0], window[1])
+	}
 	return &freqs[0]
+}
+
+// frequencyNearWindow returns the first row overlapping [q-before, q+after],
+// or the row with the endpoint closest to q when none overlaps. q is in
+// nanoseconds from the service start, and freqs must not be empty.
+func frequencyNearWindow(freqs []gtfsdb.Frequency, q int64, before, after time.Duration) *gtfsdb.Frequency {
+	wStart, wEnd := q-before.Nanoseconds(), q+after.Nanoseconds()
+	for i := range freqs {
+		if freqs[i].EndTime >= wStart && freqs[i].StartTime <= wEnd {
+			return &freqs[i]
+		}
+	}
+	best, minDist := &freqs[0], min(absInt64(q-freqs[0].StartTime), absInt64(q-freqs[0].EndTime))
+	for i := 1; i < len(freqs); i++ {
+		if d := min(absInt64(q-freqs[i].StartTime), absInt64(q-freqs[i].EndTime)); d < minDist {
+			best, minDist = &freqs[i], d
+		}
+	}
+	return best
 }
 
 // fetchFrequenciesForTrips batch-fetches frequency rows for tripIDs, batching
@@ -706,48 +767,15 @@ func (api *RestAPI) fetchFrequenciesForTrips(ctx context.Context, tripIDs []stri
 // Frequency offsets are added to servicedate.OffsetBase(serviceDate), the
 // service-day start, not local midnight.
 func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serviceDate time.Time, trip *gtfsdb.Trip, loc *time.Location, currentTime time.Time) (*models.Schedule, error) {
-	stopTimes, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
+	stopTimesVals, err := api.tripScheduleStopTimes(ctx, trip.ID, agencyID)
 	if err != nil {
 		return nil, err
 	}
 
-	shapeRows, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetShapePointsByTripID(ctx, trip.ID)
-	if err != nil {
-		slog.Warn(
-			"BuildTripSchedule: failed to get shape points",
-			slog.String("trip_id", trip.ID),
-			slog.String("error", err.Error()),
-		)
-	}
-
-	var shapePoints []gtfs.ShapePoint
-	if err == nil && len(shapeRows) > 0 {
-		shapePoints = shapeRowsToPoints(shapeRows)
-	}
-
-	var nextTripID, previousTripID string
-	nextTripID, previousTripID, _, err = api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
+	nextTripID, previousTripID, _, err := api.GetNextAndPreviousTripIDs(ctx, trip, agencyID, serviceDate)
 	if err != nil {
 		return nil, err
 	}
-
-	// Batch-fetch all stop coordinates at once
-	stopIDs := make([]string, len(stopTimes))
-	for i, st := range stopTimes {
-		stopIDs[i] = st.StopID
-	}
-
-	stops, err := api.GtfsManager.GtfsDB.Queries.GetStopsByIDs(ctx, stopIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	stopCoords := make(map[string]struct{ lat, lon float64 })
-	for _, stop := range stops {
-		stopCoords[stop.ID] = struct{ lat, lon float64 }{lat: stop.Lat, lon: stop.Lon}
-	}
-
-	stopTimesVals := api.calculateBatchStopDistances(stopTimes, shapePoints, stopCoords, agencyID)
 
 	// Populate frequency data for the schedule sub-object.
 	var scheduleFrequency *models.Frequency
@@ -771,17 +799,11 @@ func (api *RestAPI) BuildTripSchedule(ctx context.Context, agencyID string, serv
 }
 
 func (api *RestAPI) GetNextAndPreviousTripIDs(ctx context.Context, trip *gtfsdb.Trip, agencyID string, serviceDate time.Time) (nextTripID string, previousTripID string, stopTimes []gtfsdb.StopTime, err error) {
-	if !trip.BlockID.Valid {
-		stopTimes, stopErr := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetStopTimesForTrip(ctx, trip.ID)
-		if stopErr != nil {
-			return "", "", nil, stopErr
-		}
-		return "", "", stopTimes, nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(*trip)
 
 	navResult, err := api.GtfsManager.GtfsDB.Queries.GetNextAndPreviousTripsInBlock(ctx, gtfsdb.GetNextAndPreviousTripsInBlockParams{
 		TripID:     trip.ID,
-		BlockID:    trip.BlockID,
+		BlockID:    effectiveBlockID,
 		ServiceIds: []string{trip.ServiceID},
 	})
 	if err != nil {
@@ -916,8 +938,10 @@ type scheduleDeviationFallback struct {
 // and applyBlockLocationToBean:
 //
 //   - Canceled trips are never predicted.
-//   - Without a resolved deviation there is nothing to apply: either no
-//     TripUpdate exists, or Java's blockNotActive guard discarded it.
+//   - A TripUpdate whose deviation exceeds one hour does not resolve a
+//     deviation, so the usable-deviation check leaves it unpredicted.
+//   - A fresh vehicle position with no TripUpdate is not an arrival
+//     record, so predicted stays false and both predicted times stay zero.
 //   - When the block's StopTimeUpdates yield deviation samples,
 //     getBestScheduleDeviation takes the last sample at or before the stop
 //     and refuses to propagate upstream, so a stop before every sample is
@@ -927,10 +951,10 @@ type scheduleDeviationFallback struct {
 //   - The deviation is applied less any scheduled slack the vehicle can
 //     absorb before reaching the stop.
 func (api *RestAPI) predictedTimesFromScheduleDeviation(ctx context.Context, in scheduleDeviationFallback) (predictedArrival, predictedDeparture time.Time, predicted bool) {
-	hasUsableDeviation := in.status != nil &&
-		in.extras != nil &&
-		in.status.Status != "CANCELED" &&
-		in.extras.deviationResolved
+	if in.status != nil && in.status.Status == "CANCELED" {
+		return time.Time{}, time.Time{}, false
+	}
+	hasUsableDeviation := in.status != nil && in.extras != nil && in.extras.deviationResolved
 	if !hasUsableDeviation {
 		return time.Time{}, time.Time{}, false
 	}
@@ -1144,9 +1168,7 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 		return 0, false
 	}
 
-	if !trip.BlockID.Valid {
-		return 0, false
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
 
 	// Map local-midnight/Start instants back to the intended service date on
 	// DST spring-forward days that skip 00:00 (where Go resolves midnight to 23:00
@@ -1167,7 +1189,7 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 	// Use optimized query with ROW_NUMBER() window function
 	seq, err := api.GtfsManager.GtfsDB.Queries.Memo(ctx).GetBlockTripSequence(ctx, gtfsdb.GetBlockTripSequenceParams{
 		TripID:     tripID,
-		BlockID:    trip.BlockID,
+		BlockID:    effectiveBlockID,
 		ServiceIds: activeServiceIDs,
 	})
 	if err != nil {
@@ -1183,25 +1205,9 @@ func (api *RestAPI) blockTripSequence(ctx context.Context, tripID string, servic
 	return int(seq), true
 }
 
-// preCalculateCumulativeDistances pre-calculates cumulative distances along shape points
-// Returns an array where cumulativeDistances[i] is the cumulative distance up to (but not including) segment i
+// preCalculateCumulativeDistances delegates to geometry.PreCalculateCumulativeDistances.
 func preCalculateCumulativeDistances(shapePoints []gtfs.ShapePoint) []float64 {
-	if len(shapePoints) <= 1 {
-		return []float64{0}
-	}
-
-	cumulativeDistances := make([]float64, len(shapePoints))
-	cumulativeDistances[0] = 0
-
-	for i := 1; i < len(shapePoints); i++ {
-		segmentDistance := utils.Distance(
-			shapePoints[i-1].Latitude, shapePoints[i-1].Longitude,
-			shapePoints[i].Latitude, shapePoints[i].Longitude,
-		)
-		cumulativeDistances[i] = cumulativeDistances[i-1] + segmentDistance
-	}
-
-	return cumulativeDistances
+	return geometry.PreCalculateCumulativeDistances(shapePoints)
 }
 
 // projectOntoSegment is the shared implementation for projecting a point onto a line segment.
@@ -1349,20 +1355,14 @@ func (api *RestAPI) calculateBatchStopDistances(
 ) []models.StopTime {
 	stopTimesList := make([]models.StopTime, 0, len(timeStops))
 
-	// Pre-compute the shape's cumulative distances once so projectStopsInSequence
-	// can operate on them without re-walking the polyline. When the shape is
-	// missing / too short, projectStopsInSequence returns zeros — the response
-	// still emits every stop with distanceAlongTrip=0 (same as before).
-	var cumulativeDistances []float64
+	stopByID := stopByIDFromCoords(timeStops, stopCoords)
 	var distances []float64
 	if len(shapePoints) >= 2 {
-		cumulativeDistances = preCalculateCumulativeDistances(shapePoints)
-	}
-	if len(cumulativeDistances) == len(shapePoints) {
-		stopByID := stopByIDFromCoords(timeStops, stopCoords)
+		cumulativeDistances := preCalculateCumulativeDistances(shapePoints)
 		distances = projectStopsInSequence(stopIDsOf(timeStops), stopByID, shapePoints, cumulativeDistances)
 	} else {
-		distances = make([]float64, len(timeStops))
+		// Without a usable shape, measure stop to stop as the import does.
+		distances, _ = haversineStopDistances(stopIDsOf(timeStops), stopByID)
 	}
 
 	for i, stopTime := range timeStops {
@@ -1525,13 +1525,11 @@ func (api *RestAPI) getFirstStopOfNextTripInBlock(ctx context.Context, currentTr
 			slog.String("error", err.Error()))
 		return nil
 	}
-	if !trip.BlockID.Valid {
-		return nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(trip)
 
 	// Use optimized query with LEAD() window function
 	stopTime, err := api.GtfsManager.GtfsDB.Queries.GetFirstStopOfNextTripInBlock(ctx, gtfsdb.GetFirstStopOfNextTripInBlockParams{
-		BlockID:    trip.BlockID,
+		BlockID:    effectiveBlockID,
 		ServiceIds: []string{trip.ServiceID},
 		TripID:     currentTripID,
 	})
@@ -1696,7 +1694,7 @@ const (
 // moment in time. GTFS stop times may run past 24:00:00, so a trip still
 // running just after midnight belongs to the previous day's service; reporting
 // the query day would put serviceDate and the trip's stop-time offsets a day
-// apart.
+// apart. On long-distance rail the trip can belong to a day further back still.
 type serviceDateResolver struct {
 	queryDayMidnight     time.Time
 	previousDayMidnight  time.Time
@@ -1704,22 +1702,35 @@ type serviceDateResolver struct {
 	previousSinceStartNs int64
 	queryDayServices     map[string]struct{}
 	previousDayServices  map[string]struct{}
+	earlierDays          []serviceDay
 }
 
 // serviceIDsByDay carries the service IDs active on the query day and the day
-// before it, for callers that already loaded them.
+// before it, for callers that already loaded them. EarlierDays continues back
+// from there, newest first, for feeds whose trips run that long.
 type serviceIDsByDay struct {
 	QueryDay    []string
 	PreviousDay []string
+	EarlierDays [][]string
 }
 
 // newServiceDateResolverFor builds a resolver from the service IDs the caller
-// already fetched for queryDay and the day before it. Offsets are measured
+// already fetched for queryDay and the days before it. Offsets are measured
 // from each day's start, noon minus twelve hours. queryDay comes from
 // servicedate.FromInstant, not from local midnight: in zones that skip
 // midnight that instant falls on the previous day.
 func newServiceDateResolverFor(queryDay servicedate.Date, loc *time.Location, currentTime time.Time, services serviceIDsByDay) *serviceDateResolver {
 	previousDay := queryDay.AddDays(-1)
+	var earlierDays []serviceDay
+	for i, serviceIDs := range services.EarlierDays {
+		day := previousDay.AddDays(-1 - i)
+		earlierDays = append(earlierDays, serviceDay{
+			serviceIDs:   serviceIDs,
+			services:     serviceIDSet(serviceIDs),
+			sinceStartNs: currentTime.Sub(day.Start(loc)).Nanoseconds(),
+			midnight:     day.Midnight(loc),
+		})
+	}
 	return &serviceDateResolver{
 		queryDayMidnight:     queryDay.Midnight(loc),
 		previousDayMidnight:  previousDay.Midnight(loc),
@@ -1727,6 +1738,7 @@ func newServiceDateResolverFor(queryDay servicedate.Date, loc *time.Location, cu
 		previousSinceStartNs: currentTime.Sub(previousDay.Start(loc)).Nanoseconds(),
 		queryDayServices:     serviceIDSet(services.QueryDay),
 		previousDayServices:  serviceIDSet(services.PreviousDay),
+		earlierDays:          earlierDays,
 	}
 }
 
@@ -1761,6 +1773,101 @@ func (api *RestAPI) serviceIDsForDays(ctx context.Context, queryDay servicedate.
 	}, nil
 }
 
+// serviceIDsForRunningTrips is serviceIDsForDays plus the earlier days, back
+// to earliestOffset, that a trip can still be running from.
+func (api *RestAPI) serviceIDsForRunningTrips(ctx context.Context, queryDay servicedate.Date, earliestOffset int) (serviceIDsByDay, error) {
+	days, err := api.serviceIDsForDays(ctx, queryDay)
+	if err != nil {
+		return serviceIDsByDay{}, err
+	}
+	days.EarlierDays, err = api.earlierServiceIDs(ctx, queryDay, earliestOffset)
+	return days, err
+}
+
+// earlierServiceIDs fetches the service IDs of the days before yesterday, back
+// to earliestOffset, newest first. Most requests stop at yesterday and get
+// nothing without reading the calendar.
+func (api *RestAPI) earlierServiceIDs(ctx context.Context, queryDay servicedate.Date, earliestOffset int) ([][]string, error) {
+	var earlier [][]string
+	for offset := yesterdayOffset - 1; offset >= earliestOffset; offset-- {
+		serviceIDs, err := api.activeServiceIDsForServiceDate(ctx, queryDay.AddDays(offset))
+		if err != nil {
+			return nil, err
+		}
+		earlier = append(earlier, serviceIDs)
+	}
+	return earlier, nil
+}
+
+// runningDayOffsetForStops returns the oldest service day, relative to
+// queryDay, that a trip or block serving the stops can still be running from
+// at currentTime. It is never later than yesterday. Like firstServiceDayOffset
+// for arrivals, it tries the feed's longest trip first: only a feed with a
+// trip that can still be running from before yesterday pays for the query,
+// and then only an area such a trip or its block serves reads the extra days.
+//
+// It asks for the trips' ends, not their departures at the stops: a train is
+// offered for as long as it runs, so the day it started on is still needed
+// after it has left the last of these stops. A failed query falls back to the
+// feed's longest trip.
+func (api *RestAPI) runningDayOffsetForStops(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time, stopIDs []string) int {
+	windowStart := currentTime.Add(-runningLate)
+	if api.feedEndsByYesterday(queryDay, loc, windowStart) {
+		return yesterdayOffset
+	}
+	// A trip ending before this cannot be running from before yesterday.
+	minEnd := windowStart.Sub(queryDay.AddDays(yesterdayOffset - 1).Start(loc))
+	latestPerBatch, err := utils.QueryInBatchesReserving(ctx, stopIDs, 1, func(ctx context.Context, batch []string) ([]int64, error) {
+		latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestRunningEndForStops(ctx, gtfsdb.GetLatestRunningEndForStopsParams{
+			MinEnd:  nulls.Int64(int64(minEnd)),
+			StopIds: batch,
+		})
+		return []int64{latest}, err
+	})
+	if err != nil {
+		return api.feedRunningDayOffset(ctx, queryDay, loc, windowStart, err)
+	}
+	var latest int64
+	for _, batchLatest := range latestPerBatch {
+		latest = max(latest, batchLatest)
+	}
+	return earliestServiceDayOffset(queryDay, loc, windowStart, time.Duration(latest))
+}
+
+// runningDayOffsetForRoute is runningDayOffsetForStops for the route's trips
+// and the trips sharing a block with them.
+func (api *RestAPI) runningDayOffsetForRoute(ctx context.Context, queryDay servicedate.Date, loc *time.Location, currentTime time.Time, routeID string) int {
+	windowStart := currentTime.Add(-runningLate)
+	if api.feedEndsByYesterday(queryDay, loc, windowStart) {
+		return yesterdayOffset
+	}
+	latest, err := api.GtfsManager.GtfsDB.Queries.GetLatestRunningEndForRoute(ctx, routeID)
+	if err != nil {
+		return api.feedRunningDayOffset(ctx, queryDay, loc, windowStart, err)
+	}
+	return earliestServiceDayOffset(queryDay, loc, windowStart, time.Duration(latest))
+}
+
+// feedRunningDayOffset is the lookback of the feed's longest trip, for a
+// request whose own bound could not be read: too many days cost time, too few
+// drop trips. An unknown longest trip stops at yesterday.
+func (api *RestAPI) feedRunningDayOffset(ctx context.Context, queryDay servicedate.Date, loc *time.Location, windowStart time.Time, err error) int {
+	logging.ForComponent(ctx, "http_server").Warn("failed to query the latest running end, using the feed's longest trip",
+		slog.Any("error", err))
+	feedLatest, _ := api.GtfsManager.LatestTripDeparture()
+	return earliestServiceDayOffset(queryDay, loc, windowStart, feedLatest)
+}
+
+// latestTripEnd returns the latest end among trips, as an offset from the
+// service day.
+func latestTripEnd(trips []gtfsdb.Trip) time.Duration {
+	var latest int64
+	for _, trip := range trips {
+		latest = max(latest, nulls.Int64OrDefault(trip.MaxDepartureTime, 0))
+	}
+	return time.Duration(latest)
+}
+
 func (api *RestAPI) activeServiceIDsForServiceDate(ctx context.Context, day servicedate.Date) ([]string, error) {
 	serviceIDs, err := api.GtfsManager.GtfsDB.Queries.GetActiveServiceIDsForDate(ctx, day.String())
 	if err != nil {
@@ -1769,13 +1876,19 @@ func (api *RestAPI) activeServiceIDsForServiceDate(ctx context.Context, day serv
 	return serviceIDs, nil
 }
 
-// Resolve returns midnight of the service date trip belongs to.
+// Resolve returns midnight of the service date trip belongs to, the newest one
+// when several of its instances are running.
 func (r *serviceDateResolver) Resolve(trip gtfsdb.Trip) time.Time {
 	if r.runsOn(r.queryDayServices, trip, r.sinceStartNs) {
 		return r.queryDayMidnight
 	}
 	if r.runsOn(r.previousDayServices, trip, r.previousSinceStartNs) {
 		return r.previousDayMidnight
+	}
+	for _, day := range r.earlierDays {
+		if r.runsOn(day.services, trip, day.sinceStartNs) {
+			return day.midnight
+		}
 	}
 	return r.queryDayMidnight
 }
@@ -1811,14 +1924,15 @@ type serviceDay struct {
 	midnight     time.Time
 }
 
-// ServiceDays returns the query day and the day before it. A trip belonging to
-// the previous service day is matched against the query moment measured from
-// that day's own start, which is 24h earlier only when the day is 24 hours long.
+// ServiceDays returns the query day and the days before it, newest first. A trip
+// belonging to an earlier service day is matched against the query moment
+// measured from that day's own start, which is 24h earlier per day only when
+// the days are 24 hours long.
 func (r *serviceDateResolver) ServiceDays() []serviceDay {
-	return []serviceDay{
+	return append([]serviceDay{
 		{serviceIDs: serviceIDSlice(r.queryDayServices), services: r.queryDayServices, sinceStartNs: r.sinceStartNs, midnight: r.queryDayMidnight},
 		{serviceIDs: serviceIDSlice(r.previousDayServices), services: r.previousDayServices, sinceStartNs: r.previousSinceStartNs, midnight: r.previousDayMidnight},
-	}
+	}, r.earlierDays...)
 }
 
 func serviceIDSlice(services map[string]struct{}) []string {

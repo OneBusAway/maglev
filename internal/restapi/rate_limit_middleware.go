@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"maglev.onebusaway.org/internal/app"
 	"maglev.onebusaway.org/internal/clock"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -70,7 +71,7 @@ func (rl *RateLimitMiddleware) Handler() func(http.Handler) http.Handler {
 
 func (rl *RateLimitMiddleware) rateLimitHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiKey := r.URL.Query().Get("key")
+		apiKey := app.APIKeyFromRequest(r)
 
 		if rl.exemptKeys[apiKey] {
 			next.ServeHTTP(w, r)
@@ -113,21 +114,11 @@ func (rl *RateLimitMiddleware) sendRateLimitExceeded(w http.ResponseWriter, r *h
 	w.Header().Set("X-RateLimit-Remaining", "0")
 	w.WriteHeader(http.StatusTooManyRequests)
 
-	errorResponse := map[string]any{
-		"code": http.StatusTooManyRequests,
-		"text": "Rate limit exceeded. Please try again later.",
-		"data": map[string]any{
-			"entry": nil,
-			"references": map[string]any{
-				"agencies":  []any{},
-				"routes":    []any{},
-				"stops":     []any{},
-				"trips":     []any{},
-				"stopTimes": []any{},
-			},
-		},
-		"currentTime": rl.clock.Now().UnixMilli(),
-		"version":     models.APIVersion,
+	errorResponse := models.ResponseModel{
+		Code:        http.StatusTooManyRequests,
+		CurrentTime: rl.clock.Now().UnixMilli(),
+		Text:        "rate limit exceeded",
+		Version:     models.APIVersion,
 	}
 
 	if err := json.NewEncoder(w).Encode(errorResponse); err != nil {

@@ -179,8 +179,10 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 		}
 
 		if vehicle.Trip != nil {
-			// Resolve the executing trip and the service date for an overnight run.
-			activeTripID, serviceDay := api.resolveActiveTripID(ctx, vehicle.Trip.ID.ID, referenceTime)
+			// Resolve the executing trip and its service date: the trip's
+			// start_date when the vehicle sends one, else the schedule's date,
+			// which allows for an overnight run.
+			activeTripID, serviceDay := api.resolveVehicleActiveTrip(ctx, vehicle.Trip.ID, referenceTime)
 			loc := referenceTime.Location()
 			serviceDateTime := serviceDay.Midnight(loc)
 			// Where midnight is skipped, Go can move it into the previous day.
@@ -263,9 +265,11 @@ func (api *RestAPI) vehiclesForAgencyHandler(w http.ResponseWriter, r *http.Requ
 			if activeTripID != vehicle.Trip.ID.ID {
 				if activeTrip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(ctx, activeTripID); err == nil {
 					activeRouteID = activeTrip.RouteID
+					activeAgencyID := api.activeTripAgencyID(ctx, activeTripID, id)
+					tripStatus.ActiveTripID = utils.FormCombinedID(activeAgencyID, activeTripID)
 					tripRefs[activeTripID] = models.Trip{
-						ID:      utils.FormCombinedID(id, activeTripID),
-						RouteID: utils.FormCombinedID(id, activeTrip.RouteID),
+						ID:      tripStatus.ActiveTripID,
+						RouteID: utils.FormCombinedID(activeAgencyID, activeTrip.RouteID),
 					}
 					activeRoute, ok := routeByID[activeTrip.RouteID]
 					if !ok {

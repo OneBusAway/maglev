@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"maglev.onebusaway.org/internal/clock"
+	internalgtfs "maglev.onebusaway.org/internal/gtfs"
 	"maglev.onebusaway.org/internal/models"
 	"maglev.onebusaway.org/internal/restapi/testdata"
 	"maglev.onebusaway.org/internal/utils"
@@ -207,7 +208,8 @@ func TestTripForVehicleWithFrequency(t *testing.T) {
 	api.GtfsManager.MockAddAgency(freqAgencyID, "frequency-agency")
 	api.GtfsManager.MockAddRoute(combinedRouteID, freqAgencyID, combinedRouteID)
 	api.GtfsManager.MockAddTrip(freqTripID, freqAgencyID, combinedRouteID)
-	api.GtfsManager.MockAddVehicle(mockVehicleID, freqTripID, combinedRouteID)
+	producedAt := frequencyFixtureClock
+	api.GtfsManager.MockAddVehicleWithOptions(mockVehicleID, freqTripID, combinedRouteID, internalgtfs.MockVehicleOptions{Timestamp: &producedAt})
 
 	vehicleID := utils.FormCombinedID(freqAgencyID, mockVehicleID)
 	resp, model := callAPIHandler[TripDetailsResponse](t, api, tripForVehicleURL(vehicleID))
@@ -266,7 +268,7 @@ func TestTripForVehicle_MultiWindowFrequency(t *testing.T) {
 			api.GtfsManager.MockAddAgency(freqAgencyID, "frequency-agency")
 			api.GtfsManager.MockAddRoute(combinedRouteID, freqAgencyID, combinedRouteID)
 			api.GtfsManager.MockAddTrip(freqTripID, freqAgencyID, combinedRouteID)
-			api.GtfsManager.MockAddVehicle(mockVehicleID, freqTripID, combinedRouteID)
+			api.GtfsManager.MockAddVehicleWithOptions(mockVehicleID, freqTripID, combinedRouteID, internalgtfs.MockVehicleOptions{Timestamp: &tc.clockTime})
 
 			params := url.Values{"includeSchedule": {"true"}}
 			if tc.queryTime != nil {

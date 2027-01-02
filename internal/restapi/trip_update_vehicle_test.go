@@ -954,6 +954,7 @@ func TestActiveTripOfTripUpdateVehicle_RecordExpiry(t *testing.T) {
 				int64(10*time.Hour), int64(10*time.Hour), firstTripID, lastStopID)
 			require.NoError(t, err)
 			laterTripID := addLaterBlockTrip(t, api, lastStopID, firstTripID)
+			createTripGeometry(t, api, firstTripID, laterTripID)
 			update := plannedVehicleTripUpdate(firstTripID, now.Add(-tt.recordAge))
 			delay := 15 * time.Minute
 			update.Delay = &delay
@@ -1016,6 +1017,7 @@ func TestTripForVehicleHandler_ActiveTripUsesRecordScheduleTime(t *testing.T) {
 					"UPDATE trips SET block_id = ? WHERE id = ?", blockID, firstTripID)
 				require.NoError(t, err)
 				laterTripID := addLaterBlockTrip(t, api, lastStopID, firstTripID)
+				createTripGeometry(t, api, firstTripID, laterTripID)
 				vehicleID := plannedVehicleID
 				if anonymous {
 					vehicleID = utils.FormCombinedID("dp-agency", blockID)
@@ -1069,6 +1071,7 @@ func TestTripForVehicleHandler_TripUpdateVehicleAfterMidnight(t *testing.T) {
 			lateTripID := baseTripID + "-late"
 			_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
 				ID: lateTripID, RouteID: baseTrip.RouteID, ServiceID: baseTrip.ServiceID, BlockID: nulls.String(lateTripID),
+				MinArrivalTime: nulls.Int64(int64(25 * time.Hour)), MaxDepartureTime: nulls.Int64(int64(26 * time.Hour)),
 			})
 			require.NoError(t, err)
 			for i, startAt := range []time.Duration{25 * time.Hour, 26 * time.Hour} {
@@ -1309,6 +1312,7 @@ func TestTripDetailsHandler_ReportedVehicleAfterMidnight(t *testing.T) {
 	lateTripID := baseTripID + "-late"
 	_, err = queries.CreateTrip(ctx, gtfsdb.CreateTripParams{
 		ID: lateTripID, RouteID: baseTrip.RouteID, ServiceID: baseTrip.ServiceID, BlockID: nulls.String(lateTripID),
+		MinArrivalTime: nulls.Int64(int64(25 * time.Hour)), MaxDepartureTime: nulls.Int64(int64(26 * time.Hour)),
 	})
 	require.NoError(t, err)
 	for i, startAt := range []time.Duration{25 * time.Hour, 26 * time.Hour} {
@@ -1359,6 +1363,7 @@ func TestArrivals_CancellationScopedToTrip(t *testing.T) {
 			_, err := api.GtfsManager.GtfsDB.DB.ExecContext(t.Context(), "UPDATE stops SET lat = ? WHERE id = ?", 47.01, stopID)
 			require.NoError(t, err)
 			trips := map[string]string{"A": tripA, "B": addLaterBlockTrip(t, api, stopID, tripA)}
+			createTripGeometry(t, api, trips["A"], trips["B"])
 
 			updateVehicleID := plannedVehicleID
 			if tt.busOnTrip != "" {
@@ -2105,8 +2110,8 @@ func TestVehicleRecordOwnership_RetentionAndDeviation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantVehicle, extras.record.present)
 			assert.Equal(t, tt.wantVehicle, status.Predicted)
-			_, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, serviceDate, stopID, 5,
-				serviceDate.Add(9*time.Hour), serviceDate.Add(9*time.Hour+5*time.Minute))
+			_, _, predicted, _ := api.getPredictedTimes(context.Background(), tripID, stopID, 5,
+				scheduledTimes{arrival: serviceDate.Add(9 * time.Hour), departure: serviceDate.Add(9*time.Hour + 5*time.Minute)}, predictionClock{serviceDate: serviceDate})
 			assert.Equal(t, tt.wantVehicle, predicted, "arrival predictions must use the same record expiry")
 			if tt.wantVehicle {
 				assert.Equal(t, 60, status.ScheduleDeviation)

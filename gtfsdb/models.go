@@ -66,6 +66,19 @@ type CalendarDate struct {
 	ExceptionType int64
 }
 
+type FeedInfo struct {
+	FeedID        string
+	PublisherName string
+	PublisherUrl  string
+	Lang          string
+	DefaultLang   sql.NullString
+	StartDate     sql.NullString
+	EndDate       sql.NullString
+	Version       sql.NullString
+	ContactEmail  sql.NullString
+	ContactUrl    sql.NullString
+}
+
 type Frequency struct {
 	TripID      string
 	StartTime   int64
@@ -227,4 +240,20 @@ type Trip struct {
 	BikesAllowed         sql.NullInt64
 	MinArrivalTime       sql.NullInt64
 	MaxDepartureTime     sql.NullInt64
+}
+
+type TripGeometry struct {
+	TripID         string
+	TotalDistanceM float64
+	HasShape       int64
+	ShapeStartLat  sql.NullFloat64
+	ShapeStartLon  sql.NullFloat64
+	ShapeEndLat    sql.NullFloat64
+	ShapeEndLon    sql.NullFloat64
+}
+
+type TripStopDistance struct {
+	TripID             string
+	StopSequence       int64
+	DistanceAlongTripM float64
 }

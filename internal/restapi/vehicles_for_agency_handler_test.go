@@ -1796,7 +1796,7 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 	}{
 		{"weekday service on Saturday", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, false, 0, tripsForRouteStop2ID},
 		{"running late after its last stop time", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 25, false, 0, ""},
-		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, -1, tripsForRouteStop2ID},
+		{"no block", "UTC", "1,1,1,1,1,0,0", servicedate.New(2024, time.June, 7), 10, true, 0, tripsForRouteStop2ID},
 		// Chile's clocks go from 00:00 to 01:00 on 2026-09-06, so that Sunday has no 00:10.
 		{"previous day skips midnight", "America/Santiago", "0,0,0,0,0,0,1", servicedate.New(2026, time.September, 6), 10, false, 0, tripsForRouteStop2ID},
 	} {
@@ -1843,4 +1843,147 @@ func TestVehiclesForAgencyHandler_PastMidnightTripUsesPreviousServiceDate(t *tes
 			assert.Equal(t, 600, entry.TripStatus.NextStopTimeOffset)
 		})
 	}
+}
+
+// TestVehiclesForAgencyUsesVehicleStartDate checks that a vehicle whose trip
+// names a start_date is reported on that day's trip instance, as
+// trip-for-vehicle reports it. The trip runs only on Saturdays, just after
+// midnight; on Friday at 23:55 the schedule alone would place it on Friday.
+func TestVehiclesForAgencyUsesVehicleStartDate(t *testing.T) {
+	friday := time.Date(2025, 6, 13, 23, 55, 0, 0, time.UTC)
+	saturday := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(friday), "start-date-trip.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\ne,Early,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,e,E1,Early,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id\nr,sat,early\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,A,47.60,-122.33\ns2,B,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"early,00:10:00,00:10:00,s1,1\nearly,00:50:00,00:50:00,s2,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("_test", "e", []gogtfs.Vehicle{{
+		ID:        &gogtfs.VehicleID{ID: "v1"},
+		Trip:      &gogtfs.Trip{ID: gogtfs.TripID{ID: "early", RouteID: "r", HasStartDate: true, StartDate: saturday}},
+		Timestamp: &friday,
+	}})
+
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("e"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	status := model.Data.List[0].TripStatus
+	require.NotNil(t, status)
+	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli(), "serviceDate follows the vehicle's start_date")
+	assert.Equal(t, "e_early", status.ActiveTripID)
+
+	resp, tripForVehicle := callAPIHandler[TripDetailsResponse](t, api, "/api/where/trip-for-vehicle/e_v1.json?key=TEST")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, tripForVehicle.Data.Entry.ServiceDate.UnixMilli(), status.ServiceDate.UnixMilli(),
+		"vehicles-for-agency and trip-for-vehicle agree on the service date")
+}
+
+// TestVehiclesForAgencyStartDateResolvesInterlinedTrip checks that with a
+// start_date the trip actually running is still found in the same day's block:
+// the vehicle reports the block's first trip while running its second.
+func TestVehiclesForAgencyStartDateResolvesInterlinedTrip(t *testing.T) {
+	saturday := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2025, 6, 14, 1, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "start-date-block.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\ne,Early,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,e,E1,Early,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\nr,sat,first,b1\nr,sat,second,b1\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,A,47.60,-122.33\ns2,B,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"first,00:10:00,00:10:00,s1,1\nfirst,00:50:00,00:50:00,s2,2\n" +
+			"second,01:00:00,01:00:00,s2,1\nsecond,01:40:00,01:40:00,s1,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("_test", "e", []gogtfs.Vehicle{{
+		ID:        &gogtfs.VehicleID{ID: "v1"},
+		Trip:      &gogtfs.Trip{ID: gogtfs.TripID{ID: "first", RouteID: "r", HasStartDate: true, StartDate: saturday}},
+		Timestamp: &now,
+	}})
+
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("e"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	status := model.Data.List[0].TripStatus
+	require.NotNil(t, status)
+	assert.Equal(t, "e_second", status.ActiveTripID)
+	assert.Equal(t, 1, status.BlockTripSequence)
+	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli())
+}
+
+// TestVehiclesForAgencyStartDateBlocklessTripSharesBlockID checks that a
+// blockless trip reported with a start_date uses the block named after its own
+// ID (#1995), as it does without a start_date.
+func TestVehiclesForAgencyStartDateBlocklessTripSharesBlockID(t *testing.T) {
+	saturday := time.Date(2025, 6, 14, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2025, 6, 14, 1, 10, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "start-date-blockless.zip", map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\ne,Early,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\nr,e,E1,Early,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"sat,0,0,0,0,0,1,0,20240101,20991231\n",
+		"trips.txt": "route_id,service_id,trip_id,block_id\nr,sat,b1,\nr,sat,second,b1\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\ns1,A,47.60,-122.33\ns2,B,47.70,-122.32\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"b1,00:10:00,00:10:00,s1,1\nb1,00:50:00,00:50:00,s2,2\n" +
+			"second,01:00:00,01:00:00,s2,1\nsecond,01:40:00,01:40:00,s1,2\n",
+	})
+	api.GtfsManager.MockSetAgencyVehicles("_test", "e", []gogtfs.Vehicle{{
+		ID:        &gogtfs.VehicleID{ID: "v1"},
+		Trip:      &gogtfs.Trip{ID: gogtfs.TripID{ID: "b1", RouteID: "r", HasStartDate: true, StartDate: saturday}},
+		Timestamp: &now,
+	}})
+
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("e"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.List, 1)
+	status := model.Data.List[0].TripStatus
+	require.NotNil(t, status)
+	assert.Equal(t, "e_second", status.ActiveTripID)
+	assert.Equal(t, saturday.UnixMilli(), status.ServiceDate.UnixMilli())
+}
+
+func TestVehiclesForAgency_ActiveTripIDUsesRouteAgency(t *testing.T) {
+	now := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC)
+	api := createTestApiWithFeedAndClock(t, models.GetFixturePath(t, "two-agency-block.zip"), clock.NewMockClock(now))
+
+	// The vehicle reports Y's tB, but its block is still serving X's tA.
+	api.GtfsManager.MockAddVehicleWithOptions("v1", "tB", "RY", gtfs.MockVehicleOptions{Timestamp: &now})
+	resp, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("Y"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	vehicle := findVehicleStatusByID(model.Data.List, "v1")
+	require.NotNil(t, vehicle)
+	require.NotNil(t, vehicle.TripStatus)
+	assert.Equal(t, "X_tA", vehicle.TripStatus.ActiveTripID)
+
+	for _, trip := range model.Data.References.Trips {
+		if trip.ID == "X_tA" {
+			assert.Equal(t, "X_RX", trip.RouteID)
+			return
+		}
+	}
+	t.Fatal("references.trips is missing X_tA")
+}
+
+// A vehicle on its nominal trip keeps one ID for it, even when the feed's
+// route_id names another agency's route.
+func TestVehiclesForAgency_ActiveTripIDResolvesWithWrongRouteID(t *testing.T) {
+	now := time.Date(2026, 1, 5, 8, 25, 0, 0, time.UTC)
+	api := createTestApiWithFeedAndClock(t, models.GetFixturePath(t, "two-agency-block.zip"), clock.NewMockClock(now))
+
+	api.GtfsManager.MockAddVehicleWithOptions("v1", "tA", "RY", gtfs.MockVehicleOptions{Timestamp: &now})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL("Y"))
+	vehicle := findVehicleStatusByID(model.Data.List, "v1")
+	require.NotNil(t, vehicle)
+	require.NotNil(t, vehicle.TripStatus)
+
+	tripIDs := make([]string, 0, len(model.Data.References.Trips))
+	for _, trip := range model.Data.References.Trips {
+		tripIDs = append(tripIDs, trip.ID)
+	}
+	assert.Contains(t, tripIDs, vehicle.TripStatus.ActiveTripID)
 }

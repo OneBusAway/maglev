@@ -103,7 +103,8 @@ type Manager struct {
 
 	// Per-feed last successfully applied vehicle feed timestamp
 	feedVehicleTimestamp map[string]uint64 // feedID -> timestamp
-
+	// Per-feed last successfully applied trip updates feed timestamp
+	feedTripTimestamp map[string]uint64 // feedID -> timestamp
 	// Exported metrics client dependency
 	Metrics *metrics.Metrics
 
@@ -255,16 +256,29 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		feedVehicleDataTime:  make(map[string]time.Time),
 		feedRetainedVehicles: make(map[string]map[vehicleKey]struct{}),
 		feedVehicleTimestamp: make(map[string]uint64),
+		feedTripTimestamp:    make(map[string]uint64),
 		feedTripAgency:       make(map[string]map[string]string),
 		feedTripDataTime:     make(map[string]time.Time),
 		Metrics:              config.Metrics,
 	}
 
-	var attemptsMade int
+	var servingStoredSchedule bool
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		attemptsMade = attempt
 		_, reloadErr := manager.ReloadStatic(ctx)
 		if reloadErr == nil {
+			if attempt > 1 {
+				logger.Info("GTFS data loaded after retry", slog.Int("attempts", attempt))
+			}
+			break
+		}
+		// A refused replacement is refused for its content, so retrying it only delays
+		// startup. When the database already holds a schedule, serve that one: a bad
+		// feed must not take the API down.
+		if errors.Is(reloadErr, gtfsdb.ErrRefreshRefused) && manager.hasStoredFeed(ctx, logger) {
+			logging.LogError(logger, "refused the configured GTFS feed", reloadErr,
+				slog.String("source", appconf.RedactURL(config.GtfsURL)),
+			)
+			servingStoredSchedule = true
 			break
 		}
 		if attempt < maxAttempts {
@@ -283,6 +297,10 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 			continue
 		}
 
+		if manager.startFromStoredFeed(ctx, logger, reloadErr) {
+			break
+		}
+
 		err = gtfsDB.Close()
 		if err != nil {
 			logging.LogError(logger, "closing DB failed", err)
@@ -290,8 +308,21 @@ func InitGTFSManager(ctx context.Context, config Config) (*Manager, error) {
 		return nil, fmt.Errorf("failed to load GTFS data after %d attempts: %w", maxAttempts, reloadErr)
 	}
 
-	if attemptsMade > 1 {
-		logger.Info("GTFS data loaded after retry", slog.Int("attempts", attemptsMade))
+	if servingStoredSchedule {
+		if publishErr := manager.publishStoredSchedule(ctx, logger); publishErr != nil {
+			logging.LogError(logger, "cannot serve the stored schedule", publishErr,
+				slog.String("db_path", config.GTFSDataPath),
+			)
+			if closeErr := gtfsDB.Close(); closeErr != nil {
+				logging.LogError(logger, "closing DB failed", closeErr)
+			}
+			return nil, fmt.Errorf("serving the stored schedule after refusing the configured feed: %w", publishErr)
+		}
+		logger.Warn("serving the stored schedule from the database",
+			slog.String("db_path", config.GTFSDataPath),
+			slog.String("source", appconf.RedactURL(config.GtfsURL)),
+		)
+		manager.logFeedExpiry(ctx, logger)
 	}
 
 	manager.PrintStatistics(ctx)
@@ -783,16 +814,11 @@ func (manager *Manager) GetVehicleForTrip(ctx context.Context, tripID string) (*
 		return nil, fmt.Errorf("get trip %q for vehicle lookup: %w", tripID, err)
 	}
 
-	// Java treats a blockless trip as its own block, and the direct lookup
-	// above already checked that trip.
-	requestedBlockID := nulls.StringOrEmpty(requestedTrip.BlockID)
-	if requestedBlockID == "" {
-		return nil, nil
-	}
+	effectiveBlockID := gtfsdb.EffectiveBlockID(requestedTrip)
 
-	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, requestedTrip.BlockID)
+	blockTrips, err := manager.GtfsDB.Queries.Memo(ctx).GetTripsByBlockID(ctx, effectiveBlockID)
 	if err != nil {
-		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", requestedBlockID, err)
+		return nil, fmt.Errorf("get trips for block %q for vehicle lookup: %w", effectiveBlockID.String, err)
 	}
 
 	blockTripIDs := make(map[string]bool, len(blockTrips))
