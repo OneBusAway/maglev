@@ -105,7 +105,7 @@ func (api *RestAPI) stopsForRouteHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	api.buildAndSendResponse(w, r, ctx, result, stopsList, currentAgency, includeReferences)
+	api.buildAndSendResponse(w, r, ctx, result, stopsList, currentAgency, route, includeReferences)
 }
 
 func (api *RestAPI) processRouteStops(ctx context.Context, agencyID string, routeID string, serviceIDs []string, filterByDate bool, includePolylines bool) (models.RouteEntry, []models.Stop, error) {
@@ -267,7 +267,7 @@ func buildStopsList(ctx context.Context, api *RestAPI, agencyID string, stops []
 	return stopsList, nil
 }
 
-func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request, ctx context.Context, result models.RouteEntry, stopsList []models.Stop, currentAgency gtfsdb.Agency, includeReferences bool) {
+func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request, ctx context.Context, result models.RouteEntry, stopsList []models.Stop, currentAgency gtfsdb.Agency, route gtfsdb.Route, includeReferences bool) {
 
 	references := models.NewEmptyReferences()
 
@@ -287,6 +287,11 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 			api.serverErrorResponse(w, r, err)
 			return
 		}
+		routes, err = withQueriedRoute(ctx, routes, route)
+		if err != nil {
+			api.serverErrorResponse(w, r, err)
+			return
+		}
 
 		references.Agencies = []models.AgencyReference{agencyRef}
 		references.Routes = routes
@@ -302,6 +307,24 @@ func (api *RestAPI) buildAndSendResponse(w http.ResponseWriter, r *http.Request,
 
 	response := models.NewEntryResponse(result, *references, api.Clock)
 	api.sendResponse(w, r, response)
+}
+
+// withQueriedRoute adds the queried route to routes unless one of its stops
+// already brought it in. The stop-derived routes miss it when the route has
+// no stops for the request; Java references the queried route regardless.
+func withQueriedRoute(ctx context.Context, routes []models.Route, queried gtfsdb.Route) ([]models.Route, error) {
+	queriedModels, err := buildRouteModels(ctx, queried.AgencyID, []gtfsdb.Route{queried})
+	if err != nil {
+		return nil, err
+	}
+	queriedRoute := queriedModels[0]
+	alreadyReferenced := slices.ContainsFunc(routes, func(route models.Route) bool {
+		return route.ID == queriedRoute.ID
+	})
+	if alreadyReferenced {
+		return routes, nil
+	}
+	return append(routes, queriedRoute), nil
 }
 
 func processTripGroups(
