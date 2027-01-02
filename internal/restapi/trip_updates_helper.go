@@ -431,11 +431,18 @@ func (api *RestAPI) loadScheduledForTrips(ctx context.Context, tripIDs []string)
 	positionInTrip := make(map[string]int64, len(tripIDs))
 	for _, st := range stopTimes {
 		m := out[st.TripID]
+		position := positionInTrip[st.TripID]
+		arr, dep := st.ArrivalTime/int64(time.Second), st.DepartureTime/int64(time.Second)
+		// The import also stores a stop with no scheduled time as 0. Only the
+		// first stop is taken to be at midnight.
+		if position > 0 && arr == 0 && dep == 0 {
+			arr, dep = noStopTimeSeconds, noStopTimeSeconds
+		}
 		m[st.StopID] = append(m[st.StopID], schedEntry{
 			seq:      st.StopSequence,
-			position: positionInTrip[st.TripID],
-			arr:      st.ArrivalTime / int64(time.Second),
-			dep:      st.DepartureTime / int64(time.Second),
+			position: position,
+			arr:      arr,
+			dep:      dep,
 		})
 		positionInTrip[st.TripID]++
 	}

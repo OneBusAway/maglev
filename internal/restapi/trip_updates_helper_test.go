@@ -1453,3 +1453,48 @@ func TestScheduleDeviation_MidnightStop(t *testing.T) {
 		})
 	}
 }
+
+// A blank stop time after a midnight start is stored as 0. It must not be read
+// as a second stop at midnight: the update's own delay is used instead.
+func TestScheduleDeviation_BlankStopTimeAfterMidnight(t *testing.T) {
+	serviceDate := time.Date(2025, 6, 12, 0, 0, 0, 0, time.UTC)
+	now := serviceDate.Add(5 * time.Minute)
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n" +
+			"mid,Midnight Agency,http://example.com,UTC\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"route,mid,M,Midnight Route,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"svc,1,1,1,1,1,1,1,20200101,20991231\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" +
+			"first,First,37.7000,-122.4000\n" +
+			"blank,Blank,37.7050,-122.4000\n" +
+			"last,Last,37.7100,-122.4000\n",
+		"trips.txt": "route_id,service_id,trip_id,trip_headsign,direction_id\n" +
+			"route,svc,at-midnight,Downtown,0\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"at-midnight,00:00:00,00:00:00,first,1\n" +
+			"at-midnight,,,blank,2\n" +
+			"at-midnight,00:10:00,00:10:00,last,3\n",
+	}
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "blank-stop-time.zip", files)
+	stopID, sequence := "blank", uint32(2)
+	departure, delay := serviceDate.Add(6*time.Minute), time.Minute
+	api.GtfsManager.MockAddFullTripUpdate(gtfs.Trip{
+		ID:        gtfs.TripID{ID: "at-midnight", RouteID: "route", HasStartDate: true, StartDate: serviceDate},
+		Timestamp: &now,
+		StopTimeUpdates: []gtfs.StopTimeUpdate{{
+			StopID:       &stopID,
+			StopSequence: &sequence,
+			Departure:    &gtfs.StopTimeEvent{Time: &departure, Delay: &delay},
+		}},
+	})
+
+	resp, model := callAPIHandler[ArrivalsAndDeparturesResponse](t, api,
+		"/api/where/arrivals-and-departures-for-stop/mid_last.json?key=TEST&minutesAfter=30")
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, model.Data.Entry.ArrivalsAndDepartures, 1)
+	require.NotNil(t, model.Data.Entry.ArrivalsAndDepartures[0].TripStatus)
+	assert.Equal(t, 60, model.Data.Entry.ArrivalsAndDepartures[0].TripStatus.ScheduleDeviation)
+}
