@@ -252,6 +252,43 @@ func TestStopsForRouteTimeFilter_NoServiceDate(t *testing.T) {
 	assert.Empty(t, entry.StopGroupings[0].StopGroups, "no-service date should return empty direction groups")
 }
 
+// TestStopsForRouteReferencesQueriedRoute verifies that references.routes holds
+// the queried route exactly once, including when no stops are returned, as
+// Java's BeanFactoryV2.getStopsForRoute adds it before any stops.
+func TestStopsForRouteReferencesQueriedRoute(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     string
+		wantStops bool
+	}{
+		// 2025-01-06 is a Monday; RABA route 151 runs Mon–Fri.
+		{name: "service date", query: "&time=2025-01-06", wantStops: true},
+		// 2025-01-05 is a Sunday; RABA route 151 has no Sunday service.
+		{name: "no-service date", query: "&time=2025-01-05", wantStops: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+
+			_, model := callAPIHandler[StopsForRouteResponse](t, api,
+				"/api/where/stops-for-route/"+testdata.Route1.ID+".json?key=TEST"+tt.query)
+
+			assert.Equal(t, tt.wantStops, len(model.Data.Entry.StopIds) > 0)
+
+			queriedRoutes := 0
+			for _, route := range model.Data.References.Routes {
+				if route.ID == testdata.Route1.ID {
+					queriedRoutes++
+					assert.Equal(t, testdata.Route1, route)
+				}
+			}
+			assert.Equal(t, 1, queriedRoutes, "references.routes must hold the queried route exactly once")
+		})
+	}
+}
+
 // TestStopsForRouteTimeFilter_EpochMillis verifies that supplying an epoch millisecond
 // timestamp resolves to the service date in the agency's timezone.
 func TestStopsForRouteTimeFilter_EpochMillis(t *testing.T) {
