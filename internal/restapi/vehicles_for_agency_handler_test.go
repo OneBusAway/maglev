@@ -1987,3 +1987,133 @@ func TestVehiclesForAgency_ActiveTripIDResolvesWithWrongRouteID(t *testing.T) {
 	}
 	assert.Contains(t, tripIDs, vehicle.TripStatus.ActiveTripID)
 }
+
+func mustGetTripWithFullReferenceFields(t testing.TB, api *RestAPI) gtfsdb.Trip {
+	t.Helper()
+	var tripID string
+	err := api.GtfsManager.GtfsDB.DB.QueryRowContext(context.Background(), `
+		SELECT id FROM trips
+		WHERE block_id IS NOT NULL AND block_id != ''
+		  AND shape_id IS NOT NULL AND shape_id != ''
+		  AND trip_headsign IS NOT NULL AND trip_headsign != ''
+		  AND service_id IS NOT NULL AND service_id != ''
+		  AND direction_id IS NOT NULL
+		LIMIT 1`).Scan(&tripID)
+	require.NoError(t, err, "test data should contain a trip with full reference fields")
+	trip, err := api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), tripID)
+	require.NoError(t, err)
+	return trip
+}
+
+func TestVehiclesForAgencyHandler_FullTripReferences(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+	trip := mustGetTripWithFullReferenceFields(t, api)
+	const vehicleID = "v_full_trip_refs"
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
+
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
+	require.NotNil(t, findVehicleStatusByID(model.Data.List, vehicleID),
+		"mock vehicle not returned by VehiclesForAgencyID")
+
+	agencyID := testdata.Raba.ID
+	expectedID := utils.FormCombinedID(agencyID, trip.ID)
+	tripRef := tripReferenceByID(t, model.Data.References.Trips, expectedID)
+
+	assert.Equal(t, utils.FormCombinedID(agencyID, trip.RouteID), tripRef.RouteID)
+	assert.Equal(t, utils.FormCombinedID(agencyID, trip.ServiceID), tripRef.ServiceID)
+	assert.Equal(t, utils.FormCombinedID(agencyID, trip.BlockID.String), tripRef.BlockID)
+	assert.Equal(t, utils.FormCombinedID(agencyID, trip.ShapeID.String), tripRef.ShapeID)
+	assert.Equal(t, strconv.FormatInt(trip.DirectionID.Int64, 10), tripRef.DirectionID)
+	assert.Equal(t, trip.TripHeadsign.String, tripRef.TripHeadsign)
+}
+
+func TestVehiclesForAgencyHandler_TripReferenceWheelchairAccessible(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	trip := mustGetTripWithFullReferenceFields(t, api)
+	_, err := api.GtfsManager.GtfsDB.DB.ExecContext(context.Background(),
+		"UPDATE trips SET wheelchair_accessible = 1 WHERE id = ?", trip.ID)
+	require.NoError(t, err)
+	trip, err = api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), trip.ID)
+	require.NoError(t, err)
+
+	const vehicleID = "v_trip_ref_wheelchair"
+	api.GtfsManager.MockAddVehicleWithOptions(vehicleID, trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
+	entry := findVehicleStatusByID(model.Data.List, vehicleID)
+	require.NotNil(t, entry)
+
+	tripRef := tripReferenceByID(t, model.Data.References.Trips, entry.TripID)
+	assert.Equal(t, models.Accessible, tripRef.WheelchairAccessible)
+}
+
+func tripReferenceByID(t testing.TB, references []models.Trip, id string) models.Trip {
+	t.Helper()
+	for _, trip := range references {
+		if trip.ID == id {
+			return trip
+		}
+	}
+	require.FailNow(t, "trip reference not found", "id: %s", id)
+	return models.Trip{}
+}
+
+func TestVehiclesForAgencyHandler_BlocklessTripReferenceUsesTripIDAsBlock(t *testing.T) {
+	api := createTestApiWithFeedAndClock(t, filepath.Join("../../testdata", "raba.zip"), clock.RealClock{})
+	trip := mustGetTrip(t, api)
+	_, err := api.GtfsManager.GtfsDB.DB.ExecContext(context.Background(),
+		"UPDATE trips SET block_id = NULL WHERE id = ?", trip.ID)
+	require.NoError(t, err)
+	trip, err = api.GtfsManager.GtfsDB.Queries.GetTrip(context.Background(), trip.ID)
+	require.NoError(t, err)
+	api.GtfsManager.MockAddVehicleWithOptions("v_blockless_ref", trip.ID, trip.RouteID, gtfs.MockVehicleOptions{})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
+	entry := findVehicleStatusByID(model.Data.List, "v_blockless_ref")
+	require.NotNil(t, entry)
+	ref := tripReferenceByID(t, model.Data.References.Trips, entry.TripID)
+	assert.Equal(t, utils.FormBlockID(testdata.Raba.ID, "", trip.ID), ref.BlockID)
+}
+
+func TestVehiclesForAgencyHandler_MissingStaticTripKeepsStubReference(t *testing.T) {
+	api := createTestApiWithFeedAndClock(t, filepath.Join("../../testdata", "raba.zip"), clock.RealClock{})
+	trip := mustGetTrip(t, api)
+	const tripID = "added-trip-without-static-data"
+	api.GtfsManager.MockAddVehicleWithOptions("v_missing_static_ref", tripID, trip.RouteID,
+		gtfs.MockVehicleOptions{ScheduleRelationship: gtfsrt.TripDescriptor_ADDED})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(testdata.Raba.ID))
+	entry := findVehicleStatusByID(model.Data.List, "v_missing_static_ref")
+	require.NotNil(t, entry)
+	expectedID := utils.FormCombinedID(testdata.Raba.ID, tripID)
+	assert.Equal(t, expectedID, entry.TripID)
+	assert.Equal(t, expectedID, entry.TripStatus.ActiveTripID)
+	assert.Equal(t, models.Trip{
+		ID:      expectedID,
+		RouteID: utils.FormCombinedID(testdata.Raba.ID, trip.RouteID),
+	}, tripReferenceByID(t, model.Data.References.Trips, expectedID))
+}
+
+func TestVehiclesForAgencyHandler_InterlinedTripUsesRouteAgency(t *testing.T) {
+	files := interlineFiles()
+	files["agency.txt"] += "A2,Agency Two,http://example.com,UTC\n"
+	files["routes.txt"] = strings.Replace(files["routes.txt"],
+		"tfr-route-otr,"+tripsForRouteAgencyID+",", "tfr-route-otr,A2,", 1)
+	now := time.Date(2024, time.January, 2, 12, 0, 0, 0, time.UTC)
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "cross-agency-interline.zip", files)
+	api.GtfsManager.MockAddVehicleWithOptions("v_interlined_other_agency", "tfr-trip-a", tripsForRouteRouteID,
+		gtfs.MockVehicleOptions{Timestamp: &now})
+	_, model := callAPIHandler[VehiclesForAgencyResponse](t, api, vehiclesForAgencyURL(tripsForRouteAgencyID))
+	entry := findVehicleStatusByID(model.Data.List, "v_interlined_other_agency")
+	require.NotNil(t, entry)
+	require.NotNil(t, entry.TripStatus)
+	assert.Equal(t, utils.FormCombinedID(tripsForRouteAgencyID, "tfr-trip-a"), entry.TripID)
+	assert.Equal(t, "A2_tfr-trip-b", entry.TripStatus.ActiveTripID)
+	assert.Equal(t, entry.TripID, tripReferenceByID(t, model.Data.References.Trips, entry.TripID).ID)
+	activeRef := tripReferenceByID(t, model.Data.References.Trips, "A2_tfr-trip-b")
+	assert.Equal(t, "A2_tfr-route-otr", activeRef.RouteID)
+	assert.Equal(t, "A2_tfr-svc", activeRef.ServiceID)
+	assert.Equal(t, "A2_tfr-interline", activeRef.BlockID)
+}
