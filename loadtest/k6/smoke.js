@@ -9,6 +9,8 @@ import { smokeThresholds } from './thresholds.js';
 import { textSummary } from 'https://jslib.k6.io/k6-summary/0.0.2/index.js';
 
 export const options = {
+    // k6 leaves p(99) out of the summary unless it is listed here.
+    summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
     thresholds: smokeThresholds,
     vus: 5,
     duration: '30s',
