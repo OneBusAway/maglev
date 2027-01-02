@@ -303,6 +303,8 @@ func (api *RestAPI) buildScheduleForStopReferences(
 	if err := api.mergeParentStopsIntoReferences(ctx, references, []models.Stop{queried}, agencyID); err != nil {
 		return nil, err
 	}
+	utils.SortModelRoutesByName(references.Routes)
+	utils.SortAgencyReferencesByID(references.Agencies)
 
 	return references, nil
 }

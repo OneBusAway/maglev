@@ -1532,3 +1532,72 @@ func TestScheduleForStopHandlerCrossAgencyRouteAndTripIDs(t *testing.T) {
 	assert.Contains(t, agencyIDs, "TB",
 		"an agency owning a referenced route must itself be referenced")
 }
+
+func TestScheduleForStopReferencesRoutesSorted(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+
+	endpoint := "/api/where/schedule-for-stop/25_1421.json?key=org.onebusaway.iphone&date=2025-06-12"
+	expectedIDs := []string{"25_159", "25_160", "25_15", "25_44X"}
+
+	for range 10 {
+		resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+		data, ok := model.Data.(map[string]any)
+		require.True(t, ok)
+		references, ok := data["references"].(map[string]any)
+		require.True(t, ok)
+		gotIDs := referenceIDs(t, references["routes"])
+		assert.Equal(t, expectedIDs, gotIDs, "references.routes must be sorted deterministically")
+	}
+}
+
+func TestScheduleForStopReferencesParentRoutesSorted(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	now := time.Date(2025, 6, 12, 12, 0, 0, 0, loc)
+
+	files := map[string]string{
+		"agency.txt": "agency_id,agency_name,agency_url,agency_timezone\nA1,Agency One,https://example.com,America/Los_Angeles\n",
+		"stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n" +
+			"parent_station,Parent Station,47.6000,-122.3300,1,\n" +
+			"child_stop,Child Stop,47.6001,-122.3301,0,parent_station\n" +
+			"other_stop,Other Stop,47.6010,-122.3310,0,\n",
+		"routes.txt": "route_id,agency_id,route_short_name,route_long_name,route_type\n" +
+			"RZ,A1,Z,Route Z,3\n" +
+			"RA,A1,A,Route A,3\n" +
+			"RB,A1,B,Route B,3\n",
+		"calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n" +
+			"WD,1,1,1,1,1,1,1,20250601,20250630\n",
+		"trips.txt": "route_id,service_id,trip_id\n" +
+			"RZ,WD,TZ\n" +
+			"RA,WD,TA\n" +
+			"RB,WD,TB\n",
+		"stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" +
+			"TZ,08:00:00,08:00:00,child_stop,1\n" +
+			"TZ,08:05:00,08:05:00,other_stop,2\n" +
+			"TA,08:10:00,08:10:00,parent_station,1\n" +
+			"TA,08:15:00,08:15:00,other_stop,2\n" +
+			"TB,08:20:00,08:20:00,parent_station,1\n" +
+			"TB,08:25:00,08:25:00,other_stop,2\n",
+	}
+
+	api := createTestApiWithGTFSFixture(t, clock.NewMockClock(now), "parent-routes-order.zip", files)
+	defer api.Shutdown()
+
+	endpoint := "/api/where/schedule-for-stop/A1_child_stop.json?key=TEST&date=2025-06-12"
+	expectedIDs := []string{"A1_RA", "A1_RB", "A1_RZ"}
+
+	for range 5 {
+		resp, model := serveApiAndRetrieveEndpoint(t, api, endpoint)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		data, ok := model.Data.(map[string]any)
+		require.True(t, ok)
+		references, ok := data["references"].(map[string]any)
+		require.True(t, ok)
+		gotIDs := referenceIDs(t, references["routes"])
+		assert.Equal(t, expectedIDs, gotIDs, "parent-only routes must be sorted together with child routes")
+	}
+}

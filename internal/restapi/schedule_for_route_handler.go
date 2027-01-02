@@ -341,6 +341,9 @@ func (api *RestAPI) scheduleForRouteHandler(w http.ResponseWriter, r *http.Reque
 		references.StopTimes = append(references.StopTimes, sref...)
 	}
 
+	utils.SortModelRoutesByName(references.Routes)
+	utils.SortAgencyReferencesByID(references.Agencies)
+
 	entry := models.ScheduleForRouteEntry{
 		RouteID:           utils.FormCombinedID(agencyID, routeID),
 		ScheduleDate:      scheduleDate,

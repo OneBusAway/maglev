@@ -650,3 +650,17 @@ func TestScheduleForRouteTripReferencesLeaveRouteShortNameEmpty(t *testing.T) {
 	}
 	assert.True(t, hasTripShortName, "expected RABA route 161 trips to have tripShortName set")
 }
+
+func TestScheduleForRouteReferencesRoutesSorted(t *testing.T) {
+	api := newScheduleForRouteAPI(t)
+
+	for range 10 {
+		resp, model := callAPIHandler[ScheduleForRouteResponse](t, api, "/api/where/schedule-for-route/25_15.json?key=org.onebusaway.iphone&date=2025-06-12")
+		assertScheduleOK(t, resp, model)
+		require.GreaterOrEqual(t, len(model.Data.References.Routes), 2)
+
+		sorted := append([]models.Route(nil), model.Data.References.Routes...)
+		utils.SortModelRoutesByName(sorted)
+		assert.Equal(t, sorted, model.Data.References.Routes, "references.routes must be sorted deterministically")
+	}
+}
